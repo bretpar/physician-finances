@@ -1,0 +1,111 @@
+/**
+ * Reports → Annual Tax Summary income section.
+ *
+ * Not a separate income calculation: it only arranges the canonical outputs
+ * into the report's rows for the selected tax year —
+ *   • Personal Income → `classifyPersonalIncome` (same buckets as the tax
+ *     estimate; ordinary losses reduce the total),
+ *   • investments → `computeInvestmentPosition` (all ledgers incl. legacy
+ *     Stocks, confirmed duplicates counted once, capital-loss limit),
+ *   • tax-year filter → `isInTaxYear`.
+ * Scope is the whole tax year (equivalent to the estimate's full-year records,
+ * without Planner projections).
+ */
+import { classifyPersonalIncome } from "@/lib/incomeClassification";
+import { computeInvestmentPosition, type InvestmentPosition } from "@/lib/investmentCalculation";
+import { isExcludedFromBusiness } from "@/lib/businessExclusion";
+import { isActiveK1Company, isPassiveK1Company } from "@/lib/reportingAggregation";
+import { isInTaxYear } from "@/lib/taxYearScope";
+
+export interface ReportsIncomeSummary {
+  w2: number;
+  income1099: number;
+  k1: number;
+  k1Active: number;
+  k1Passive: number;
+  /** Net taxable capital result (gains netted, loss limited) — never proceeds. */
+  investment: number;
+  interest: number;
+  dividend: number;
+  /** Ordinary Personal Income losses, as a positive amount subtracted from the total. */
+  ordinaryLosses: number;
+  total: number;
+  investmentPosition: InvestmentPosition;
+}
+
+export interface ReportsIncomeSummaryArgs {
+  taxYear: number;
+  /** "all" or a company name. */
+  companyFilter?: string;
+  transactions: readonly any[];
+  personalEntries: readonly any[];
+  investmentEntries?: readonly any[] | null;
+  stockTransactions?: readonly any[] | null;
+  companies: readonly any[];
+  filingStatus?: string;
+  carryforward?: { short?: number; long?: number } | null;
+  confirmedDuplicateKeys?: Iterable<string> | null;
+}
+
+const r2 = (n: number) => Math.round(n * 100) / 100;
+
+export function buildReportsIncomeSummary(args: ReportsIncomeSummaryArgs): ReportsIncomeSummary {
+  const { taxYear, companyFilter = "all" } = args;
+  const companyByName = new Map(args.companies.map((c: any) => [c.name, c]));
+
+  let bizW2 = 0, biz1099 = 0, k1Active = 0, k1Passive = 0, bizOther = 0;
+  for (const t of args.transactions) {
+    if (t.transaction_type !== "income") continue;
+    if (isExcludedFromBusiness(t)) continue;
+    if (!isInTaxYear(t.transaction_date, taxYear)) continue;
+    if (companyFilter !== "all" && t.entity !== companyFilter) continue;
+    const amt = Math.abs(Number(t.amount) || 0);
+    const c: any = companyByName.get(t.entity || "");
+    const ct = c?.companyType;
+    if (ct === "w2" || ct === "scorp_w2") bizW2 += amt;
+    else if (ct === "1099_schedule_c") biz1099 += amt;
+    else if (ct === "k1_partnership") {
+      if (isPassiveK1Company(c)) k1Passive += amt;
+      else if (isActiveK1Company(c)) k1Active += amt;
+    } else bizOther += amt;
+  }
+
+  // Same Personal Income rows the tax estimate counts.
+  const personal = args.personalEntries.filter(
+    (e) => e.include_in_tax_estimate !== false && (companyFilter === "all" || e.company === companyFilter),
+  );
+  const investmentPosition = computeInvestmentPosition({
+    investmentEntries: args.investmentEntries as any[],
+    stockTransactions: args.stockTransactions as any[],
+    personalEntries: personal as any[],
+    taxYear,
+    asOf: null,
+    filingStatus: args.filingStatus,
+    carryforward: args.carryforward,
+    confirmedDuplicateKeys: args.confirmedDuplicateKeys,
+  });
+
+  let perW2 = 0, perOrdinary = 0, interest = 0, dividend = 0, ordinaryLosses = 0;
+  for (const e of personal) {
+    if (!isInTaxYear(e.income_date, taxYear)) continue;
+    if (investmentPosition.personalIdsHandled.has(String(e.id))) continue; // owned by the investment position
+    const amt = Number(e.gross_amount || 0);
+    const cat = classifyPersonalIncome(e);
+    if (cat === "loss") { ordinaryLosses += Math.abs(amt); continue; }
+    const subtype = String(e.ui_income_subtype || "").toLowerCase();
+    if (subtype === "interest") interest += amt;
+    else if (subtype === "dividend" || subtype === "dividends") dividend += amt;
+    else if (cat === "w2") perW2 += amt;
+    else perOrdinary += amt;
+  }
+
+  const w2 = bizW2 + perW2;
+  const income1099 = biz1099 + perOrdinary + bizOther;
+  const k1 = k1Active + k1Passive;
+  const dividendTotal = dividend + investmentPosition.dividends;
+  // Net gains less the allowed capital-loss deduction (dividends shown on their own row).
+  const investment = r2(investmentPosition.taxableInvestmentIncome - investmentPosition.dividends);
+  const total = r2(w2 + income1099 + k1 + investment + interest + dividendTotal - ordinaryLosses);
+
+  return { w2, income1099, k1, k1Active, k1Passive, investment, interest, dividend: dividendTotal, ordinaryLosses, total, investmentPosition };
+}

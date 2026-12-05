@@ -42,6 +42,8 @@ export interface IncomeSummaryRows {
   investment: number;
   interest: number;
   dividend: number;
+  /** Ordinary Personal Income losses (positive), subtracted from the total. */
+  ordinaryLosses?: number;
   total: number;
 }
 
@@ -379,6 +381,7 @@ function renderIncomeSummary(doc: jsPDF, data: TaxPrepPdfInput) {
     ["Investment Income (capital gains)", fmt(data.income.investment)],
     ["Interest Income", fmt(data.income.interest)],
     ["Dividend Income", fmt(data.income.dividend)],
+    ...((data.income.ordinaryLosses ?? 0) > 0 ? [["Ordinary Losses (Personal Income)", fmt(-(data.income.ordinaryLosses ?? 0))]] : []),
     [
       { content: "Total Gross Income", styles: { fontStyle: "bold" } },
       { content: fmt(data.income.total), styles: { fontStyle: "bold", halign: "right" } },

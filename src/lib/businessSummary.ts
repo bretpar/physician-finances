@@ -29,6 +29,7 @@
 
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { getMileageEntryDeduction } from "@/hooks/useMileage";
+import { isInTaxYear } from "@/lib/taxYearScope";
 
 export const BUSINESS_COMPANY_TYPES: ReadonlySet<string> = new Set([
   "1099_schedule_c",
@@ -60,6 +61,13 @@ export interface BusinessSummaryInputs {
   companyFilter?: string;
   /** When true, adds active planner paychecks + per-period forecast expenses. */
   includePlanned?: boolean;
+  /**
+   * Tax-year scope for transactions (mileage is passed in already year-scoped). When set, only
+   * records dated inside this year count; prior/later years stay saved but out.
+   */
+  taxYear?: number;
+  /** With `taxYear`: cut recorded activity off at this date (Actual Only). */
+  asOf?: string | null;
 }
 
 function isInterestIncome(tx: any): boolean {
@@ -87,7 +95,14 @@ export function computeBusinessSummary({
   streams = [],
   companyFilter,
   includePlanned = false,
+  taxYear,
+  asOf,
 }: BusinessSummaryInputs): BusinessSummary {
+  const inScope = (date: string | null | undefined): boolean => {
+    if (taxYear == null) return true;
+    if (!isInTaxYear(date, taxYear)) return false;
+    return !asOf || String(date) <= asOf;
+  };
   const businessCompanyIds = new Set<string>();
   const scheduleCCompanyIds = new Set<string>();
   for (const c of companies) {
@@ -124,6 +139,7 @@ export function computeBusinessSummary({
   let txExpenses = 0;
   for (const t of transactions) {
     if (!isBusinessRow(t)) continue;
+    if (!inScope(t.transaction_date)) continue;
     const amt = Math.abs(Number(t.amount) || 0);
     if (t.transaction_type === "income") revenue += amt;
     else if (t.transaction_type === "expense") txExpenses += amt;

@@ -1,9 +1,11 @@
-import { personalInvestmentGain } from "@/lib/investmentCalculation";
+import { carryforwardForYear } from "@/lib/investmentCalculation";
+import { buildReportsIncomeSummary } from "@/lib/reportsIncomeSummary";
+import { useStockTransactions } from "@/hooks/useStocks";
 import { useState, useMemo } from "react";
 import { useTransactions } from "@/hooks/useTransactions";
 import { useIncomeEntries } from "@/hooks/useIncome";
 import { usePersonalIncomeEntries } from "@/hooks/usePersonalIncome";
-import { useInvestmentIncomeEntries, aggregateInvestmentTaxBuckets } from "@/hooks/useInvestmentIncome";
+import { useInvestmentIncomeEntries, useInvestmentDuplicateConfirmations } from "@/hooks/useInvestmentIncome";
 import { useRetirementContributions, useAnnualizedContributions } from "@/hooks/useRetirementContributions";
 import { useTaxPayments } from "@/hooks/useTaxPayments";
 import { useTaxSavings } from "@/hooks/useTaxSavings";
@@ -34,7 +36,6 @@ import { Collapsible, CollapsibleTrigger, CollapsibleContent } from "@/component
 import { Download, FileText, Building2, ChevronDown } from "lucide-react";
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { HOME_OFFICE_REPORT_LABEL } from "@/lib/homeOfficeDeduction";
-import { classifyPersonalIncome } from "@/lib/incomeClassification";
 import { exportTaxPrepPdf, pct, FILING_STATUS_LABEL, type TransactionRow } from "@/lib/taxPrepPdf";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import {
@@ -80,6 +81,8 @@ export default function Reports() {
   const { data: incomeEntries = [] } = useIncomeEntries();
   const { data: personalEntries = [] } = usePersonalIncomeEntries();
   const { data: investmentEntries = [] } = useInvestmentIncomeEntries();
+  const { data: stockTransactions = [] } = useStockTransactions();
+  const investmentDuplicateKeys = useInvestmentDuplicateConfirmations();
   const { data: retirementContribs = [] } = useRetirementContributions();
   const annualizedRetirement = useAnnualizedContributions(retirementContribs);
   const { data: taxPayments = [] } = useTaxPayments();
@@ -292,87 +295,23 @@ export default function Reports() {
   }, [transactions, taxCompany, taxYear, mileageByCompanyName, homeOfficeDeductions, companies, HOME_OFFICE_CATEGORY, businessCompanyNames]);
 
   // ──── Income Summary (Section 1) ────
+  // Arranges the canonical Personal Income classification and the canonical
+  // investment position into report rows — no independent income math here.
   const incomeSummary = useMemo(() => {
-    const yearStart = `${taxYear}-01-01`;
-    const yearEnd = `${taxYear}-12-31`;
-    const companyByName = new Map(companies.map((c) => [c.name, c]));
-
-    // Business income txs split by company filing type / K-1 treatment.
-    // Active K-1 is treated as business-like (joins 1099 in business totals);
-    // passive K-1 is reported separately as passive K-1 income.
-    let bizW2 = 0;
-    let biz1099 = 0;
-    let bizK1Active = 0;
-    let bizK1Passive = 0;
-    let bizOther = 0;
-    for (const t of transactions) {
-      if (t.transaction_type !== "income") continue;
-      if (isExcludedFromBusiness(t as any)) continue;
-      if (t.transaction_date < yearStart || t.transaction_date > yearEnd) continue;
-      if (taxCompany !== "all" && t.entity !== taxCompany) continue;
-      const amt = Math.abs(Number(t.amount) || 0);
-      const c = companyByName.get(t.entity || "");
-      const ct = c?.companyType;
-      if (ct === "w2" || ct === "scorp_w2") bizW2 += amt;
-      else if (ct === "1099_schedule_c") biz1099 += amt;
-      else if (ct === "k1_partnership") {
-        // Uses k1TaxTreatment when set, else falls back to
-        // includeSETaxInRecommendation (true = active, false = passive).
-        if (isPassiveK1Company(c)) bizK1Passive += amt;
-        else if (isActiveK1Company(c)) bizK1Active += amt;
-      } else bizOther += amt;
-    }
-
-    // Personal income entries
-    let perW2 = 0;
-    let perOrdinary = 0;
-    let interest = 0;
-    let dividend = 0;
-    let perCapGains = 0;
-    for (const e of personalEntries) {
-      if (e.income_date < yearStart || e.income_date > yearEnd) continue;
-      if (taxCompany !== "all" && (e as any).company !== taxCompany) continue;
-      const amt = Number(e.gross_amount || 0);
-      const subtype = (e as any).ui_income_subtype?.toLowerCase() || "";
-      const cat = classifyPersonalIncome(e as any);
-      if (subtype === "interest") interest += amt;
-      else if (subtype === "dividend" || subtype === "dividends") dividend += amt;
-      else if (cat === "w2") perW2 += amt;
-      else if (cat === "capital_gains") perCapGains += personalInvestmentGain(e); // realized gain, never proceeds
-      else if (cat === "loss") {
-        /* skip — losses tracked in tax engine */
-      } else perOrdinary += amt;
-    }
-
-    // Investment income (year-filtered)
-    const investYearEntries = investmentEntries.filter(
-      (e) => e.entry_date >= yearStart && e.entry_date <= yearEnd,
-    );
-    const investBuckets = aggregateInvestmentTaxBuckets(investYearEntries);
-    const investmentTotal = investBuckets.shortTermSales + investBuckets.longTermSales;
-    const investmentDividends = investBuckets.dividends;
-
-    const w2 = bizW2 + perW2;
-    const income1099 = biz1099 + perOrdinary + bizOther;
-    const k1Active = bizK1Active;
-    const k1Passive = bizK1Passive;
-    const k1 = k1Active + k1Passive;
-    const investment = perCapGains + investmentTotal;
-    const dividendTotal = dividend + investmentDividends;
-    const total = w2 + income1099 + k1 + investment + interest + dividendTotal;
-
-    return {
-      w2,
-      income1099,
-      k1,
-      k1Active,
-      k1Passive,
-      investment,
-      interest,
-      dividend: dividendTotal,
-      total,
-    };
-  }, [transactions, personalEntries, investmentEntries, taxYear, taxCompany, companies]);
+    const { investmentPosition: _position, ...rows } = buildReportsIncomeSummary({
+      taxYear: Number(taxYear),
+      companyFilter: taxCompany,
+      transactions,
+      personalEntries,
+      investmentEntries,
+      stockTransactions,
+      companies,
+      filingStatus: taxSettings?.filingStatus,
+      carryforward: carryforwardForYear(taxSettings, Number(taxYear)),
+      confirmedDuplicateKeys: investmentDuplicateKeys,
+    });
+    return rows;
+  }, [transactions, personalEntries, investmentEntries, stockTransactions, investmentDuplicateKeys, taxSettings, taxYear, taxCompany, companies]);
 
   // ──── Deductions Summary (Section 3) ────
   const deductions = useMemo(() => {
@@ -673,7 +612,7 @@ export default function Reports() {
     logExportPayload("csv");
     const { companyLabel, income, business, deductions: ded, tax, quarters } = exportPayload;
     let csv = `Annual Tax Summary\nCompany,${companyLabel}\nTax Year,${taxYear}\n\n`;
-    csv += `INCOME SUMMARY\nW-2 Income,${income.w2}\n1099 Income,${income.income1099}\nK-1 Income (Active),${income.k1Active}\nK-1 Income (Passive),${income.k1Passive}\nK-1 Income (Total),${income.k1}\nInvestment (cap gains),${income.investment}\nInterest Income,${income.interest}\nDividend Income,${income.dividend}\nTotal Gross Income,${income.total}\n\n`;
+    csv += `INCOME SUMMARY\nW-2 Income,${income.w2}\n1099 Income,${income.income1099}\nK-1 Income (Active),${income.k1Active}\nK-1 Income (Passive),${income.k1Passive}\nK-1 Income (Total),${income.k1}\nInvestment (cap gains),${income.investment}\nInterest Income,${income.interest}\nDividend Income,${income.dividend}\nOrdinary Losses (Personal Income),${-income.ordinaryLosses}\nTotal Gross Income,${income.total}\n\n`;
     csv += `BUSINESS / SCHEDULE C\nGross Receipts/Sales,${business.grossReceipts}\n`;
     for (const c of business.categories) {
       if (c.label === HOME_OFFICE_REPORT_LABEL && c.amount <= 0) continue;
@@ -997,6 +936,9 @@ export default function Reports() {
               <KVRow label="Investment Income (capital gains)" value={fmt(incomeSummary.investment)} />
               <KVRow label="Interest Income" value={fmt(incomeSummary.interest)} />
               <KVRow label="Dividend Income" value={fmt(incomeSummary.dividend)} />
+              {incomeSummary.ordinaryLosses > 0 && (
+                <KVRow label="Ordinary Losses (Personal Income)" value={fmt(-incomeSummary.ordinaryLosses)} />
+              )}
             </div>
             <div className="mt-3 pt-3 border-t border-border flex justify-between">
               <span className="text-sm font-semibold text-foreground">Total Gross Income</span>

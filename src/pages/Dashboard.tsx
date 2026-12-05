@@ -9,6 +9,7 @@ import { useDashboardSummary } from "@/hooks/useDashboardSummary";
 import { useIncomeEntries } from "@/hooks/useIncome";
 import { usePersonalIncomeEntries } from "@/hooks/usePersonalIncome";
 import { useInvestmentIncomeEntries } from "@/hooks/useInvestmentIncome";
+import { getTodayLocalDateString } from "@/lib/localDate";
 import { useInvestmentPosition } from "@/hooks/useInvestmentPosition";
 import { useTaxEstimate } from "@/hooks/useTaxEstimate";
 import { useW4Calculation } from "@/hooks/useW4Calculation";
@@ -300,6 +301,10 @@ export default function Dashboard() {
     projectedPaychecks,
     streams: streams || [],
     includePlanned: projection,
+    // Current tax year only; Actual Only stops at today, Full Year keeps
+    // future-dated records inside the year (same scope as the tax estimate).
+    taxYear: currentYear,
+    asOf: projection ? null : getTodayLocalDateString(),
   });
   const businessProfitValue = businessSummary.profit;
   const w2TotalValue = activeDebug?.w2Income ?? summary.w2Income;
