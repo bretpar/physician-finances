@@ -1,3 +1,4 @@
+import { InvestmentIncompleteNotice } from "@/components/tax/InvestmentIncompleteNotice";
 import { FSA_KINDS, FSA_LABELS, fsaTotal, readPlannerFsa, plannerFsaNotes, projectFsa, readFsaConfigs, type FsaKind } from "@/lib/fsaDeductions";
 import { employerMatchFormulaByStream, isW2CompanyType, plannerEmployerInput, plannerEmployerNotes } from "@/lib/employerMatchPaycheck";
 import { fsaConfigsByStream } from "@/hooks/useProjectedIncome";
@@ -1247,6 +1248,8 @@ export default function ProjectedIncome() {
             : "Plan your expected income for the year and see how it affects your tax estimate."}
         </p>
       </div>
+
+      <InvestmentIncompleteNotice />
 
       {onboardingEstimate && (
         <div data-testid="planner-onboarding-estimate" className="flex gap-3 rounded-lg border border-primary/20 bg-primary/5 p-3 text-sm">

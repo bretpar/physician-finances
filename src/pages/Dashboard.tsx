@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import { InvestmentIncompleteNotice } from "@/components/tax/InvestmentIncompleteNotice";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
 import { useTransactions } from "@/hooks/useTransactions";
@@ -373,6 +374,8 @@ export default function Dashboard() {
         </div>
         <p className="text-xs text-muted-foreground/80">Here's your money at a glance.</p>
       </header>
+
+      <InvestmentIncompleteNotice />
 
       {showProfileReviewBanner && (
         <section className="rounded-xl border border-border bg-card p-4 shadow-sm">

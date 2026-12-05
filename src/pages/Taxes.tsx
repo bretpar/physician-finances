@@ -23,6 +23,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import TaxBreakdown from "@/components/tax-breakdown/TaxBreakdown";
 import W4PaycheckAdjustmentCard from "@/components/tax/W4PaycheckAdjustmentCard";
+import { InvestmentIncompleteNotice } from "@/components/tax/InvestmentIncompleteNotice";
 import { cn } from "@/lib/utils";
 import { useTaxSettings } from "@/hooks/useTaxSettings";
 import { useTaxEstimate } from "@/hooks/useTaxEstimate";
@@ -301,12 +302,14 @@ export default function Taxes() {
               and planned income.
             </p>
           </div>
+          <InvestmentIncompleteNotice />
           <W4PaycheckAdjustmentCard />
         </TabsContent>
         )}
 
         <TabsContent value="overview" className="space-y-6 mt-0">
       <IncomeLinkIssuesBanner issues={linkIssues} />
+      <InvestmentIncompleteNotice />
       {healthcareTreatmentUnsure.length > 0 && (
         <div
           data-testid="healthcare-treatment-unsure-notice"

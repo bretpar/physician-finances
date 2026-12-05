@@ -37,12 +37,14 @@ export interface InvestmentRecord {
   gain: number;
 }
 
-export type InvestmentAmbiguityType = "missing_basis" | "gain_mismatch" | "unknown_holding" | "suspected_duplicate";
+export type InvestmentAmbiguityType = "missing_basis" | "gain_mismatch" | "unknown_holding" | "suspected_duplicate" | "ambiguous_loss";
 
 export interface InvestmentAmbiguity {
   type: InvestmentAmbiguityType;
   keys: string[];
   message: string;
+  /** Sale left out of taxable income because neither basis nor gain is known — the estimate may be too low. */
+  understatesTax?: boolean;
   /** Present for suspected duplicates: the key that, once confirmed, counts the pair once. */
   confirmKey?: string;
 }
@@ -124,7 +126,7 @@ function saleGain(args: {
   if (proceeds > 0) {
     return {
       gain: 0,
-      flags: [{ type: "missing_basis", keys: [key], message: `${label}: ${fmt(proceeds)} of proceeds has no cost basis or realized gain recorded, so it is not counted as taxable income yet.` }],
+      flags: [{ type: "missing_basis", understatesTax: true, keys: [key], message: `${label}: ${fmt(proceeds)} of proceeds has no cost basis or realized gain recorded, so it is not counted as taxable income yet. Estimated taxes may be understated until you add it.` }],
     };
   }
   return { gain: 0, flags: [] };
@@ -164,10 +166,50 @@ function normalizeStockTransaction(s: any): Normalized {
   return { record: { key, ledger: "stock", id: String(s.id), date: s.sale_date, kind, label, proceeds, costBasis: basis, gain: g.gain }, notes: String(s.notes ?? ""), flags };
 }
 
-/** True when a Personal Income row is a capital sale/loss owned by this calculation. */
+const lower = (v: unknown) => String(v ?? "").toLowerCase().trim();
+
+/**
+ * True when a Personal Income row is EXPLICITLY a capital sale/loss owned by
+ * this calculation. A generic "Loss" row (no capital subtype, no cost basis,
+ * no realized gain/loss) is not an investment loss: it keeps its established
+ * ordinary treatment and never enters Schedule D or a carryforward.
+ */
 export function isPersonalInvestmentRow(row: any): boolean {
   const cat = classifyPersonalIncome(row);
-  return cat === "capital_gains" || cat === "loss";
+  if (cat === "capital_gains") return true;
+  if (cat !== "loss") return false;
+  if (lower(row.ui_income_subtype) === "capital_loss" || lower(row.income_type) === "capital_loss") return true;
+  const taxCat = lower(row.tax_category);
+  if (taxCat === "capital_gains" || taxCat === "capital_gain" || taxCat === "capital_loss") return true;
+  return row.cost_basis != null || row.realized_gain_loss != null;
+}
+
+/** A Personal Income loss that is not identified as an investment loss. */
+export function isAmbiguousPersonalLoss(row: any): boolean {
+  return classifyPersonalIncome(row) === "loss" && !isPersonalInvestmentRow(row);
+}
+
+const NIIT_PERSONAL_SUBTYPES = new Set(["dividend", "dividends", "interest"]);
+const isTaxExempt = (row: any) =>
+  /tax[_\s-]?exempt|municipal/.test(`${lower(row.ui_income_subtype)} ${lower(row.income_type)} ${lower(row.tax_category)}`);
+
+/**
+ * §1411 investment income recorded as ordinary Personal Income rows: taxable
+ * dividends and taxable interest. These rows are already in ordinary taxable
+ * income through the personal aggregate — this adds them to the NIIT base
+ * only. Tax-exempt interest and rows owned by the capital calculation are
+ * excluded.
+ */
+export function personalNetInvestmentIncome(rows: any[] | null | undefined): number {
+  let total = 0;
+  for (const row of rows ?? []) {
+    if (isTaxExempt(row) || isPersonalInvestmentRow(row)) continue;
+    if (classifyPersonalIncome(row) !== "ordinary") continue;
+    const subtype = lower(row.ui_income_subtype) || lower(row.income_type);
+    if (!NIIT_PERSONAL_SUBTYPES.has(subtype)) continue;
+    total += Math.max(0, num(row.gross_amount));
+  }
+  return r2(total);
 }
 
 function normalizePersonalRow(e: any): Normalized {
@@ -245,7 +287,19 @@ export function computeInvestmentPosition(args: InvestmentPositionArgs): Investm
     normalized.push(normalizeInvestmentEntry(e));
   }
   for (const s of args.stockTransactions ?? []) normalized.push(normalizeStockTransaction(s));
+  const ambiguousLosses: InvestmentAmbiguity[] = [];
   for (const e of args.personalEntries ?? []) {
+    if (isAmbiguousPersonalLoss(e)) {
+      const d = String(e.income_date ?? "");
+      if (Number(d.slice(0, 4)) === taxYear && (!asOf || d <= asOf)) {
+        ambiguousLosses.push({
+          type: "ambiguous_loss",
+          keys: [`personal:${e.id}`],
+          message: `${e.name || e.company || "Loss"} (${d}): this Personal Income loss is not identified as an investment loss, so it stays an ordinary loss and is not netted against capital gains or carried forward. Review its type if it was an investment sale.`,
+        });
+      }
+      continue;
+    }
     if (!isPersonalInvestmentRow(e)) continue;
     // Owned here in every year so a prior-year sale can never leak into
     // current-year personal income through the generic aggregate.
@@ -269,7 +323,7 @@ export function computeInvestmentPosition(args: InvestmentPositionArgs): Investm
   }
   const dropped = new Set<string>();
   const paired = new Set<string>();
-  const ambiguities: InvestmentAmbiguity[] = [];
+  const ambiguities: InvestmentAmbiguity[] = [...ambiguousLosses];
   const ordered = [...inScope].sort((a, b) => LEDGER_RANK[a.record.ledger] - LEDGER_RANK[b.record.ledger]);
   for (let i = 0; i < ordered.length; i++) {
     const a = ordered[i].record;

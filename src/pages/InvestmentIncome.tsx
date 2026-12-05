@@ -12,6 +12,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { DateField } from "@/components/DateField";
 import { cn } from "@/lib/utils";
+import { Link } from "react-router-dom";
 
 import {
   calculateInvestmentTaxableAmount,
@@ -31,6 +32,7 @@ import { useInvestmentPosition } from "@/hooks/useInvestmentPosition";
 import { useUpdateTaxSettings } from "@/hooks/useTaxSettings";
 import type { InvestmentRecord } from "@/lib/investmentCalculation";
 import { Badge } from "@/components/ui/badge";
+import { MissingBasisAction } from "@/components/investments/MissingBasisAction";
 import { formatDate, formatDateShort } from "@/lib/localDate";
 import { Switch } from "@/components/ui/switch";
 import { TransactionDetailSheet, type DetailSection, type SummaryRow } from "@/components/TransactionDetailSheet";
@@ -414,7 +416,7 @@ export default function InvestmentIncome() {
             </div>
           )}
           {position.fullYear.ambiguities.length > 0 && (
-            <ul className="mt-3 space-y-1.5 rounded-md border border-warning/40 bg-warning/10 p-2.5 text-xs text-foreground">
+            <ul data-testid="investment-review-list" className="mt-3 space-y-1.5 rounded-md border border-warning/40 bg-warning/10 p-2.5 text-xs text-foreground">
               {position.fullYear.ambiguities.map((a) => (
                 <li key={a.keys.join("|") + a.type} className="flex flex-wrap items-center justify-between gap-2">
                   <span>{a.message}</span>
@@ -422,6 +424,18 @@ export default function InvestmentIncome() {
                     <Button size="sm" variant="outline" className="h-7" disabled={confirmDuplicate.isPending} onClick={() => confirmDuplicate.mutate(a.confirmKey!)}>
                       Same sale — count once
                     </Button>
+                  )}
+                  {a.type === "missing_basis" && (() => {
+                    const record = position.fullYear.records.find((r) => r.key === a.keys[0]);
+                    if (!record) return null;
+                    if (record.ledger === "investment") {
+                      const entry = entries.find((e) => e.id === record.id);
+                      return entry ? <Button size="sm" variant="outline" className="h-7" onClick={() => openEdit(entry)}>Edit sale</Button> : null;
+                    }
+                    return <MissingBasisAction record={record} />;
+                  })()}
+                  {a.type === "ambiguous_loss" && (
+                    <Button asChild size="sm" variant="outline" className="h-7"><Link to="/personal-income">Review in Personal Income</Link></Button>
                   )}
                 </li>
               ))}

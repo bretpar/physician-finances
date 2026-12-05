@@ -3,7 +3,7 @@
  * income / tax engine correction. Baseline: $400,000 W-2 wages.
  */
 import { describe, expect, it } from "vitest";
-import { computeInvestmentPosition, investmentDuplicateKey, type InvestmentPositionArgs } from "@/lib/investmentCalculation";
+import { computeInvestmentPosition, investmentDuplicateKey, personalNetInvestmentIncome, type InvestmentPositionArgs } from "@/lib/investmentCalculation";
 import { computeUnifiedTaxEstimate } from "@/lib/taxCalculationService";
 import { makeInput } from "@/lib/taxValidation/defaults";
 import { calculateIncrementalInvestmentTax } from "@/lib/investmentTaxRecommendation";
@@ -192,5 +192,59 @@ describe("incremental investment withholding recommendation", () => {
       extraRecords: [{ key: "draft", ledger: "investment", id: "draft", date: "2026-03-01", kind: "short_term", label: "Draft", proceeds: null, costBasis: null, gain: 20_000 }],
     });
     expect(replaced.ordinaryInvestmentIncome - baseline.ordinaryInvestmentIncome).toBe(20_000);
+  });
+});
+
+describe("final investment accuracy corrections", () => {
+  it("a generic Personal Income loss is not a capital loss: no Schedule D netting, no carryforward, flagged for review", () => {
+    const generic = { id: "g1", income_date: "2026-04-01", name: "Rental write-off", income_type: "other", ui_income_subtype: "loss", tax_category: "loss", gross_amount: 10_000, cost_basis: null, realized_gain_loss: null, notes: "" };
+    const pos = position({ personalEntries: [generic], investmentEntries: [modern({ taxable_amount: 8_000 })] });
+    expect(pos.personalIdsHandled.has("g1")).toBe(false); // stays on its established ordinary path
+    expect(pos.netShortTermGain).toBe(8_000);              // not netted against the gain
+    expect(pos.netCapitalLoss).toBe(0);
+    expect(pos.capitalLossCarryforward).toBe(0);
+    expect(pos.ambiguities.filter((a) => a.type === "ambiguous_loss").map((a) => a.keys)).toEqual([["personal:g1"]]);
+    // Outside the year → no flag.
+    expect(position({ personalEntries: [{ ...generic, income_date: "2025-04-01" }] }).ambiguities).toEqual([]);
+
+    // Explicit capital loss still nets and carries forward.
+    const explicit = position({ personalEntries: [{ ...generic, id: "c1", ui_income_subtype: "capital_loss" }] });
+    expect(explicit.personalIdsHandled.has("c1")).toBe(true);
+    expect(explicit.capitalLossDeduction).toBe(3_000);
+    expect(explicit.capitalLossCarryforward).toBe(7_000);
+    expect(explicit.ambiguities.some((a) => a.type === "ambiguous_loss")).toBe(false);
+  });
+
+  it("a legacy sale with no basis and no gain is flagged as understating tax, never taxed as zero-basis, and clears once corrected", () => {
+    const incomplete = position({ stockTransactions: [legacy({ total_sale_amount: 50_000 })] });
+    expect(incomplete.taxableInvestmentIncome).toBe(0); // not assumed to be a $50k gain
+    expect(incomplete.ambiguities).toHaveLength(1);
+    expect(incomplete.ambiguities[0]).toMatchObject({ type: "missing_basis", understatesTax: true, keys: ["stock:s1"] });
+
+    const corrected = position({ stockTransactions: [legacy({ total_sale_amount: 50_000, cost_basis: 30_000, gain_loss: 20_000 })] });
+    expect(corrected.ambiguities).toEqual([]);
+    expect(corrected.taxableInvestmentIncome).toBe(20_000);
+  });
+
+  it("$400k W-2 + $5k Personal Income dividends + $5k taxable interest → $380 NIIT; tax-exempt interest excluded; ordinary income not doubled", () => {
+    const row = (o: Record<string, unknown>) => ({ income_date: "2026-05-01", income_type: "other", tax_category: "ordinary", gross_amount: 5_000, cost_basis: null, realized_gain_loss: null, ...o });
+    const rows = [
+      row({ id: "d", ui_income_subtype: "dividend" }),
+      row({ id: "i", ui_income_subtype: "interest" }),
+      row({ id: "x", ui_income_subtype: "tax_exempt_interest", gross_amount: 9_000 }),
+      row({ id: "o", ui_income_subtype: "other_income", gross_amount: 2_000 }),
+      row({ id: "w", income_type: "w2", ui_income_subtype: "w2_user", tax_category: "w2", gross_amount: 400_000 }),
+    ];
+    expect(personalNetInvestmentIncome(rows)).toBe(10_000);
+    const pos = position({ personalEntries: rows });
+    expect(pos.netInvestmentIncome).toBe(0); // the capital ledgers do not also count them
+    const result = computeUnifiedTaxEstimate(makeInput({
+      filingStatus: "single",
+      personalIncome: 410_000, // wages + the dividends and interest, once
+      personalW2: 400_000,
+      netInvestmentIncome: pos.netInvestmentIncome + personalNetInvestmentIncome(rows),
+    }));
+    expect(result.estimate.niit).toBe(380);
+    expect(result.debug.totalGrossIncome).toBe(410_000);
   });
 });

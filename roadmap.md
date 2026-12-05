@@ -1,3 +1,10 @@
+# Final investment and tax-year accuracy corrections
+- [x] Generic Personal Income losses no longer enter capital-loss netting or carryforward; flagged for review.
+- [x] Sales missing basis and gain: fix action on Investments plus incomplete-estimate warning on Dashboard, Tax Overview, Income Planner and W-4.
+- [x] Personal Income dividends and taxable interest added to NIIT once ($380 fixture); tax-exempt interest excluded.
+- [x] Tax-year filter applied across the shared estimate ($400k fixture); records untouched.
+- [x] Focused tests (22) and related page/W-4 tests pass; only the known plannerDetailedBreakdown failure remains. No browser QA, no publishing.
+
 # Investment income and tax engine correction
 - [x] Repair the four stale Planner paycheck test fixtures; 73 Planner/FSA/investment tests passed, no application changes. Broader check found one unchanged out-of-scope failure in plannerDetailedBreakdown.test.ts (legacy split inheritance).
 - [x] One shared investment calculation across all three ledgers (realized gains, netting, loss limit, carryforward, tax-year scope).

@@ -18,7 +18,8 @@ import { useMileageYTD, getMileageEntryDeduction } from "@/hooks/useMileage";
 import { useProjectedStreams, useProjectedBonuses, generateProjectedPaychecks, getProjectedTotals, useStreamOverrides, usePlannerConversions } from "@/hooks/useProjectedIncome";
 import { useStockTransactions } from "@/hooks/useStocks";
 import { sumInvestmentActualTaxSaved, useInvestmentIncomeEntries, useInvestmentDuplicateConfirmations } from "@/hooks/useInvestmentIncome";
-import { computeInvestmentPosition, carryforwardForYear } from "@/lib/investmentCalculation";
+import { computeInvestmentPosition, carryforwardForYear, personalNetInvestmentIncome } from "@/lib/investmentCalculation";
+import { isInTaxYear } from "@/lib/taxYearScope";
 import { useRetirementContributions, useAnnualizedContributions, annualizeContributionAmount } from "@/hooks/useRetirementContributions";
 import { computeRetirementOpportunity } from "@/lib/retirementOpportunityEngine";
 import { buildRetirementOpportunityInput, dedupeRetirementSources } from "@/lib/retirementCanonicalInput";
@@ -672,9 +673,12 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       lineage.incomeEntries,
       options.excludeTransactionId,
     );
-    const allTxs = replacementContext.transactions;
+    // Tax-year scope: prior- and later-year records stay saved and available
+    // for matching/lineage, but never enter this year's estimate.
+    const inYear = (d: string | null | undefined) => isInTaxYear(d, currentYear);
+    const allTxs = replacementContext.transactions.filter((t) => inYear(t.transaction_date));
     const actualTxs = allTxs.filter((t) => t.transaction_date <= todayStr);
-    const allIncomeRows = replacementContext.incomeEntries;
+    const allIncomeRows = replacementContext.incomeEntries.filter((e) => inYear(e.income_date));
     const actualIncomeRows = allIncomeRows.filter((e) => e.income_date <= todayStr);
     // Personal-bucket rows can also belong to the transaction being edited
     // (a Business Activity income row whose income_entry was routed to the
@@ -684,12 +688,12 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     const allPersonalRows = excludeIncomeEntriesLinkedToTransaction(
       personalEntries || [],
       options.excludeTransactionId,
-    ).filter((e) => e.include_in_tax_estimate !== false);
+    ).filter((e) => e.include_in_tax_estimate !== false && inYear(e.income_date));
     const actualPersonalRows = allPersonalRows.filter((e) => e.income_date <= todayStr);
 
-    const allStockRows = stockTxs || [];
+    const allStockRows = (stockTxs || []).filter((s) => inYear(s.sale_date));
     const actualStockRows = allStockRows.filter((s) => s.sale_date <= todayStr);
-    const allInvestmentRows = (investmentEntries || []).filter((e) => e.id !== options.excludeInvestmentEntryId);
+    const allInvestmentRows = (investmentEntries || []).filter((e) => e.id !== options.excludeInvestmentEntryId && inYear(e.entry_date));
     const actualInvestmentRows = allInvestmentRows.filter((s) => s.entry_date <= todayStr);
 
     return {
@@ -713,7 +717,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         matchingTransactions: matchingTxs,
       },
     };
-  }, [transactions, reconciledIncomeEntries, personalEntries, stockTxs, investmentEntries, companies, rates?.businessStateTaxApplicationMode, rates?.businessStateTaxCompanyIds, todayStr, options.excludeTransactionId, options.excludeInvestmentEntryId, lineageConfirmations, transactionHistory, incomeEntries]);
+  }, [transactions, reconciledIncomeEntries, personalEntries, stockTxs, investmentEntries, companies, rates?.businessStateTaxApplicationMode, rates?.businessStateTaxCompanyIds, todayStr, currentYear, options.excludeTransactionId, options.excludeInvestmentEntryId, lineageConfirmations, transactionHistory, incomeEntries]);
 
   const isLoading = incLoading || piLoading || txLoading || ratesLoading || milLoading || strLoading || bonLoading || stkLoading || invLoading || retLoading || tpLoading || tsLoading || hoLoading;
 
@@ -1008,6 +1012,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         .filter((p) => incomeScope === "actualPlusPlanned" || p.payment_date <= todayStr)
         .reduce((s, p) => s + Number(p.amount), 0);
       const manualSavingsTotal = taxSavings
+        .filter((e) => isInTaxYear(e.savings_date, currentYear))
         .filter((e) => incomeScope === "actualPlusPlanned" || e.savings_date <= todayStr)
         .reduce((s, e) => s + Number(e.amount), 0);
       // Per-entry "Additional Tax Reserve" the user marked on income entries
@@ -1243,7 +1248,9 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         if (earner !== "spouse") continue;
         projectedSpouseW2FicaWages += Math.max(0, p.grossAmount - getProjectedTotals([p], streams || [], companies).section125Deductions);
       }
-      const netInvestmentIncome = Math.max(0, investmentPosition.netInvestmentIncome + personalCapGains + personalRental);
+      // Personal Income dividends and taxable interest are already in ordinary
+      // income (personalOrdinary); here they only join the §1411 base.
+      const netInvestmentIncome = Math.max(0, investmentPosition.netInvestmentIncome + personalCapGains + personalRental + personalNetInvestmentIncome(personal));
 
       return {
         onboardingForecast,
