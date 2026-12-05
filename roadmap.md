@@ -1,4 +1,5 @@
 # Investment income and tax engine correction
+- [x] Repair the four stale Planner paycheck test fixtures; 73 Planner/FSA/investment tests passed, no application changes. Broader check found one unchanged out-of-scope failure in plannerDetailedBreakdown.test.ts (legacy split inheritance).
 - [x] One shared investment calculation across all three ledgers (realized gains, netting, loss limit, carryforward, tax-year scope).
 - [x] Proven-only cross-ledger de-duplication; suspected duplicates flagged with a non-destructive confirmation.
 - [x] Add/Edit recommendation priced against the correct baseline (Edit excluded once), incremental federal tax + NIIT.

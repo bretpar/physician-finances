@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import {
   aggregatePlannedBusinessExpenses,
   resolvePlannedStreamCompanyId,
@@ -134,6 +134,13 @@ function fullStream(overrides: Partial<ProjectedIncomeStream> = {}): ProjectedIn
 }
 
 describe("getProjectedTotals — K-1 forecast expenses feed the engine", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 5, 15, 12));
+  });
+
+  afterEach(() => vi.useRealTimers());
+
   it("persists forecast_expense_per_period when saving a new planned K-1 stream", () => {
     const payload = buildProjectedIncomeStreamInsert(fullStream({ company_type: "k1" }), "user-1", "org-1");
 
@@ -150,11 +157,11 @@ describe("getProjectedTotals — K-1 forecast expenses feed the engine", () => {
     const stream = fullStream();
     const paychecks = generateProjectedPaychecks([stream], [], [], [], [], []);
     const activeCount = paychecks.filter((p) => p.matchStatus === "active").length;
-    expect(activeCount).toBeGreaterThan(0);
+    expect(activeCount).toBe(6); // July through December, independent of the test-run date
     const totals = getProjectedTotals(paychecks, [stream]);
     expect(totals.seIncome).toBe(activeCount * 10000);
     // Engine consumes this; planned K-1 net = gross − forecastBusinessExpenses
-    expect(totals.forecastBusinessExpenses).toBe(activeCount * 2000);
+    expect(totals.forecastBusinessExpenses).toBe(12000);
   });
 
   it("contributes $0 forecast expenses when stream is not SE (W-2)", () => {

@@ -86,7 +86,7 @@ const paycheck = (over: Record<string, unknown>) => ({
   medicareWithholding: 0,
   retirement401k: 0,
   employerRetirementContribution: 0,
-  preTaxDeductions: 50,
+  preTaxDeductions: 250, // detailed override aggregate: 50 Other + 200 healthcare
   healthcareDeduction: 200,
   hsaContribution: 0,
   netAmount: 8_550,
@@ -105,14 +105,19 @@ describe("planned W-2 premiums", () => {
     expect(t.w2Income).toBe(10_000);
   });
 
-  it("does not double-count when the premium is already inside the aggregate pre-tax total", () => {
-    // Aggregate mode: preTaxDeductions 250 already includes the 200 premium.
-    const t = getProjectedTotals(
-      [paycheck({ hasDetailedBreakdown: false, preTaxDeductions: 250 })],
-      [stream],
-      [VA],
-    );
-    expect(t.preTaxDeductions).toBe(250);
+  it("counts premiums once for ordinary streams and detailed aggregate overrides", () => {
+    // Ordinary streams store Other separately; detailed overrides include the premium.
+    for (const hasDetailedBreakdown of [false, true]) {
+      const t = getProjectedTotals(
+        [paycheck({ hasDetailedBreakdown, preTaxDeductions: hasDetailedBreakdown ? 250 : 50 })],
+        [stream],
+        [VA],
+      );
+      expect(t.preTaxDeductions).toBe(250);
+      expect(t.section125Deductions).toBe(200); // Other retains its federal-only classification
+      expect(t.w2Income - t.preTaxDeductions).toBe(9750);
+      expect(t.w2Income - t.section125Deductions).toBe(9800);
+    }
   });
 
   it("leaves non-designated companies unchanged", () => {
@@ -128,7 +133,7 @@ describe("planned W-2 premiums", () => {
 
   it("keeps SE-stream premiums as self-employed health insurance, not W-2 pre-tax", () => {
     const t = getProjectedTotals(
-      [paycheck({ streamCompanyType: "1099_schedule_c" })],
+      [paycheck({ streamCompanyType: "1099_schedule_c", hasDetailedBreakdown: false, preTaxDeductions: 50 })],
       [{ ...stream, company_type: "1099_schedule_c", source_id: "biz-1" }],
       [{ id: "biz-1", companyType: "1099_schedule_c", advancedFieldVisibility: { healthcare_deduction: true, [HEALTHCARE_PRETAX_PAYROLL_KEY]: true } }],
     );
