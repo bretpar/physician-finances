@@ -258,7 +258,8 @@ export function sourceCardGross(sources: Row[]) {
     if (s.kind === "business") business += num(s.revenue);
     else if (s.kind === "w2") w2 += num(s.grossWages);
     else if (s.kind === "other") other += num(s.grossAmount);
-    else if (s.kind === "capital_gains") capitalGains += num(s.net) + num(s.dividends);
+    // `net` already includes dividends — adding them again double-counted.
+    else if (s.kind === "capital_gains") capitalGains += num(s.net);
   }
   return { business: round2(business), w2: round2(w2), other: round2(other), capitalGains: round2(capitalGains), recordTotal: round2(business + w2 + other) };
 }

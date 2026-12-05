@@ -69,8 +69,8 @@ export function aggregateInvestmentTaxBuckets(entries: InvestmentIncomeEntry[]) 
   // Bucket routing for the central tax engine:
   //  - Short-term sales (gain side) and non-qualified dividends → ordinary income.
   //  - Long-term sales (gain side) and qualified dividends → long-term capital gains.
-  // NOTE: We do not yet apply the $3,000 annual capital loss limitation or
-  // cross-bucket loss carryovers — losses only offset same-type gains here.
+  // Per-entry display helper only. Tax math (netting, loss limit, carryforward,
+  // tax-year scope, all ledgers) lives in src/lib/investmentCalculation.ts.
   const ordinaryInvestmentIncome = Math.max(0, shortTermSales) + Math.max(0, nonQualifiedDividends);
   const longTermCapitalGain = Math.max(0, longTermSales) + Math.max(0, qualifiedDividends);
   return {
@@ -169,6 +169,37 @@ export function useDeleteInvestmentIncomeEntry() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["investment_income_entries"] });
       toast.success("Investment income deleted");
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+}
+
+/** Cross-ledger sales the user confirmed are the same sale (review keys only — no record is edited). */
+export function useInvestmentDuplicateConfirmations(): string[] {
+  const { data } = useQuery({
+    queryKey: ["link-review-dismissals", "investment-duplicate"],
+    queryFn: async () => {
+      const { data, error } = await supabase.from("link_review_dismissals").select("item_key").like("item_key", "investment-duplicate:%");
+      if (error) throw error;
+      return (data ?? []).map((r) => r.item_key as string);
+    },
+  });
+  return data ?? EMPTY_KEYS;
+}
+const EMPTY_KEYS: string[] = [];
+
+export function useConfirmInvestmentDuplicate() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (itemKey: string) => {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) throw new Error("Not authenticated");
+      const { error } = await supabase.from("link_review_dismissals").insert({ user_id: user.id, item_key: itemKey, note: "Same sale recorded in two ledgers" });
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["link-review-dismissals"] });
+      toast.success("Counted once");
     },
     onError: (e: Error) => toast.error(e.message),
   });

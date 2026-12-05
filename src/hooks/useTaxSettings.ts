@@ -108,6 +108,10 @@ export interface TaxRates {
   itemizedOtherDeductions: number;
   itemizedMortgageInterest: number;
   itemizedMortgageBalance: number | null;
+  /** Prior-year capital-loss carryforward entered by the user; applies only to capitalLossCarryforwardYear. */
+  capitalLossCarryforwardShort: number;
+  capitalLossCarryforwardLong: number;
+  capitalLossCarryforwardYear: number | null;
   /** Annual student loan interest expected to be paid this year (§221). */
   studentLoanInterestAnnual: number;
   qualifyingChildrenCount: number;
@@ -195,6 +199,9 @@ const DEFAULT_RATES: TaxRates = {
   itemizedOtherDeductions: 0,
   itemizedMortgageInterest: 0,
   itemizedMortgageBalance: null,
+  capitalLossCarryforwardShort: 0,
+  capitalLossCarryforwardLong: 0,
+  capitalLossCarryforwardYear: null,
   studentLoanInterestAnnual: 0,
   qualifyingChildrenCount: 0,
   otherDependentsCount: 0,
@@ -347,6 +354,9 @@ function mapTaxSettingsRow(data: any): TaxRates {
     itemizedOtherDeductions: Number(d.itemized_other_deductions) || 0,
     itemizedMortgageInterest: Number((d as any).itemized_mortgage_interest) || 0,
     itemizedMortgageBalance: (d as any).itemized_mortgage_balance != null ? Number((d as any).itemized_mortgage_balance) : null,
+    capitalLossCarryforwardShort: Number((d as any).capital_loss_carryforward_short) || 0,
+    capitalLossCarryforwardLong: Number((d as any).capital_loss_carryforward_long) || 0,
+    capitalLossCarryforwardYear: (d as any).capital_loss_carryforward_year != null ? Number((d as any).capital_loss_carryforward_year) : null,
     studentLoanInterestAnnual: Number((d as any).student_loan_interest_annual) || 0,
     qualifyingChildrenCount: Number(d.qualifying_children_count) || 0,
     otherDependentsCount: Number(d.other_dependents_count) || 0,
@@ -441,6 +451,9 @@ export function useUpdateTaxSettings() {
       if (r.itemizedOtherDeductions !== undefined) payload.itemized_other_deductions = r.itemizedOtherDeductions;
       if (r.itemizedMortgageInterest !== undefined) payload.itemized_mortgage_interest = r.itemizedMortgageInterest;
       if (r.itemizedMortgageBalance !== undefined) payload.itemized_mortgage_balance = r.itemizedMortgageBalance;
+      if (r.capitalLossCarryforwardShort !== undefined) payload.capital_loss_carryforward_short = r.capitalLossCarryforwardShort;
+      if (r.capitalLossCarryforwardLong !== undefined) payload.capital_loss_carryforward_long = r.capitalLossCarryforwardLong;
+      if (r.capitalLossCarryforwardYear !== undefined) payload.capital_loss_carryforward_year = r.capitalLossCarryforwardYear;
       if ((rest as any).studentLoanInterestAnnual !== undefined) payload.student_loan_interest_annual = (rest as any).studentLoanInterestAnnual;
       if (rest.qualifyingChildrenCount !== undefined) payload.qualifying_children_count = rest.qualifyingChildrenCount;
       if (rest.otherDependentsCount !== undefined) payload.other_dependents_count = rest.otherDependentsCount;

@@ -179,3 +179,37 @@ function calculateInvestmentIncomeTaxOnly(args: {
     estimatedTax: Math.round(tax * 100) / 100,
   };
 }
+
+/**
+ * Incremental federal income tax + NIIT from changing the household's
+ * investment slices. The baseline must already EXCLUDE the entry being priced
+ * (an unsaved Add is naturally absent; an Edit is excluded upstream once).
+ */
+export function calculateIncrementalInvestmentTax(args: {
+  filingStatus: FilingStatus;
+  baseOrdinaryTaxableIncome: number;
+  basePreferentialTaxableIncome: number;
+  baseMagi: number;
+  baseNetInvestmentIncome: number;
+  deltaOrdinary: number;
+  deltaPreferential: number;
+  deltaNetInvestmentIncome: number;
+}): { federalIncomeTax: number; niit: number; total: number } {
+  const ordBrackets = ORDINARY_BRACKETS[args.filingStatus];
+  const ltBrackets = LTCG_BRACKETS[args.filingStatus];
+  const fed = (ordRaw: number, prefRaw: number) => {
+    const ord = Math.max(0, ordRaw);
+    const pref = Math.max(0, prefRaw + Math.min(0, ordRaw));
+    return calcBracketTax(ord, ordBrackets).total
+      + calcBracketTax(ord + pref, ltBrackets).total - calcBracketTax(ord, ltBrackets).total;
+  };
+  const threshold = getTaxYearConfig().niitThreshold[args.filingStatus];
+  const niitOf = (magi: number, nii: number) => Math.min(Math.max(0, nii), Math.max(0, magi - threshold)) * NIIT_RATE;
+  const baseOrd = Math.max(0, args.baseOrdinaryTaxableIncome);
+  const basePref = Math.max(0, args.basePreferentialTaxableIncome);
+  const federalIncomeTax = fed(baseOrd + args.deltaOrdinary, basePref + args.deltaPreferential) - fed(baseOrd, basePref);
+  const niit = niitOf(args.baseMagi + args.deltaOrdinary + args.deltaPreferential, args.baseNetInvestmentIncome + args.deltaNetInvestmentIncome)
+    - niitOf(args.baseMagi, args.baseNetInvestmentIncome);
+  const round = (n: number) => Math.round(n * 100) / 100;
+  return { federalIncomeTax: round(federalIncomeTax), niit: round(niit), total: Math.max(0, round(federalIncomeTax + niit)) };
+}

@@ -19,6 +19,8 @@ vi.mock("@/hooks/useInvestmentIncome", async () => {
     useAddInvestmentIncomeEntry: () => ({ mutate: addMutate, isPending: false }),
     useUpdateInvestmentIncomeEntry: () => ({ mutate: updateMutate, isPending: false }),
     useDeleteInvestmentIncomeEntry: () => ({ mutate: deleteMutate, isPending: false }),
+    useInvestmentDuplicateConfirmations: () => [],
+    useConfirmInvestmentDuplicate: () => ({ mutate: vi.fn(), isPending: false }),
   };
 });
 
@@ -30,7 +32,11 @@ vi.mock("@/hooks/useTaxEstimate", () => ({
   useTaxEstimate: () => ({ forecastEstimate: { taxableIncome: 200000 }, actualEstimate: { taxableIncome: 200000 } }),
 }));
 
+vi.mock("@/hooks/useStocks", () => ({ useStockTransactions: () => ({ data: [], isLoading: false }) }));
+vi.mock("@/hooks/usePersonalIncome", () => ({ usePersonalIncomeEntries: () => ({ data: [], isLoading: false }) }));
+
 vi.mock("@/hooks/useTaxSettings", () => ({
+  useUpdateTaxSettings: () => ({ mutate: vi.fn() }),
   useTaxSettings: () => ({ data: { filingStatus: "married_filing_jointly", householdIncomeStreams: { investmentIncome: true } } }),
 }));
 

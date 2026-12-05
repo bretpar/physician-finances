@@ -1,3 +1,4 @@
+import { personalInvestmentGain } from "@/lib/investmentCalculation";
 import { useState, useMemo } from "react";
 import { useTransactions } from "@/hooks/useTransactions";
 import { useIncomeEntries } from "@/hooks/useIncome";
@@ -337,7 +338,7 @@ export default function Reports() {
       if (subtype === "interest") interest += amt;
       else if (subtype === "dividend" || subtype === "dividends") dividend += amt;
       else if (cat === "w2") perW2 += amt;
-      else if (cat === "capital_gains") perCapGains += amt;
+      else if (cat === "capital_gains") perCapGains += personalInvestmentGain(e); // realized gain, never proceeds
       else if (cat === "loss") {
         /* skip — losses tracked in tax engine */
       } else perOrdinary += amt;

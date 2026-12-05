@@ -17,7 +17,8 @@ import { useTaxSettings } from "@/hooks/useTaxSettings";
 import { useMileageYTD, getMileageEntryDeduction } from "@/hooks/useMileage";
 import { useProjectedStreams, useProjectedBonuses, generateProjectedPaychecks, getProjectedTotals, useStreamOverrides, usePlannerConversions } from "@/hooks/useProjectedIncome";
 import { useStockTransactions } from "@/hooks/useStocks";
-import { aggregateInvestmentTaxBuckets, sumInvestmentActualTaxSaved, useInvestmentIncomeEntries } from "@/hooks/useInvestmentIncome";
+import { sumInvestmentActualTaxSaved, useInvestmentIncomeEntries, useInvestmentDuplicateConfirmations } from "@/hooks/useInvestmentIncome";
+import { computeInvestmentPosition, carryforwardForYear } from "@/lib/investmentCalculation";
 import { useRetirementContributions, useAnnualizedContributions, annualizeContributionAmount } from "@/hooks/useRetirementContributions";
 import { computeRetirementOpportunity } from "@/lib/retirementOpportunityEngine";
 import { buildRetirementOpportunityInput, dedupeRetirementSources } from "@/lib/retirementCanonicalInput";
@@ -66,6 +67,8 @@ export type TaxMode = "actual" | "forecast";
 export interface TaxEstimateOptions {
   /** Existing income transaction replaced by the current form draft. */
   excludeTransactionId?: string | null;
+  /** Existing Investments entry replaced by the current form draft. */
+  excludeInvestmentEntryId?: string | null;
 }
 
 /**
@@ -401,6 +404,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       return (data ?? []).map((r) => r.item_key as string);
     },
   });
+  const investmentDuplicateKeys = useInvestmentDuplicateConfirmations();
   const lineageConfirmations = useMemo(
     () => new Set((lineageConfirmationKeys ?? []).map((k) => k.slice("lineage-confirm:".length))),
     [lineageConfirmationKeys],
@@ -685,7 +689,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
 
     const allStockRows = stockTxs || [];
     const actualStockRows = allStockRows.filter((s) => s.sale_date <= todayStr);
-    const allInvestmentRows = investmentEntries || [];
+    const allInvestmentRows = (investmentEntries || []).filter((e) => e.id !== options.excludeInvestmentEntryId);
     const actualInvestmentRows = allInvestmentRows.filter((s) => s.entry_date <= todayStr);
 
     return {
@@ -709,7 +713,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         matchingTransactions: matchingTxs,
       },
     };
-  }, [transactions, reconciledIncomeEntries, personalEntries, stockTxs, investmentEntries, companies, rates?.businessStateTaxApplicationMode, rates?.businessStateTaxCompanyIds, todayStr, options.excludeTransactionId, lineageConfirmations, transactionHistory, incomeEntries]);
+  }, [transactions, reconciledIncomeEntries, personalEntries, stockTxs, investmentEntries, companies, rates?.businessStateTaxApplicationMode, rates?.businessStateTaxCompanyIds, todayStr, options.excludeTransactionId, options.excludeInvestmentEntryId, lineageConfirmations, transactionHistory, incomeEntries]);
 
   const isLoading = incLoading || piLoading || txLoading || ratesLoading || milLoading || strLoading || bonLoading || stkLoading || invLoading || retLoading || tpLoading || tsLoading || hoLoading;
 
@@ -885,7 +889,20 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       const incomeEntriesClean = scope.incomeEntries;
       const personal = scope.personalEntries;
 
-      const buckets = aggregateByCategory(personal);
+      // Canonical investment position: realized gains (never proceeds), netted
+      // across holding periods, tax-year scoped, loss-limited. It owns the
+      // capital-sale Personal Income rows so they are not counted twice.
+      const investmentPosition = computeInvestmentPosition({
+        investmentEntries: scope.investmentEntries,
+        stockTransactions: scope.stockTransactions,
+        personalEntries: personal,
+        taxYear: currentYear,
+        asOf: incomeScope === "actualOnly" ? todayStr : null,
+        filingStatus: rates.filingStatus,
+        carryforward: carryforwardForYear(rates, currentYear),
+        confirmedDuplicateKeys: investmentDuplicateKeys,
+      });
+      const buckets = aggregateByCategory(personal.filter((e) => !investmentPosition.personalIdsHandled.has(String(e.id))));
       const personalW2 = buckets.w2;
       const personalOrdinary = buckets.ordinary;
       const personalCapGains = buckets.capital_gains;
@@ -938,18 +955,11 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       const totalPersonalIncome = personalW2 + personalOrdinary + personalCapGains + personalRental - personalLosses;
       const personalNonW2Income = Math.max(0, personalOrdinary + personalCapGains + personalRental - personalLosses);
 
-      const stockGains = scope.stockTransactions
-        .filter((s) => Number(s.gain_loss) > 0)
-        .reduce((sum, s) => sum + Number(s.gain_loss), 0);
-      const stockLosses = scope.stockTransactions
-        .filter((s) => Number(s.gain_loss) < 0)
-        .reduce((sum, s) => sum + Math.abs(Number(s.gain_loss)), 0);
-      const investmentBuckets = aggregateInvestmentTaxBuckets(scope.investmentEntries || []);
-      // Short-term sales (gain side), non-qualified dividends, and any net stock-transaction
-      // gains stay in the ordinary "other income" bucket alongside personal losses netting.
-      const netStockGain = Math.max(0, stockGains - stockLosses - personalLosses) + investmentBuckets.ordinaryInvestmentIncome;
-      // Long-term sales (gain side) + qualified dividends are taxed at LTCG brackets.
-      const longTermCapitalGains = investmentBuckets.longTermCapitalGain;
+      // Ordinary slice: net short-term gain + ordinary dividends − allowed
+      // capital-loss deduction (can be negative, up to the annual limit).
+      const netStockGain = investmentPosition.ordinaryInvestmentIncome;
+      // Preferential slice: net long-term gain + qualified dividends.
+      const longTermCapitalGains = investmentPosition.preferentialInvestmentIncome;
 
       const businessExpenses = scope.transactions
         .filter((t) => t.transaction_type === "expense" && !isExcludedFromBusiness(t as any) && t.entity !== "Unassigned")
@@ -1233,7 +1243,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         if (earner !== "spouse") continue;
         projectedSpouseW2FicaWages += Math.max(0, p.grossAmount - getProjectedTotals([p], streams || [], companies).section125Deductions);
       }
-      const netInvestmentIncome = Math.max(0, netStockGain + longTermCapitalGains + personalCapGains + personalRental);
+      const netInvestmentIncome = Math.max(0, investmentPosition.netInvestmentIncome + personalCapGains + personalRental);
 
       return {
         onboardingForecast,
@@ -1360,7 +1370,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   // generateProjectedPaychecks inside buildInput. Omitting them froze the
   // headline Projected Income / Projected Taxes numbers after an occurrence
   // edit or a planner conversion.
-}, [rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup]);
+}, [investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup]);
 
   const actualResult = useMemo(() => {
     if (!scopedBaseInputs) return null;

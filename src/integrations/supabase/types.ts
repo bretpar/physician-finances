@@ -16,7 +16,7 @@ export type Database = {
     Tables: {
       companies: {
         Row: {
-          advanced_field_visibility: Json
+          advanced_field_visibility: NonNullable<Json>
           apply_business_state_tax: boolean
           archived_at: string | null
           company_type: string
@@ -42,8 +42,9 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
-          advanced_field_visibility?: Json
+          advanced_field_visibility?: NonNullable<Json>
           apply_business_state_tax?: boolean
           archived_at?: string | null
           company_type?: string
@@ -70,7 +71,7 @@ export type Database = {
           user_id: string
         }
         Update: {
-          advanced_field_visibility?: Json
+          advanced_field_visibility?: NonNullable<Json>
           apply_business_state_tax?: boolean
           archived_at?: string | null
           company_type?: string
@@ -117,6 +118,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           closed_on: string
           company_id: string
@@ -161,6 +163,7 @@ export type Database = {
           updated_at: string
           updated_by: string | null
         }
+        ComputedFields: never
         Insert: {
           access_level: string
           feature_key: string
@@ -194,6 +197,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           allowed_amount?: number
           calculated_amount?: number
@@ -250,6 +254,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           amount?: number
           company_id?: string | null
@@ -362,6 +367,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           additional_tax_reserve?: number
           base_tax_estimate?: number
@@ -498,6 +504,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           canonical_entry_id: string
           created_at?: string
@@ -538,6 +545,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           company_name?: string
           company_type?: string
@@ -576,7 +584,7 @@ export type Database = {
       }
       income_pathway_history: {
         Row: {
-          active_income_stream_flags: Json
+          active_income_stream_flags: NonNullable<Json>
           changed_at: string
           changed_by_user: string
           created_at: string
@@ -587,8 +595,9 @@ export type Database = {
           previous_user_type: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
-          active_income_stream_flags?: Json
+          active_income_stream_flags?: NonNullable<Json>
           changed_at?: string
           changed_by_user: string
           created_at?: string
@@ -600,7 +609,7 @@ export type Database = {
           user_id: string
         }
         Update: {
-          active_income_stream_flags?: Json
+          active_income_stream_flags?: NonNullable<Json>
           changed_at?: string
           changed_by_user?: string
           created_at?: string
@@ -633,6 +642,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           actual_tax_saved?: number | null
           asset_name_or_ticker?: string
@@ -681,6 +691,7 @@ export type Database = {
           note: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -710,6 +721,7 @@ export type Database = {
           user_id: string
           year: number
         }
+        ComputedFields: never
         Insert: {
           company_id?: string | null
           company_name?: string
@@ -760,6 +772,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -794,6 +807,7 @@ export type Database = {
           owner_user_id: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -831,6 +845,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           account_business_mode?: string
           account_mask?: string | null
@@ -904,6 +919,7 @@ export type Database = {
           reason: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           deleted_at?: string
           id?: string
@@ -950,6 +966,7 @@ export type Database = {
           vault_secret_id: string | null
           webhook_url: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           cursor?: string | null
@@ -1021,6 +1038,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           amount?: number
           authorized_date?: string | null
@@ -1091,6 +1109,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           bonus_event_id?: string | null
           created_at?: string
@@ -1156,6 +1175,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           email?: string
@@ -1200,6 +1220,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           amount?: number
           created_at?: string
@@ -1269,6 +1290,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           action?: string
           additional_tax_reserve?: number
@@ -1369,6 +1391,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           additional_tax_reserve?: number
           company?: string
@@ -1455,6 +1478,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           dismissed_at?: string | null
@@ -1498,6 +1522,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           account_type?: string
           apply_to_withholding?: boolean
@@ -1566,6 +1591,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           cost_basis?: number
           created_at?: string
@@ -1620,6 +1646,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           additional_monthly_payment?: number | null
           balance?: number
@@ -1666,6 +1693,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           amount?: number
           applied_quarter?: string
@@ -1714,6 +1742,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           amount?: number
           created_at?: string
@@ -1754,13 +1783,16 @@ export type Database = {
           business_state_tax_company_ids: string[]
           business_state_tax_enabled: boolean
           business_state_tax_rate: number
+          capital_loss_carryforward_long: number
+          capital_loss_carryforward_short: number
+          capital_loss_carryforward_year: number | null
           created_at: string
           custom_ss_wage_cap_enabled: boolean
           date_of_birth: string | null
           deduction_strategy: string
           deduction_type: string
           enabled_deduction_types: string[]
-          enabled_income_sources: Json
+          enabled_income_sources: NonNullable<Json>
           enabled_personal_income_types: string[]
           filing_status: string
           flat_federal_rate: number | null
@@ -1775,7 +1807,7 @@ export type Database = {
           household_spouse_w2_income_enabled: boolean
           household_w2_income_enabled: boolean
           hsa_age55_catchup: boolean
-          hsa_coverage_periods: Json
+          hsa_coverage_periods: NonNullable<Json>
           hsa_coverage_type: string
           hsa_enabled: boolean
           hsa_source_company_id: string | null
@@ -1831,6 +1863,7 @@ export type Database = {
           withholding_override_type: string
           ytd_catchup_choice: string | null
         }
+        ComputedFields: never
         Insert: {
           auto_convert_future_income_to_ledger?: boolean
           business_state_tax_application_mode?: string
@@ -1838,13 +1871,16 @@ export type Database = {
           business_state_tax_company_ids?: string[]
           business_state_tax_enabled?: boolean
           business_state_tax_rate?: number
+          capital_loss_carryforward_long?: number
+          capital_loss_carryforward_short?: number
+          capital_loss_carryforward_year?: number | null
           created_at?: string
           custom_ss_wage_cap_enabled?: boolean
           date_of_birth?: string | null
           deduction_strategy?: string
           deduction_type?: string
           enabled_deduction_types?: string[]
-          enabled_income_sources?: Json
+          enabled_income_sources?: NonNullable<Json>
           enabled_personal_income_types?: string[]
           filing_status?: string
           flat_federal_rate?: number | null
@@ -1859,7 +1895,7 @@ export type Database = {
           household_spouse_w2_income_enabled?: boolean
           household_w2_income_enabled?: boolean
           hsa_age55_catchup?: boolean
-          hsa_coverage_periods?: Json
+          hsa_coverage_periods?: NonNullable<Json>
           hsa_coverage_type?: string
           hsa_enabled?: boolean
           hsa_source_company_id?: string | null
@@ -1922,13 +1958,16 @@ export type Database = {
           business_state_tax_company_ids?: string[]
           business_state_tax_enabled?: boolean
           business_state_tax_rate?: number
+          capital_loss_carryforward_long?: number
+          capital_loss_carryforward_short?: number
+          capital_loss_carryforward_year?: number | null
           created_at?: string
           custom_ss_wage_cap_enabled?: boolean
           date_of_birth?: string | null
           deduction_strategy?: string
           deduction_type?: string
           enabled_deduction_types?: string[]
-          enabled_income_sources?: Json
+          enabled_income_sources?: NonNullable<Json>
           enabled_personal_income_types?: string[]
           filing_status?: string
           flat_federal_rate?: number | null
@@ -1943,7 +1982,7 @@ export type Database = {
           household_spouse_w2_income_enabled?: boolean
           household_w2_income_enabled?: boolean
           hsa_age55_catchup?: boolean
-          hsa_coverage_periods?: Json
+          hsa_coverage_periods?: NonNullable<Json>
           hsa_coverage_type?: string
           hsa_enabled?: boolean
           hsa_source_company_id?: string | null
@@ -2029,6 +2068,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           caption?: string | null
           company_id?: string | null
@@ -2089,7 +2129,7 @@ export type Database = {
           confidence_score: number | null
           created_at: string
           created_by_user: boolean
-          field_locks: Json
+          field_locks: NonNullable<Json>
           id: string
           linked_at: string
           linked_group_id: string
@@ -2100,11 +2140,12 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           confidence_score?: number | null
           created_at?: string
           created_by_user?: boolean
-          field_locks?: Json
+          field_locks?: NonNullable<Json>
           id?: string
           linked_at?: string
           linked_group_id: string
@@ -2119,7 +2160,7 @@ export type Database = {
           confidence_score?: number | null
           created_at?: string
           created_by_user?: boolean
-          field_locks?: Json
+          field_locks?: NonNullable<Json>
           id?: string
           linked_at?: string
           linked_group_id?: string
@@ -2164,6 +2205,7 @@ export type Database = {
           transaction_source: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -2205,6 +2247,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           difference?: number
@@ -2241,6 +2284,7 @@ export type Database = {
           reason: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -2328,6 +2372,7 @@ export type Database = {
           vendor: string
           withholding_saved: boolean
         }
+        ComputedFields: never
         Insert: {
           account_source?: string
           actual_withholding?: number
@@ -2448,6 +2493,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -2492,6 +2538,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           business_expenses?: number
           company_id?: string | null
@@ -2569,6 +2616,7 @@ export type Database = {
           user_id: string | null
           webhook_url: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           cursor?: string | null
@@ -2618,7 +2666,7 @@ export type Database = {
     }
     Functions: {
       admin_list_users: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           account_role: string
           created_at: string
@@ -2654,13 +2702,13 @@ export type Database = {
         Returns: string
       }
       get_feature_access_overrides: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           access_level: string
           feature_key: string
         }[]
       }
-      get_my_account_role: { Args: never; Returns: string }
+      get_my_account_role: { Args: Record<PropertyKey, never>; Returns: string }
       get_plaid_access_token: { Args: { _item_id: string }; Returns: string }
       get_user_org_ids: { Args: { _user_id: string }; Returns: string[] }
       has_org_role: {

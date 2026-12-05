@@ -43,7 +43,7 @@ import { paycheckSection125 } from "@/lib/w2PayrollTax";
 import { mapToScheduleC, type ScheduleCCategory } from "@/lib/scheduleC";
 import { useMileageYTD, getMileageEntryDeduction } from "@/hooks/useMileage";
 import { useHomeOfficeDeductions } from "@/hooks/useHomeOfficeDeductions";
-import { useInvestmentIncomeEntries, aggregateInvestmentTaxBuckets } from "@/hooks/useInvestmentIncome";
+import { useInvestmentPosition } from "@/hooks/useInvestmentPosition";
 import { normalizeFilingType, resolveHealthcarePretaxPayroll, type FilingType } from "@/lib/filingTypes";
 import { getTotalFederalPaid } from "@/lib/federalWithholding";
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
@@ -249,7 +249,7 @@ export function useTaxBreakdown(
   const currentYear = new Date().getFullYear();
   const { data: mileageEntries = [] } = useMileageYTD(currentYear);
   const { data: homeOfficeDeductions = [], isLoading: hoLoading } = useHomeOfficeDeductions(currentYear);
-  const { data: investmentEntries = [] } = useInvestmentIncomeEntries();
+  const investmentPositions = useInvestmentPosition();
 
   // 🎯 SINGLE SOURCE OF TRUTH for all totals
   const {
@@ -761,12 +761,14 @@ export function useTaxBreakdown(
     // Tax Breakdown display reflects the same investment data the engine
     // already includes in taxable income (was previously txs-only and missed
     // entries created via the Investments page).
-    const invBuckets = aggregateInvestmentTaxBuckets(investmentEntries);
-    const invShortGain = Math.max(0, invBuckets.shortTermSales);
-    const invLongGain = Math.max(0, invBuckets.longTermSales);
+    // Canonical position for this mode's date scope — the same numbers the
+    // engine taxes (realized gains, netted, loss-limited, current tax year).
+    const invBuckets = mode === "forecast" ? investmentPositions.fullYear : investmentPositions.actual;
+    const invShortGain = Math.max(0, invBuckets.shortTermRealized);
+    const invLongGain = Math.max(0, invBuckets.longTermRealized);
     const invLosses =
-      Math.max(0, -Math.min(0, invBuckets.shortTermSales)) +
-      Math.max(0, -Math.min(0, invBuckets.longTermSales));
+      Math.max(0, -invBuckets.shortTermRealized) +
+      Math.max(0, -invBuckets.longTermRealized);
     const totalShortTermGains = capGainsShort + invShortGain;
     const totalLongTermGains = capGainsLong + invLongGain;
     const totalLosses = capGainsLosses + invLosses;
@@ -783,7 +785,8 @@ export function useTaxBreakdown(
         shortTerm: totalShortTermGains,
         longTerm: totalLongTermGains,
         losses: totalLosses,
-        net: totalShortTermGains + totalLongTermGains - totalLosses + totalDividends,
+        // Taxable investment income after netting and the annual loss limit.
+        net: capGainsShort + capGainsLong - capGainsLosses + invBuckets.taxableInvestmentIncome,
         dividends: totalDividends,
         qualifiedDividends: invBuckets.qualifiedDividends,
         nonQualifiedDividends: invBuckets.nonQualifiedDividends,
@@ -1000,7 +1003,7 @@ export function useTaxBreakdown(
       targetAnnualWithholding,
       isLoading,
     };
-  }, [settings, txs, incomes, companies, streams, bonuses, overrides, mileageEntries, homeOfficeDeductions, investmentEntries, filterCompanyName, mode,
+  }, [settings, txs, incomes, companies, streams, bonuses, overrides, mileageEntries, homeOfficeDeductions, investmentPositions, filterCompanyName, mode,
       sLoading, tLoading, iLoading, stLoading, bLoading, oLoading, estLoading, hoLoading,
       actualDebug, currentPaceDebug, forecastDebug, actualEstimate, currentPaceEstimate, forecastEstimate, recordSelection]);
 }

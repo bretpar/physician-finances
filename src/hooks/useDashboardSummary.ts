@@ -4,6 +4,7 @@ import type { TaxRates } from "@/hooks/useTaxSettings";
 import type { IncomeEntry } from "@/hooks/useIncome";
 import type { PersonalIncomeEntry } from "@/hooks/usePersonalIncome";
 import { aggregateInvestmentTaxBuckets, type InvestmentIncomeEntry } from "@/hooks/useInvestmentIncome";
+import type { InvestmentPosition } from "@/lib/investmentCalculation";
 import { getTotalFederalPaid } from "@/lib/federalWithholding";
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { isPersonalIncomeReportable } from "@/lib/personalIncomeReportability";
@@ -27,7 +28,9 @@ export function useDashboardSummary(
   rates: TaxRates | undefined,
   incomeEntries?: IncomeEntry[],
   personalEntries?: PersonalIncomeEntry[],
-  investmentEntries?: InvestmentIncomeEntry[]
+  investmentEntries?: InvestmentIncomeEntry[],
+  /** Canonical position; when given it owns capital-sale personal rows and replaces the raw entry sum. */
+  investmentPosition?: InvestmentPosition,
 ): DashboardSummary {
   return useMemo(() => {
     const empty: DashboardSummary = {
@@ -53,7 +56,7 @@ export function useDashboardSummary(
     // Personal income from personal income entries. Filter through the
     // shared reportability rule so shadow rows (merged/unlinked imports)
     // never double-count against the canonical planner/manual paycheck.
-    const personal = (personalEntries || []).filter((e) => isPersonalIncomeReportable(e as any));
+    const personal = (personalEntries || []).filter((e) => isPersonalIncomeReportable(e as any) && !investmentPosition?.personalIdsHandled.has(String(e.id)));
     const personalIncome = personal.reduce((s, e) => {
       const amt = Number(e.gross_amount);
       return s + (e.income_type === "loss" ? -Math.abs(amt) : amt);
@@ -65,7 +68,9 @@ export function useDashboardSummary(
     // Federal-only: federal income tax + Social Security + Medicare.
     const w2Withheld = personal
       .reduce((s, e) => s + getTotalFederalPaid(e as any), 0);
-    const investmentTaxableIncome = aggregateInvestmentTaxBuckets(investmentEntries || []).totalTaxableIncome;
+    const investmentTaxableIncome = investmentPosition
+      ? investmentPosition.taxableInvestmentIncome
+      : aggregateInvestmentTaxBuckets(investmentEntries || []).totalTaxableIncome;
 
     // Business withholding from transactions (already excluded above).
     const txWithheld = txs
@@ -95,5 +100,5 @@ export function useDashboardSummary(
       w2Withheld,
       totalWithheld,
     };
-  }, [transactions, rates, incomeEntries, personalEntries, investmentEntries]);
+  }, [transactions, rates, incomeEntries, personalEntries, investmentEntries, investmentPosition]);
 }

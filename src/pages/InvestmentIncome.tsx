@@ -14,8 +14,8 @@ import { DateField } from "@/components/DateField";
 import { cn } from "@/lib/utils";
 
 import {
-  aggregateInvestmentTaxBuckets,
   calculateInvestmentTaxableAmount,
+  useConfirmInvestmentDuplicate,
   investmentIncomeTypeLabels,
   useAddInvestmentIncomeEntry,
   useDeleteInvestmentIncomeEntry,
@@ -26,7 +26,10 @@ import {
 } from "@/hooks/useInvestmentIncome";
 import { useTaxSettings } from "@/hooks/useTaxSettings";
 import { useTaxEstimate } from "@/hooks/useTaxEstimate";
-import { calculateInvestmentTaxRecommendation } from "@/lib/investmentTaxRecommendation";
+import { calculateInvestmentTaxRecommendation, calculateIncrementalInvestmentTax } from "@/lib/investmentTaxRecommendation";
+import { useInvestmentPosition } from "@/hooks/useInvestmentPosition";
+import { useUpdateTaxSettings } from "@/hooks/useTaxSettings";
+import type { InvestmentRecord } from "@/lib/investmentCalculation";
 import { Badge } from "@/components/ui/badge";
 import { formatDate, formatDateShort } from "@/lib/localDate";
 import { Switch } from "@/components/ui/switch";
@@ -111,7 +114,7 @@ export default function InvestmentIncome() {
   const updateMutation = useUpdateInvestmentIncomeEntry();
   const deleteMutation = useDeleteInvestmentIncomeEntry();
   const { data: taxSettings } = useTaxSettings();
-  const { forecastEstimate, actualEstimate } = useTaxEstimate();
+
   const investmentEnabled = taxSettings?.householdIncomeStreams?.investmentIncome !== false;
   const filingStatus = taxSettings?.filingStatus ?? "single";
 
@@ -138,33 +141,78 @@ export default function InvestmentIncome() {
   const taxableIsCalculated = bothSaleFieldsFilled;
   const canShowTaxRecommendation = computedTaxable > 0;
 
-  // Single source of truth: stack this entry's slice on top of the live engine's
-  // taxable income (excluding this entry to avoid double-counting). LTCG/qualified
-  // dividends use LTCG brackets; short-term/non-qualified use ordinary brackets —
-  // both via blended marginal slice math identical to the Tax Overview engine.
+  // Baseline = the live household estimate WITHOUT this entry. An unsaved Add
+  // is naturally absent; an Edit is excluded exactly once by id. Nothing is
+  // subtracted here a second time.
+  const { forecastEstimate, actualEstimate } = useTaxEstimate({ excludeInvestmentEntryId: editingId });
   const baseEstimate = forecastEstimate ?? actualEstimate;
-  const projectedOrdinaryTaxableIncome = Math.max(
-    0,
-    (baseEstimate?.taxableIncome ?? 0) - (computedTaxable > 0 ? computedTaxable : 0),
-  );
-  // NIIT uses the same canonical estimate, minus this entry's slice.
-  const slice = computedTaxable > 0 ? computedTaxable : 0;
-  const projectedMagi = Math.max(0, (baseEstimate?.agi ?? 0) - slice);
-  const projectedNetInvestmentIncome = Math.max(0, (baseEstimate?.niitComputation?.netInvestmentIncome ?? 0) - slice);
+  const isQualifiedDraft = form.is_qualified_dividend;
+  const draftRecords = useMemo<InvestmentRecord[]>(() => [{
+    key: "draft",
+    ledger: "investment",
+    id: "draft",
+    date: form.entry_date,
+    kind: form.investment_income_type === "dividend"
+      ? (isQualifiedDraft ? "qualified_dividend" : "ordinary_dividend")
+      : form.investment_income_type === "long_term_sale" ? "long_term" : "short_term",
+    label: "Draft",
+    proceeds: null,
+    costBasis: null,
+    gain: computedTaxable,
+  }], [form.entry_date, form.investment_income_type, isQualifiedDraft, computedTaxable]);
+  const position = useInvestmentPosition();
+  const basePosition = useInvestmentPosition({ excludeInvestmentEntryId: editingId }).fullYear;
+  const draftPosition = useInvestmentPosition({ excludeInvestmentEntryId: editingId, extraRecords: draftRecords }).fullYear;
+  const summary = position.actual;
+  const confirmDuplicate = useConfirmInvestmentDuplicate();
+  const updateSettings = useUpdateTaxSettings();
 
-  const investmentRec = computedTaxable > 0
-    ? calculateInvestmentTaxRecommendation({
-        type: form.investment_income_type,
-        taxableAmount: computedTaxable,
-        isQualifiedDividend: form.is_qualified_dividend,
-        filingStatus,
-        projectedOrdinaryTaxableIncome,
-        projectedMagi,
-        projectedNetInvestmentIncome,
-      })
-    : null;
+  // Netting-aware change this entry makes to the year's ordinary / preferential
+  // slices. Entries dated outside the current tax year are priced standalone.
+  const draftInYear = Number(String(form.entry_date).slice(0, 4)) === position.taxYear;
+  const draftIsPreferential = form.investment_income_type === "long_term_sale" || (isDividend && isQualifiedDraft);
+  const standalone = Math.max(0, computedTaxable);
+  const deltaOrdinary = draftInYear
+    ? draftPosition.ordinaryInvestmentIncome - basePosition.ordinaryInvestmentIncome
+    : (draftIsPreferential ? 0 : standalone);
+  const deltaPreferential = draftInYear
+    ? draftPosition.preferentialInvestmentIncome - basePosition.preferentialInvestmentIncome
+    : (draftIsPreferential ? standalone : 0);
+  const deltaNetInvestmentIncome = draftInYear
+    ? draftPosition.netInvestmentIncome - basePosition.netInvestmentIncome
+    : standalone;
+  const basePreferentialTaxable = baseEstimate?.preferentialTaxableIncome ?? 0;
+  const baseOrdinaryTaxable = Math.max(0, (baseEstimate?.taxableIncome ?? 0) - basePreferentialTaxable);
+  const projectedMagi = Math.max(0, baseEstimate?.agi ?? 0);
+  const projectedNetInvestmentIncome = Math.max(0, baseEstimate?.niitComputation?.netInvestmentIncome ?? 0);
+  // Labels come from the per-entry method; the dollar amount is the true
+  // incremental federal tax + NIIT against the household baseline.
+  const projectedOrdinaryTaxableIncome = draftIsPreferential ? baseOrdinaryTaxable + basePreferentialTaxable : baseOrdinaryTaxable;
+  const buildRecommendation = () => {
+    if (!(computedTaxable > 0)) return null;
+    const rec = calculateInvestmentTaxRecommendation({
+      type: form.investment_income_type,
+      taxableAmount: computedTaxable,
+      isQualifiedDividend: form.is_qualified_dividend,
+      filingStatus,
+      projectedOrdinaryTaxableIncome,
+      projectedMagi,
+      projectedNetInvestmentIncome,
+    });
+    const incremental = calculateIncrementalInvestmentTax({
+      filingStatus,
+      baseOrdinaryTaxableIncome: baseOrdinaryTaxable,
+      basePreferentialTaxableIncome: basePreferentialTaxable,
+      baseMagi: projectedMagi,
+      baseNetInvestmentIncome: projectedNetInvestmentIncome,
+      deltaOrdinary,
+      deltaPreferential,
+      deltaNetInvestmentIncome,
+    });
+    return { ...rec, estimatedTax: incremental.total, effectiveRate: rec.taxableAmount > 0 ? incremental.total / rec.taxableAmount : 0 };
+  };
+  const investmentRec = buildRecommendation();
 
-  const summary = useMemo(() => aggregateInvestmentTaxBuckets(entries), [entries]);
 
   // Client-side filtering over already-loaded entries — no new queries or fields.
   const visibleEntries = useMemo(() => {
@@ -235,17 +283,7 @@ export default function InvestmentIncome() {
 
   function buildPayload() {
     const taxableAmount = computedTaxable;
-    const rec = taxableAmount > 0
-      ? calculateInvestmentTaxRecommendation({
-          type: form.investment_income_type,
-          taxableAmount,
-          isQualifiedDividend: form.is_qualified_dividend,
-          filingStatus,
-          projectedOrdinaryTaxableIncome,
-          projectedMagi,
-          projectedNetInvestmentIncome,
-        })
-      : null;
+    const rec = buildRecommendation();
 
     return {
       entry_date: form.entry_date,
@@ -321,12 +359,12 @@ export default function InvestmentIncome() {
         <CardContent className="pt-4 pb-4">
           <p className="text-xs text-muted-foreground">Investment Taxable Income</p>
           <p className="text-3xl font-bold tracking-tight text-foreground mt-0.5">
-            {fmt(summary.totalTaxableIncome)} <span className="text-sm font-medium text-muted-foreground">YTD</span>
+            {fmt(summary.taxableInvestmentIncome)} <span className="text-sm font-medium text-muted-foreground">{position.taxYear} YTD</span>
           </p>
           <dl className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-x-4 divide-y divide-border sm:divide-y-0">
             {[
-              { label: "Long-term gains", value: summary.longTermSales },
-              { label: "Short-term gains", value: summary.shortTermSales },
+              { label: "Long-term gain/loss", value: summary.longTermRealized },
+              { label: "Short-term gain/loss", value: summary.shortTermRealized },
               { label: "Dividends", value: summary.dividends },
             ].map((row) => (
               <div key={row.label} className="flex items-center justify-between sm:block py-1.5 sm:py-0">
@@ -335,6 +373,60 @@ export default function InvestmentIncome() {
               </div>
             ))}
           </dl>
+          <p className="mt-3 text-xs text-muted-foreground">
+            Sale proceeds {fmt(summary.saleProceeds)} • Realized gain/loss {fmt(summary.realizedGainLoss)} • Taxable investment income {fmt(summary.taxableInvestmentIncome)}. Only realized gains and dividends are taxed, never proceeds.
+          </p>
+          {(summary.netCapitalLoss > 0 || summary.carryforwardApplied > 0) && (
+            <p className="mt-1 text-xs text-muted-foreground">
+              {summary.carryforwardApplied > 0 && <>Prior-year loss carryforward applied: {fmt(summary.carryforwardApplied)}. </>}
+              {summary.netCapitalLoss > 0 && <>Net capital loss {fmt(summary.netCapitalLoss)}: {fmt(summary.capitalLossDeduction)} deducted this year (limit {fmt(summary.capitalLossLimit)}), {fmt(summary.capitalLossCarryforward)} carries forward.</>}
+            </p>
+          )}
+          {taxSettings?.id && (
+            <div className="mt-3 flex flex-wrap items-end gap-3">
+              {([
+                ["Short-term loss carried into " + position.taxYear, "capitalLossCarryforwardShort"],
+                ["Long-term loss carried into " + position.taxYear, "capitalLossCarryforwardLong"],
+              ] as const).map(([label, field]) => (
+                <div key={field}>
+                  <Label className="text-[11px] text-muted-foreground mb-1 block">{label}</Label>
+                  <Input
+                    type="number" min="0" step="0.01" className="h-8 w-40"
+                    key={`${field}-${taxSettings.capitalLossCarryforwardYear}-${taxSettings[field]}`}
+                    defaultValue={taxSettings.capitalLossCarryforwardYear === position.taxYear && taxSettings[field] ? String(taxSettings[field]) : ""}
+                    placeholder="0.00"
+                    onBlur={(e) => {
+                      const value = Math.max(0, num(e.target.value));
+                      const current = taxSettings.capitalLossCarryforwardYear === position.taxYear ? taxSettings[field] : 0;
+                      if (value === current) return;
+                      const other = field === "capitalLossCarryforwardShort" ? "capitalLossCarryforwardLong" : "capitalLossCarryforwardShort";
+                      updateSettings.mutate({
+                        id: taxSettings.id,
+                        [field]: value,
+                        // A carryforward saved for an earlier year never rolls into this one.
+                        ...(taxSettings.capitalLossCarryforwardYear === position.taxYear ? {} : { [other]: 0 }),
+                        capitalLossCarryforwardYear: position.taxYear,
+                      } as any);
+                    }}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+          {position.fullYear.ambiguities.length > 0 && (
+            <ul className="mt-3 space-y-1.5 rounded-md border border-warning/40 bg-warning/10 p-2.5 text-xs text-foreground">
+              {position.fullYear.ambiguities.map((a) => (
+                <li key={a.keys.join("|") + a.type} className="flex flex-wrap items-center justify-between gap-2">
+                  <span>{a.message}</span>
+                  {a.confirmKey && (
+                    <Button size="sm" variant="outline" className="h-7" disabled={confirmDuplicate.isPending} onClick={() => confirmDuplicate.mutate(a.confirmKey!)}>
+                      Same sale — count once
+                    </Button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
           <button
             type="button"
             onClick={() => setExplainOpen(true)}
@@ -350,7 +442,7 @@ export default function InvestmentIncome() {
         <div>
           <h2 className="text-sm font-semibold text-foreground">Investment Activity</h2>
           <p className="text-xs text-muted-foreground">
-            {entries.length} {entries.length === 1 ? "entry" : "entries"} • {fmt(summary.totalTaxableIncome)} taxable YTD
+            {entries.length} {entries.length === 1 ? "entry" : "entries"} • {fmt(summary.taxableInvestmentIncome)} taxable {position.taxYear} YTD
           </p>
         </div>
 

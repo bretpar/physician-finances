@@ -39,6 +39,12 @@ vi.mock("@/hooks/useIncome", () => ({
 vi.mock("@/hooks/usePersonalIncome", () => ({
   usePersonalIncomeEntries: () => ({ data: fixtures.personal, isLoading: false }),
 }));
+vi.mock("@/hooks/useStocks", () => ({ useStockTransactions: () => ({ data: [], isLoading: false }) }));
+vi.mock("@/hooks/useInvestmentPosition", async () => {
+  const { computeInvestmentPosition } = await vi.importActual<typeof import("@/lib/investmentCalculation")>("@/lib/investmentCalculation");
+  const empty = computeInvestmentPosition({ taxYear: new Date().getFullYear() });
+  return { useInvestmentPosition: () => ({ taxYear: empty.taxYear, actual: empty, fullYear: empty, isLoading: false }) };
+});
 vi.mock("@/hooks/useInvestmentIncome", async () => {
   const real = await import("@/hooks/useInvestmentIncome");
   return {

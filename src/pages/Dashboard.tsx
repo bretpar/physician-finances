@@ -7,7 +7,8 @@ import { useTaxSettings } from "@/hooks/useTaxSettings";
 import { useDashboardSummary } from "@/hooks/useDashboardSummary";
 import { useIncomeEntries } from "@/hooks/useIncome";
 import { usePersonalIncomeEntries } from "@/hooks/usePersonalIncome";
-import { aggregateInvestmentTaxBuckets, useInvestmentIncomeEntries } from "@/hooks/useInvestmentIncome";
+import { useInvestmentIncomeEntries } from "@/hooks/useInvestmentIncome";
+import { useInvestmentPosition } from "@/hooks/useInvestmentPosition";
 import { useTaxEstimate } from "@/hooks/useTaxEstimate";
 import { useW4Calculation } from "@/hooks/useW4Calculation";
 import { useTaxPayments } from "@/hooks/useTaxPayments";
@@ -59,7 +60,9 @@ export default function Dashboard() {
   const { data: bonuses } = useProjectedBonuses();
   const { data: overrides } = useStreamOverrides();
   const { data: plannerConversions } = usePlannerConversions();
-  const summary = useDashboardSummary(transactions, rates, incomeEntries, personalEntries, investmentEntries);
+  // One canonical investment position (realized gains, netted, current tax year).
+  const investmentPosition = useInvestmentPosition();
+  const summary = useDashboardSummary(transactions, rates, incomeEntries, personalEntries, investmentEntries, investmentPosition.actual);
   const userType = deriveUserTypeFromIncomeStreams(rates?.householdIncomeStreams);
   const isW2Only = userType === "W2_ONLY";
   const { can: canFeature, isPremium } = useFeatureAccess(userType);
@@ -166,11 +169,12 @@ export default function Dashboard() {
       .filter((t) => t.transaction_type === "income" && !isExcludedFromBusiness(t as any) && inMonth(t.transaction_date))
       .reduce((s, t) => s + Math.abs(t.amount), 0);
     const personal = (personalEntries || [])
-      .filter((e) => inMonth(e.income_date))
+      .filter((e) => inMonth(e.income_date) && !investmentPosition.fullYear.personalIdsHandled.has(String(e.id)))
       .reduce((s, e) => s + Number(e.gross_amount || 0), 0);
-    const investments = aggregateInvestmentTaxBuckets((investmentEntries || []).filter((e) => inMonth(e.entry_date))).totalTaxableIncome;
+    // Realized gains/losses and dividends — never sale proceeds.
+    const investments = investmentPosition.fullYear.records.filter((r) => inMonth(r.date)).reduce((s, r) => s + r.gain, 0);
     return business + personal + investments;
-  }, [transactions, personalEntries, investmentEntries, currentMonth, currentYear]);
+  }, [transactions, personalEntries, investmentPosition, currentMonth, currentYear]);
 
 
 
@@ -279,15 +283,8 @@ export default function Dashboard() {
   const annualIncomeValue =
     activeDebug?.totalGrossIncome ??
     (projection ? (forecastDebug?.totalGrossIncome ?? 0) : summary.totalIncome);
-  const investmentsValue = (() => {
-    const entries = (investmentEntries || []).filter((e) => {
-      const d = parseLocalDate(e.entry_date);
-      if (!d) return false;
-      if (projection) return d.getFullYear() === currentYear;
-      return d.getFullYear() === currentYear && d <= now;
-    });
-    return aggregateInvestmentTaxBuckets(entries).totalTaxableIncome;
-  })();
+  // Same figure the tax engine adds to income for this scope.
+  const investmentsValue = (projection ? investmentPosition.fullYear : investmentPosition.actual).taxableInvestmentIncome;
   // CANONICAL BUSINESS PROFIT
   // Uses the shared `computeBusinessSummary` so this card cannot drift from
   // the Business Activity page. Includes 1099/Schedule C AND active K-1
@@ -331,12 +328,12 @@ export default function Dashboard() {
     }
     for (const e of personalEntries || []) {
       if (!inYear(e.income_date)) continue;
+      if (investmentPosition.fullYear.personalIdsHandled.has(String(e.id))) continue;
       months[monthOf(e.income_date)].actual += Number(e.gross_amount || 0);
     }
-    for (const e of investmentEntries || []) {
-      if (!inYear(e.entry_date)) continue;
-      const taxable = aggregateInvestmentTaxBuckets([e]).totalTaxableIncome;
-      months[monthOf(e.entry_date)].actual += taxable;
+    for (const r of investmentPosition.fullYear.records) {
+      if (!inYear(r.date)) continue;
+      months[monthOf(r.date)].actual += r.gain;
     }
     // Single source-of-truth for planner monthly totals — matches the
     // Income Planner accordion's "active" filter and excludes converted,
