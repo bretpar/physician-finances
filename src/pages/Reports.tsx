@@ -836,7 +836,7 @@ export default function Reports() {
             </Button>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <SummaryCard label="Gross Income" value={fmt(plData.grossIncome)} />
             <SummaryCard label="Total Expenses" value={fmt(plData.totalExpenses)} />
             <SummaryCard
@@ -948,7 +948,7 @@ export default function Reports() {
 
           {/* Section 2 — Business Summary (Schedule C, collapsible) */}
           <SectionCard title="2. Business Summary" subtitle="Schedule C — gross receipts, IRS expense categories, net profit">
-            <div className="grid grid-cols-3 gap-3 mb-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
               <SummaryCard label="Gross Receipts" value={fmt(taxData.grossIncome)} />
               <SummaryCard label="Total Expenses" value={fmt(taxData.totalExpenses)} />
               <SummaryCard
