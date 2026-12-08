@@ -83,3 +83,36 @@ export function mapToScheduleC(raw: string | null | undefined): ScheduleCCategor
 
   return "other";
 }
+
+/**
+ * Saved labels from earlier versions of the category list, keyed lower-case,
+ * mapped to the stable Schedule C identifier.
+ */
+const LEGACY_CATEGORY_IDS: Record<string, ScheduleCCategory> = {
+  "professional fees": "legal_professional",
+  "legal and professional services": "legal_professional",
+  "vehicle / mileage": "car_truck",
+  "car and truck expenses": "car_truck",
+  "software / subscriptions": "office",
+  "medical equipment": "supplies",
+  "cme / education": "other",
+};
+const LABEL_IDS = new Map<string, ScheduleCCategory>(
+  SCHEDULE_C_CATEGORIES.flatMap((c) => [[c.label.toLowerCase(), c.value], [c.value, c.value]] as Array<[string, ScheduleCCategory]>),
+);
+
+/**
+ * Exact resolution of a saved category to its stable identifier: current
+ * catalog label, identifier, or a known legacy label. Returns null for any
+ * other text — callers decide how to show it; nothing is guessed.
+ */
+export function resolveScheduleCCategory(raw: string | null | undefined): ScheduleCCategory | null {
+  const v = String(raw ?? "").trim().toLowerCase();
+  if (!v) return null;
+  return LABEL_IDS.get(v) ?? LEGACY_CATEGORY_IDS[v] ?? null;
+}
+
+/** True when the saved label is a legacy one (e.g. "Medical Equipment"). */
+export function isLegacyCategoryLabel(raw: string | null | undefined): boolean {
+  return String(raw ?? "").trim().toLowerCase() in LEGACY_CATEGORY_IDS;
+}

@@ -49,5 +49,5 @@ Only change app code if the test reveals a real app bug.
 - Settings is a five-group landing (`?group=`, `settingsGroupForParams`); `?company`/`?section` links land in Companies; Link Review lives under Help. Why: deep links must still reveal their editor.
 - Confirming a Planner match with a Personal Income row goes through `buildConfirmMatchPatch`: only raw bank-import rows get payroll enrichment; saved paychecks gain lineage and empty identity only. Why: never overwrite recorded payroll.
 - Investment taxable income comes only from `computeInvestmentPosition`: it owns explicitly capital Personal Income rows; generic losses stay ordinary and flagged; duplicates count once only when proven; no-basis sales count $0, flagged; personal dividends/interest join only NIIT. Why: one figure, records untouched.
-- `useTaxEstimate` scopes dated records to the tax year via `isInTaxYear` in `scopedTaxData`; unfiltered sets only for matching. Why: other years never reach it.
-- Dashboard Business Profit scopes `computeBusinessSummary` by `taxYear`/`asOf`; Reports income rows only via `buildReportsIncomeSummary`. Why: no page-local math.
+- `useTaxEstimate` scopes dated records via `isInTaxYear` in `scopedTaxData`; unfiltered sets only for matching.
+- Dashboard Business Profit scopes `computeBusinessSummary` by `taxYear`/`asOf`; Reports/PDF/CSV only via `buildReportsDataset`/`buildReportsIncomeSummary`/`buildReportsTaxSummary`. Why: no page-local math.

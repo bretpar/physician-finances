@@ -48,7 +48,7 @@ const baseInput = (over: Partial<TaxPrepPdfInput> = {}): TaxPrepPdfInput => ({
   companyLabel: "All Companies",
   filingStatus: "married_filing_jointly",
   taxableIncome: 353852,
-  effectiveRate: 16.1937, // engine emits percent units
+  effectiveRatePercent: 16.1937, // engine emits percent units
   income: {
     w2: 200000, income1099: 40000, k1: 8632, k1Active: 8632, k1Passive: 0,
     investment: 0, interest: 0, dividend: 0, total: 248632,
@@ -72,11 +72,12 @@ describe("Tax Prep PDF — summary header values", () => {
     expect(text).not.toMatch(/1619\.\d+%/);
   });
 
-  it("handles a fractional effective rate (0-1) by scaling to percent once", () => {
+  it("treats the rate as percent units — 0.75 prints as 0.75%, never 75.00%", () => {
     textCalls.length = 0;
-    exportTaxPrepPdf(baseInput({ effectiveRate: 0.281 }));
+    exportTaxPrepPdf(baseInput({ effectiveRatePercent: 0.75 }));
     const text = textCalls.join(" | ");
-    expect(text).toContain("28.10%");
+    expect(text).toContain("0.75%");
+    expect(text).not.toContain("75.00%");
   });
 
   it("renders the supplied gross income, taxable income, and liability verbatim", () => {

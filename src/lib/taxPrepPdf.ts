@@ -15,15 +15,15 @@ const fmt = (n: number) =>
     maximumFractionDigits: 0,
   }).format(n || 0);
 
-// Accepts a rate that may be a fraction (0.281) OR already in percent (28.1).
-// Values <= 1 are treated as fractions and scaled up; values > 1 are assumed
-// to already be expressed in percent and rendered as-is. The tax engine emits
-// percent units (see calculateEffectiveRate), so this avoids a double-multiply.
-export const pct = (n: number) => {
-  const v = Number(n) || 0;
-  const asPercent = Math.abs(v) <= 1 ? v * 100 : v;
-  return `${asPercent.toFixed(2)}%`;
-};
+/**
+ * Formats a rate that is ALREADY in percent units (the tax engine emits
+ * percent: 0.75 means 0.75%, 16.19 means 16.19%). Units are explicit — the
+ * magnitude of the number is never used to guess them.
+ */
+export const pct = (percent: number) => `${(Number(percent) || 0).toFixed(2)}%`;
+
+const NA = "Not available";
+const fmtOrNA = (n: number | null | undefined) => (n === null || n === undefined ? NA : fmt(n));
 
 export const FILING_STATUS_LABEL: Record<string, string> = {
   single: "Single",
@@ -47,11 +47,39 @@ export interface IncomeSummaryRows {
   total: number;
 }
 
+export interface CategoryRow {
+  label: string;
+  /** Recorded expense amount. */
+  amount: number;
+  /** Established-deductible portion (defaults to the recorded amount). */
+  deductible?: number;
+  /** Portion left for accountant review. */
+  review?: number;
+  note?: string;
+}
+
 export interface BusinessSummaryRows {
   grossReceipts: number;
-  categories: Array<{ label: string; amount: number }>;
+  categories: CategoryRow[];
+  /** Recorded expenses. */
   totalExpenses: number;
+  deductibleExpenses?: number;
+  reviewExpenses?: number;
   netProfit: number;
+  netProfitDeductibleOnly?: number;
+}
+
+export interface InvestmentRows {
+  shortTerm: number;
+  longTerm: number;
+  interest: number;
+  dividends: number;
+  qualifiedDividends?: number;
+  capitalLossDeduction: number;
+  /** Estimated only — not saved for next year automatically. */
+  capitalLossCarryforward: number;
+  /** Missing cost basis, unresolved classifications, suspected duplicates. */
+  warnings: string[];
 }
 
 export interface DeductionRows {
@@ -67,25 +95,41 @@ export interface DeductionRows {
   /** Applicable IRS HSA limit for the tax year and coverage type. */
   hsaLimit?: number;
   retirement401k: number;
+  /** Already inside business expenses — informational, never added again. */
   mileage: number;
+  /** Already inside business expenses — informational, never added again. */
   homeOffice: number;
+  /** Self-employed health insurance recorded on 1099 / K-1 income (owner-level). */
   healthcare: number;
+  /** Pre-tax payroll health premiums (already excluded from W-2 wages). */
+  payrollHealthPremiums?: number;
 }
 
 export interface TaxSummaryRows {
-  totalLiability: number;
-  federal: number;
-  state: number;
-  selfEmployment: number;
-  withheld: number;
+  /** False when no estimate exists for the year: amounts are unknown, not $0. */
+  available?: boolean;
+  totalLiability: number | null;
+  federal: number | null;
+  state: number | null;
+  selfEmployment: number | null;
+  niit?: number | null;
+  /** Actual withholding (federal + state), subtracted once. */
+  withheld: number | null;
+  federalWithheld?: number | null;
+  stateWithheld?: number | null;
+  /** Money set aside for taxes — not a payment. */
   reserveSaved: number;
+  /** Actual estimated tax payments applied to the tax year. */
   paymentsMade: number;
-  remaining: number;
+  /** Liability less withholding and estimated payments. */
+  remaining: number | null;
+  /** Remaining balance not covered by saved reserves. */
+  fundingGap?: number | null;
 }
 
 export interface QuarterRow {
   quarter: "Q1" | "Q2" | "Q3" | "Q4";
-  recommended: number;
+  recommended?: number;
   paid?: number;
   remaining?: number;
 }
@@ -116,9 +160,12 @@ export interface BusinessWorksheet {
   entity: string;
   type?: string; // "1099 / Schedule C" | "K-1 (Active)"
   grossReceipts: number;
-  categories: Array<{ label: string; amount: number }>;
+  categories: CategoryRow[];
   totalExpenses: number;
+  deductibleExpenses?: number;
+  reviewExpenses?: number;
   netProfit: number;
+  netProfitDeductibleOnly?: number;
 }
 
 export interface TaxPrepPdfInput {
@@ -126,9 +173,16 @@ export interface TaxPrepPdfInput {
   companyLabel: string;
   filingStatus?: string;
   taxableIncome?: number;
-  effectiveRate?: number;
+  /** Effective tax rate in PERCENT units (0.75 = 0.75%). */
+  effectiveRatePercent?: number;
   income: IncomeSummaryRows;
+  /** Schedule C (1099) businesses only. */
   business: BusinessSummaryRows;
+  /** Active K-1 partnerships, combined — separate from Schedule C. */
+  k1Business?: BusinessSummaryRows;
+  investments?: InvestmentRows;
+  /** Report basis, exclusions and items needing accountant review. */
+  reportNotes?: string[];
   businessEntityRows?: BusinessEntityRow[];
   businessWorksheets?: BusinessWorksheet[];
   passiveK1Rows?: PassiveK1Row[];
@@ -283,18 +337,18 @@ function renderSummaryCards(doc: jsPDF, data: TaxPrepPdfInput) {
     },
     {
       label: "Effective Tax Rate",
-      value: data.effectiveRate !== undefined ? pct(data.effectiveRate) : "—",
+      value: data.effectiveRatePercent !== undefined ? pct(data.effectiveRatePercent) : "—",
     },
     {
       label: "Estimated Annual Tax Liability",
-      value: fmt(data.tax.totalLiability),
+      value: fmtOrNA(data.tax.totalLiability),
       emphasis: true,
     },
-    { label: "Taxes Already Withheld", value: fmt(data.tax.withheld) },
-    { label: "Tax Reserve Saved", value: fmt(data.tax.reserveSaved) },
+    { label: "Actual Withholding", value: fmtOrNA(data.tax.withheld) },
+    { label: "Estimated Payments Made", value: fmt(data.tax.paymentsMade) },
     {
-      label: "Remaining Estimated Liability",
-      value: fmt(data.tax.remaining),
+      label: "Remaining Balance After Payments",
+      value: fmtOrNA(data.tax.remaining),
       emphasis: true,
     },
   ];
@@ -415,16 +469,17 @@ function renderBusinessByEntity(doc: jsPDF, data: TaxPrepPdfInput) {
           fmt(r.net),
         ]);
 
-  const totalIncome = rows.reduce((s, r) => s + r.income, 0);
-  const totalExp = rows.reduce((s, r) => s + r.expenses, 0);
-  const totalNet = totalIncome - totalExp;
-
-  if (rows.length > 0) {
+  // Schedule C and active K-1 are totalled separately — never combined.
+  const isK1 = (r: BusinessEntityRow) => (r.type ?? "").toLowerCase().includes("k-1");
+  for (const [label, group] of [["Schedule C total", rows.filter((r) => !isK1(r))], ["Active K-1 total", rows.filter(isK1)]] as const) {
+    if (group.length === 0) continue;
+    const totalIncome = group.reduce((s, r) => s + r.income, 0);
+    const totalExp = group.reduce((s, r) => s + r.expenses, 0);
     body.push([
-      { content: "Totals", colSpan: 2, styles: { fontStyle: "bold" } },
+      { content: label, colSpan: 2, styles: { fontStyle: "bold" } },
       { content: fmt(totalIncome), styles: { fontStyle: "bold", halign: "right" } },
       { content: fmt(totalExp), styles: { fontStyle: "bold", halign: "right" } },
-      { content: fmt(totalNet), styles: { fontStyle: "bold", halign: "right" } },
+      { content: fmt(totalIncome - totalExp), styles: { fontStyle: "bold", halign: "right" } },
     ] as any);
   }
 
@@ -441,53 +496,97 @@ function renderBusinessByEntity(doc: jsPDF, data: TaxPrepPdfInput) {
   doc.setFontSize(9);
   doc.setTextColor(110);
   doc.text(
-    "Includes 1099 / Schedule C and active K-1 entities. Passive K-1 and W-2 employers are listed separately.",
+    "Schedule C businesses and active K-1 partnerships are totalled separately. Expenses are recorded amounts.",
     MARGIN_X,
     y,
   );
 }
 
-function renderScheduleC(doc: jsPDF, data: TaxPrepPdfInput) {
-  const cats = data.business.categories.filter((c) => c.amount > 0);
+const bold = (content: string) => ({ content, styles: { fontStyle: "bold" } });
+const boldR = (content: string) => ({ content, styles: { fontStyle: "bold", halign: "right" } });
+
+/** Recorded / established-deductible / needs-review table shared by every business page. */
+function renderBusinessTable(doc: jsPDF, startY: number, b: BusinessSummaryRows, lineHeader: string, incomeLabel: string) {
+  const cats = b.categories.filter((c) => c.amount > 0);
+  const ded = (c: CategoryRow) => c.deductible ?? c.amount;
+  const rev = (c: CategoryRow) => c.review ?? 0;
+  const totalDed = b.deductibleExpenses ?? cats.reduce((s, c) => s + ded(c), 0);
+  const totalRev = b.reviewExpenses ?? cats.reduce((s, c) => s + rev(c), 0);
   const body: any[][] = [
-    [
-      { content: "Gross receipts / sales", styles: { fontStyle: "bold" } },
-      { content: fmt(data.business.grossReceipts), styles: { fontStyle: "bold", halign: "right" } },
-    ],
-    ...cats.map((c) => [c.label, fmt(c.amount)]),
-    [
-      { content: "Total Expenses", styles: { fontStyle: "bold" } },
-      { content: fmt(data.business.totalExpenses), styles: { fontStyle: "bold", halign: "right" } },
-    ],
-    [
-      { content: "Net Profit / Loss", styles: { fontStyle: "bold" } },
-      {
-        content: fmt(data.business.netProfit),
-        styles: { fontStyle: "bold", halign: "right" },
-      },
-    ],
+    [bold(incomeLabel), boldR(fmt(b.grossReceipts)), "", ""],
+    ...(cats.length === 0
+      ? [[{ content: "No expenses recorded.", colSpan: 4, styles: { halign: "center", textColor: 120 } }]]
+      : cats.map((c) => [c.label, fmt(c.amount), fmt(ded(c)), rev(c) > 0 ? fmt(rev(c)) : "—"])),
+    [bold("Total Expenses"), boldR(fmt(b.totalExpenses)), boldR(fmt(totalDed)), boldR(totalRev > 0 ? fmt(totalRev) : "—")],
+    [bold("Net Profit / Loss (recorded expenses)"), boldR(fmt(b.netProfit)), "", ""],
   ];
+  if (totalRev > 0) {
+    body.push([bold("Net Profit / Loss if review amounts are not deductible"), boldR(fmt(b.netProfitDeductibleOnly ?? b.grossReceipts - totalDed)), "", ""]);
+  }
+  renderTable(doc, startY, [[lineHeader, "Recorded", "Deductible", "Needs review"]], body, { moneyCols: [1, 2, 3] });
 
-  renderTable(doc, CONTENT_TOP + 8, [["Schedule C Line", "Amount"]], body, {
-    moneyCols: [1],
-  });
+  let y = tableBottom(doc, startY);
+  doc.setFont("helvetica", "italic");
+  doc.setFontSize(8.5);
+  doc.setTextColor(110);
+  const width = doc.internal.pageSize.getWidth() - 2 * MARGIN_X;
+  const notes = [...new Set(cats.map((c) => (c.note ? `${c.label}: ${c.note}` : "")).filter(Boolean))];
+  for (const n of notes) {
+    const lines = doc.splitTextToSize ? (doc.splitTextToSize(n, width) as string[]) : [n];
+    doc.text(lines, MARGIN_X, y);
+    y += 11 * lines.length + 3;
+  }
+  return y;
+}
 
-  const y = tableBottom(doc, CONTENT_TOP + 8);
+function renderScheduleC(doc: jsPDF, data: TaxPrepPdfInput) {
+  const y = renderBusinessTable(doc, CONTENT_TOP + 8, data.business, "Schedule C Line", "Gross receipts / sales");
   doc.setFont("helvetica", "italic");
   doc.setFontSize(9);
   doc.setTextColor(110);
   doc.text(
-    "Categories follow IRS Schedule C labels — transfer values line-by-line into tax software.",
+    "Schedule C (1099) businesses only. Active K-1 partnerships are reported on their own pages.",
     MARGIN_X,
     y,
   );
+}
+
+function renderInvestments(doc: jsPDF, data: TaxPrepPdfInput) {
+  const v = data.investments!;
+  const body: any[][] = [
+    ["Short-term realized gain / loss", fmt(v.shortTerm)],
+    ["Long-term realized gain / loss", fmt(v.longTerm)],
+    ["Interest", fmt(v.interest)],
+    ["Dividends", fmt(v.dividends)],
+    ...(typeof v.qualifiedDividends === "number" ? [["  of which qualified", fmt(v.qualifiedDividends)]] : []),
+    ["Capital-loss deduction used", fmt(v.capitalLossDeduction)],
+    ["Estimated capital-loss carryforward (not saved automatically)", fmt(v.capitalLossCarryforward)],
+  ];
+  renderTable(doc, CONTENT_TOP + 8, [["Investment item", "Amount"]], body, { moneyCols: [1] });
+  renderNoteLines(doc, tableBottom(doc, CONTENT_TOP + 8), v.warnings.length ? ["Needs review:", ...v.warnings] : []);
+}
+
+function renderNoteLines(doc: jsPDF, startY: number, notes: string[]) {
+  let y = startY;
+  const width = doc.internal.pageSize.getWidth() - 2 * MARGIN_X;
+  const maxY = doc.internal.pageSize.getHeight() - 60;
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(9);
+  doc.setTextColor(60);
+  for (const n of notes) {
+    const lines = doc.splitTextToSize ? (doc.splitTextToSize(`• ${n}`, width) as string[]) : [`• ${n}`];
+    if (y + 12 * lines.length > maxY) break;
+    doc.text(lines, MARGIN_X, y);
+    y += 12 * lines.length + 4;
+  }
 }
 
 function renderDeductions(doc: jsPDF, data: TaxPrepPdfInput) {
   const d = data.deductions;
   const hsaDeductible = d.hsaDeductible ?? d.hsa;
   const hsaExcess = d.hsaExcess ?? 0;
-  const total = hsaDeductible + d.retirement401k + d.mileage + d.homeOffice + d.healthcare;
+  // Owner-level adjustments only. Mileage and home office are business expenses already.
+  const total = hsaDeductible + d.retirement401k + d.healthcare;
   const body: any[][] = [
     ["HSA Contributions (total)", fmt(d.hsa)],
   ];
@@ -510,16 +609,23 @@ function renderDeductions(doc: jsPDF, data: TaxPrepPdfInput) {
     body.push(["HSA Excess (non-deductible)", fmt(hsaExcess)]);
   }
   body.push(
-    ["401(k) / Retirement Contributions", fmt(d.retirement401k)],
-    ["Mileage Deduction", fmt(d.mileage)],
-    ["Home Office Deduction", fmt(d.homeOffice)],
-    ["Healthcare Deduction", fmt(d.healthcare)],
+    ["Retirement contributions recorded (employee)", fmt(d.retirement401k)],
+    ["Self-employed health insurance recorded", fmt(d.healthcare)],
     [
-      { content: "Total Deductions", styles: { fontStyle: "bold" } },
+      { content: "Owner-level adjustments recorded", styles: { fontStyle: "bold" } },
       { content: fmt(total), styles: { fontStyle: "bold", halign: "right" } },
     ],
+    [{ content: "Already included in business expenses — do not claim again", colSpan: 2, styles: { fontStyle: "italic", textColor: 110 } }],
+    ["  Standard mileage", fmt(d.mileage)],
+    ["  Home office", fmt(d.homeOffice)],
   );
-  renderTable(doc, CONTENT_TOP + 8, [["Deduction", "Amount"]], body, {
+  if (typeof d.payrollHealthPremiums === "number" && d.payrollHealthPremiums > 0) {
+    body.push(
+      [{ content: "Already excluded from W-2 wages — informational", colSpan: 2, styles: { fontStyle: "italic", textColor: 110 } }],
+      ["  Pre-tax payroll health premiums", fmt(d.payrollHealthPremiums)],
+    );
+  }
+  renderTable(doc, CONTENT_TOP + 8, [["Owner-level adjustment", "Amount"]], body, {
     moneyCols: [1],
   });
 }
@@ -531,7 +637,7 @@ function renderK1Summary(doc: jsPDF, data: TaxPrepPdfInput) {
   doc.setFont("helvetica", "bold");
   doc.setFontSize(11);
   doc.setTextColor(25);
-  doc.text("Active K-1 (included in Business Profit)", MARGIN_X, y);
+  doc.text("Active K-1 (reported separately from Schedule C)", MARGIN_X, y);
   y += 6;
 
   const active = (data.businessEntityRows ?? []).filter(
@@ -554,7 +660,7 @@ function renderK1Summary(doc: jsPDF, data: TaxPrepPdfInput) {
   doc.setFont("helvetica", "bold");
   doc.setFontSize(11);
   doc.setTextColor(25);
-  doc.text("Passive K-1 (excluded from Business Profit)", MARGIN_X, y);
+  doc.text("Passive K-1 (income only)", MARGIN_X, y);
   y += 6;
 
   const passive = data.passiveK1Rows ?? [];
@@ -570,7 +676,7 @@ function renderK1Summary(doc: jsPDF, data: TaxPrepPdfInput) {
 function renderQuarterly(doc: jsPDF, data: TaxPrepPdfInput) {
   const body = data.quarters.map((q) => [
     q.quarter,
-    fmt(q.recommended),
+    q.recommended !== undefined ? fmt(q.recommended) : "—",
     q.paid !== undefined ? fmt(q.paid) : "—",
     q.remaining !== undefined ? fmt(q.remaining) : "—",
   ]);
@@ -584,14 +690,17 @@ function renderQuarterly(doc: jsPDF, data: TaxPrepPdfInput) {
   let y = tableBottom(doc, CONTENT_TOP + 8);
 
   const totalsBody: any[][] = [
-    ["Estimated Annual Tax", fmt(data.tax.totalLiability)],
-    ["Taxes Already Withheld", fmt(data.tax.withheld)],
-    ["Taxes Saved (Reserve)", fmt(data.tax.reserveSaved)],
-    ["Quarterly Payments Made", fmt(data.tax.paymentsMade)],
-    [
-      { content: "Remaining Liability", styles: { fontStyle: "bold" } },
-      { content: fmt(data.tax.remaining), styles: { fontStyle: "bold", halign: "right" } },
-    ],
+    ["Federal income tax estimate", fmtOrNA(data.tax.federal)],
+    ["Self-employment tax estimate", fmtOrNA(data.tax.selfEmployment)],
+    ...(data.tax.niit ? [["Net investment income tax estimate", fmt(data.tax.niit)]] : []),
+    ["State tax estimate", fmtOrNA(data.tax.state)],
+    [bold("Estimated tax liability"), boldR(fmtOrNA(data.tax.totalLiability))],
+    ["Actual federal withholding", fmtOrNA(data.tax.federalWithheld ?? data.tax.withheld)],
+    ...(data.tax.federalWithheld !== undefined ? [["Actual state withholding", fmtOrNA(data.tax.stateWithheld)]] : []),
+    ["Actual estimated tax payments (federal/state not recorded separately)", fmt(data.tax.paymentsMade)],
+    [bold("Estimated remaining balance after withholding and payments"), boldR(fmtOrNA(data.tax.remaining))],
+    ["Tax reserves saved (set aside, not paid)", fmt(data.tax.reserveSaved)],
+    [bold("Remaining funding gap after reserves"), boldR(fmtOrNA(data.tax.fundingGap))],
   ];
   doc.setFont("helvetica", "bold");
   doc.setFontSize(11);
@@ -702,27 +811,6 @@ function renderAppendix(doc: jsPDF, data: TaxPrepPdfInput, generatedAt: string) 
 
 function renderWorksheetForEntity(doc: jsPDF, w: BusinessWorksheet) {
   const isK1 = (w.type ?? "").toLowerCase().includes("k-1");
-  const incomeLabel = isK1 ? "Active K-1 Income" : "Gross receipts / sales";
-  const cats = w.categories.filter((c) => c.amount > 0);
-  const body: any[][] = [
-    [
-      { content: incomeLabel, styles: { fontStyle: "bold" } },
-      { content: fmt(w.grossReceipts), styles: { fontStyle: "bold", halign: "right" } },
-    ],
-    ...(cats.length === 0
-      ? [[{ content: "No expenses recorded for this entity.", colSpan: 2, styles: { halign: "center", textColor: 120 } }]]
-      : cats.map((c) => [c.label, fmt(c.amount)])),
-    [
-      { content: "Total Expenses", styles: { fontStyle: "bold" } },
-      { content: fmt(w.totalExpenses), styles: { fontStyle: "bold", halign: "right" } },
-    ],
-    [
-      { content: "Net Profit / Loss", styles: { fontStyle: "bold" } },
-      { content: fmt(w.netProfit), styles: { fontStyle: "bold", halign: "right" } },
-    ],
-  ];
-
-  // Header line
   doc.setFont("helvetica", "bold");
   doc.setFontSize(11);
   doc.setTextColor(25);
@@ -735,14 +823,7 @@ function renderWorksheetForEntity(doc: jsPDF, w: BusinessWorksheet) {
     MARGIN_X,
     CONTENT_TOP + 18,
   );
-
-  renderTable(
-    doc,
-    CONTENT_TOP + 28,
-    [[isK1 ? "Active K-1 Line" : "Schedule C Line", "Amount"]],
-    body,
-    { moneyCols: [1] },
-  );
+  renderBusinessTable(doc, CONTENT_TOP + 28, w, isK1 ? "Active K-1 Line" : "Schedule C Line", isK1 ? "Active K-1 Income" : "Gross receipts / sales");
 }
 
 // ─────────────────────────────────────────────────────────── Main ────
@@ -759,6 +840,12 @@ export function exportTaxPrepPdf(data: TaxPrepPdfInput): TaxPrepPdfResult {
     { title: "Business Summary by Entity", render: () => renderBusinessByEntity(doc, data) },
     { title: "Schedule C — Combined Expense Breakdown", render: () => renderScheduleC(doc, data) },
   ];
+  if (data.k1Business && (data.k1Business.grossReceipts !== 0 || data.k1Business.totalExpenses !== 0)) {
+    pages.push({
+      title: "Active K-1 — Combined (not Schedule C)",
+      render: () => { renderBusinessTable(doc, CONTENT_TOP + 8, data.k1Business!, "Active K-1 Line", "Active K-1 Income"); },
+    });
+  }
 
   // Per-entity worksheet pages (one per 1099 / active K-1 business).
   const worksheets = data.businessWorksheets ?? [];
@@ -793,10 +880,14 @@ export function exportTaxPrepPdf(data: TaxPrepPdfInput): TaxPrepPdfResult {
   }
 
   pages.push(
-    { title: "Deductions Summary", render: () => renderDeductions(doc, data) },
+    { title: "Owner-Level Adjustments", render: () => renderDeductions(doc, data) },
     { title: "K-1 Summary", render: () => renderK1Summary(doc, data) },
     { title: "Quarterly Tax Planning", render: () => renderQuarterly(doc, data) },
   );
+  if (data.investments) pages.push({ title: "Investment Summary", render: () => renderInvestments(doc, data) });
+  if (data.reportNotes && data.reportNotes.length > 0) {
+    pages.push({ title: "Report Basis and Review Items", render: () => renderNoteLines(doc, CONTENT_TOP + 12, data.reportNotes!) });
+  }
 
   pages.forEach((p, i) => {
     if (i > 0) doc.addPage();

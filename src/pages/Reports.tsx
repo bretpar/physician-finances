@@ -2,7 +2,14 @@ import { carryforwardForYear } from "@/lib/investmentCalculation";
 import { buildReportsIncomeSummary } from "@/lib/reportsIncomeSummary";
 import { useStockTransactions } from "@/hooks/useStocks";
 import { useState, useMemo } from "react";
-import { useTransactions } from "@/hooks/useTransactions";
+import { useTransactions, useTransactionHistory } from "@/hooks/useTransactions";
+import { useQuery } from "@tanstack/react-query";
+import { supabase } from "@/integrations/supabase/client";
+import { buildReportsDataset, buildReportsTaxSummary } from "@/lib/reportsDataset";
+import { reportCutoff, inReportPeriod, isAwaitingActualReview } from "@/lib/reportsEligibility";
+import { paymentAppliesToTaxYear } from "@/lib/taxPaymentYear";
+import { getTodayLocalDateString } from "@/lib/localDate";
+import { getScheduleCMeta } from "@/lib/scheduleC";
 import { useIncomeEntries } from "@/hooks/useIncome";
 import { usePersonalIncomeEntries } from "@/hooks/usePersonalIncome";
 import { useInvestmentIncomeEntries, useInvestmentDuplicateConfirmations } from "@/hooks/useInvestmentIncome";
@@ -14,11 +21,11 @@ import { useMileageYTD, getMileageEntryDeduction } from "@/hooks/useMileage";
 import { useHsaContributions } from "@/hooks/useHsaContributions";
 import { computeHsaContributionSummary } from "@/lib/hsaComputation";
 import { useHomeOfficeDeductions } from "@/hooks/useHomeOfficeDeductions";
-import { useTaxEstimate } from "@/hooks/useTaxEstimate";
+import { useTaxEstimate, sumOwnerHealthcareDeduction } from "@/hooks/useTaxEstimate";
 import { useTaxSettings } from "@/hooks/useTaxSettings";
 import { useQuarterRecommendationInput } from "@/hooks/useQuarterRecommendationInput";
 import { buildQuarterRecommendation } from "@/lib/quarterRecommendation";
-import { mapLegacyCategory, EXPENSE_CATEGORIES } from "@/components/ExpenseCategoryCombobox";
+import { mapLegacyCategory } from "@/components/ExpenseCategoryCombobox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { DateField } from "@/components/DateField";
@@ -38,12 +45,7 @@ import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { HOME_OFFICE_REPORT_LABEL } from "@/lib/homeOfficeDeduction";
 import { exportTaxPrepPdf, pct, FILING_STATUS_LABEL, type TransactionRow } from "@/lib/taxPrepPdf";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
-import {
-  getBusinessReportingCompanyNames,
-  getPassiveK1CompanyNames,
-  isActiveK1Company,
-  isPassiveK1Company,
-} from "@/lib/reportingAggregation";
+import { getBusinessReportingCompanyNames } from "@/lib/reportingAggregation";
 
 const fmt = (n: number) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(n);
@@ -84,28 +86,88 @@ export default function Reports() {
   const { data: stockTransactions = [] } = useStockTransactions();
   const investmentDuplicateKeys = useInvestmentDuplicateConfirmations();
   const { data: retirementContribs = [] } = useRetirementContributions();
-  const annualizedRetirement = useAnnualizedContributions(retirementContribs);
+  const { data: transactionHistory } = useTransactionHistory();
   const { data: taxPayments = [] } = useTaxPayments();
   const { data: taxSavings = [] } = useTaxSavings();
   const { companies } = useCompanies();
-  const currentYearForMileage = new Date().getFullYear();
-  const { data: ytdMileage = [] } = useMileageYTD(currentYearForMileage);
-  const { data: hsaRows = [] } = useHsaContributions(currentYearForMileage);
-  const { actualEstimate, forecastEstimate, isLoading: taxEstimateLoading } = useTaxEstimate();
+
+  // Annual Tax Summary selection — declared first because the selected year
+  // (not the calendar year) drives every record source below.
+  const currentYear = new Date().getFullYear();
+  const today = getTodayLocalDateString();
+  const [taxYear, setTaxYear] = useState(String(currentYear));
+  const [taxCompany, setTaxCompany] = useState("all");
+  const [includeAppendix, setIncludeAppendix] = useState(false);
+  const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
+  const [scheduleCOpen, setScheduleCOpen] = useState(false);
+  const taxYearNum = Number(taxYear) || currentYear;
+  /** Reports cover recorded activity up to today (current year) or Dec 31 (past years). */
+  const cutoff = reportCutoff(taxYearNum, today);
+
+  const { data: ytdMileage = [] } = useMileageYTD(currentYear); // Profit & Loss tab
+  const { data: reportMileage = [] } = useMileageYTD(taxYearNum);
+  const { data: hsaRows = [] } = useHsaContributions(taxYearNum);
+  const { data: homeOfficeDeductions = [] } = useHomeOfficeDeductions(taxYearNum);
+  const { actualEstimate, actualDebug, isLoading: taxEstimateLoading } = useTaxEstimate();
   const { data: taxSettings } = useTaxSettings();
   const quarterInputBase = useQuarterRecommendationInput();
 
-  const VEHICLE_CATEGORY = "Car and truck expenses";
+  // Recorded retirement contributions only: recurring schedules stop at the cutoff.
+  const recordedRetirement = useMemo(
+    () =>
+      retirementContribs.flatMap((c) => {
+        if (c.frequency === "one_time") {
+          const d = c.contribution_date || c.start_date;
+          return d && d <= cutoff ? [c] : [];
+        }
+        if (c.start_date && c.start_date > cutoff) return [];
+        return [{ ...c, end_date: c.end_date && c.end_date < cutoff ? c.end_date : cutoff }];
+      }),
+    [retirementContribs, cutoff],
+  );
+  const annualizedRetirement = useAnnualizedContributions(recordedRetirement, taxYearNum);
+
+  // Merge-lineage mappings confirmed in Link Review (same keys the tax estimate reads).
+  const { data: lineageConfirmationKeys } = useQuery({
+    queryKey: ["link-review-dismissals", "lineage"],
+    queryFn: async () => {
+      const { data, error } = await supabase.from("link_review_dismissals").select("item_key").like("item_key", "lineage-confirm:%");
+      if (error) throw error;
+      return (data ?? []).map((r) => r.item_key as string);
+    },
+  });
+  const lineageConfirmations = useMemo(
+    () => new Set((lineageConfirmationKeys ?? []).map((k) => k.slice("lineage-confirm:".length))),
+    [lineageConfirmationKeys],
+  );
+
+  // One recorded-actuals dataset for the summary, worksheets, PDF and CSV.
+  const dataset = useMemo(
+    () =>
+      buildReportsDataset({
+        taxYear: taxYearNum,
+        cutoff,
+        companyFilter: taxCompany,
+        transactions,
+        transactionHistory,
+        incomeEntries,
+        lineageConfirmedGroupIds: lineageConfirmations,
+        companies,
+        mileageEntries: reportMileage,
+        homeOfficeDeductions,
+      }),
+    [taxYearNum, cutoff, taxCompany, transactions, transactionHistory, incomeEntries, lineageConfirmations, companies, reportMileage, homeOfficeDeductions],
+  );
+  /** Active transactions with the confirmed gross applied (in memory only). */
+  const reportTransactions = dataset.lineageTransactions as typeof transactions;
+
+  const VEHICLE_CATEGORY = getScheduleCMeta("car_truck").label;
   const HOME_OFFICE_CATEGORY = HOME_OFFICE_REPORT_LABEL;
 
   // Names of companies that count as business reporting entities (1099 + active K-1).
   // Used everywhere business income/expenses are aggregated for reports.
   const businessCompanyNames = useMemo(
     () => getBusinessReportingCompanyNames(companies),
-    [companies],
-  );
-  const passiveK1CompanyNames = useMemo(
-    () => getPassiveK1CompanyNames(companies),
     [companies],
   );
 
@@ -140,15 +202,6 @@ export default function Reports() {
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
 
-  // Tax Summary state
-  const currentYear = new Date().getFullYear();
-  const [taxYear, setTaxYear] = useState(String(currentYear));
-  const [taxCompany, setTaxCompany] = useState("all");
-  const [includeAppendix, setIncludeAppendix] = useState(false);
-  const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
-  const [scheduleCOpen, setScheduleCOpen] = useState(false);
-  const { data: homeOfficeDeductions = [] } = useHomeOfficeDeductions(Number(taxYear));
-
   const dateRange = useMemo(() => {
     if (quickRange === "custom") return { from: customFrom, to: customTo };
     return getDateRange(quickRange);
@@ -166,7 +219,7 @@ export default function Reports() {
       return entity === plCompany;
     };
 
-    const expenseTxs = transactions.filter((t) => {
+    const expenseTxs = reportTransactions.filter((t) => {
       if (t.transaction_type !== "expense") return false;
       if (isExcludedFromBusiness(t as any)) return false;
       if (!entityAllowed(t.entity)) return false;
@@ -175,7 +228,7 @@ export default function Reports() {
       return true;
     });
 
-    const incomeTxs = transactions.filter((t) => {
+    const incomeTxs = reportTransactions.filter((t) => {
       if (t.transaction_type !== "income") return false;
       if (isExcludedFromBusiness(t as any)) return false;
       if (!entityAllowed(t.entity)) return false;
@@ -222,103 +275,59 @@ export default function Reports() {
       netProfit: grossIncome - totalExpenses,
       byCategory,
     };
-  }, [transactions, plCompany, dateRange, mileageByCompanyName, homeOfficeDeductions, companies, HOME_OFFICE_CATEGORY, businessCompanyNames]);
+  }, [reportTransactions, plCompany, dateRange, mileageByCompanyName, homeOfficeDeductions, companies, HOME_OFFICE_CATEGORY, businessCompanyNames]);
 
-  // ──── Annual Tax Summary — Business / Schedule C ────
-  // Restrict to business reporting companies (1099 + active K-1) so that
-  // W-2 employer / passive K-1 income or expenses never leak into the
-  // Schedule C / business sections.
-  const taxData = useMemo(() => {
-    const yearStart = `${taxYear}-01-01`;
-    const yearEnd = `${taxYear}-12-31`;
-
-    const entityAllowed = (entity: string | null | undefined): boolean => {
-      if (taxCompany === "all") return isBusinessReportTx(entity);
-      if (!businessCompanyNames.has(taxCompany)) return false;
-      return entity === taxCompany;
-    };
-
-    const expenseTxs = transactions.filter((t) => {
-      if (t.transaction_type !== "expense") return false;
-      if (isExcludedFromBusiness(t as any)) return false;
-      if (!entityAllowed(t.entity)) return false;
-      return t.transaction_date >= yearStart && t.transaction_date <= yearEnd;
-    });
-
-    const incomeTxs = transactions.filter((t) => {
-      if (t.transaction_type !== "income") return false;
-      if (isExcludedFromBusiness(t as any)) return false;
-      if (!entityAllowed(t.entity)) return false;
-      return t.transaction_date >= yearStart && t.transaction_date <= yearEnd;
-    });
-
-    const grossIncome = incomeTxs.reduce((s, t) => s + Math.abs(t.amount), 0);
-    const txExpenseTotal = expenseTxs.reduce((s, t) => s + Math.abs(t.amount), 0);
-
-    let mileageDed = 0;
-    if (taxCompany === "all") {
-      for (const [name, v] of mileageByCompanyName.entries()) {
-        if (businessCompanyNames.has(name)) mileageDed += v;
-      }
-    } else if (businessCompanyNames.has(taxCompany)) {
-      mileageDed = mileageByCompanyName.get(taxCompany) || 0;
-    }
-    const homeOfficeDed = homeOfficeDeductions
-      .filter((d) => d.include_in_tax_calculation && d.status === "active")
-      .filter((d) => {
-        const cName = companies.find((c) => c.id === d.company_id)?.name;
-        if (!cName || !businessCompanyNames.has(cName)) return false;
-        return taxCompany === "all" || cName === taxCompany;
-      })
-      .reduce((s, d) => s + Number(d.allowed_amount || 0), 0);
-    const totalExpenses = txExpenseTotal + mileageDed + homeOfficeDed;
-
-    const byCategory: Record<string, number> = {};
-    for (const cat of EXPENSE_CATEGORIES) byCategory[cat] = 0;
-    for (const t of expenseTxs) {
-      const cat = mapLegacyCategory(t.category);
-      byCategory[cat] = (byCategory[cat] || 0) + Math.abs(t.amount);
-    }
-    byCategory[VEHICLE_CATEGORY] = (byCategory[VEHICLE_CATEGORY] || 0) + mileageDed;
-    byCategory[HOME_OFFICE_CATEGORY] = homeOfficeDed;
-
-    return {
-      grossIncome,
-      totalExpenses,
-      mileageDeduction: mileageDed,
-      homeOfficeDeduction: homeOfficeDed,
-      netProfit: grossIncome - totalExpenses,
-      byCategory,
-      incomeTxs,
-      expenseTxs,
-    };
-  }, [transactions, taxCompany, taxYear, mileageByCompanyName, homeOfficeDeductions, companies, HOME_OFFICE_CATEGORY, businessCompanyNames]);
+  // ──── Annual Tax Summary — business figures come only from the dataset ────
+  const sched = dataset.scheduleC;
+  const k1Active = dataset.k1Active;
 
   // ──── Income Summary (Section 1) ────
   // Arranges the canonical Personal Income classification and the canonical
   // investment position into report rows — no independent income math here.
+  const incomeFull = useMemo(
+    () =>
+      buildReportsIncomeSummary({
+        taxYear: taxYearNum,
+        cutoff,
+        companyFilter: taxCompany,
+        transactions: dataset.eligibleTransactions,
+        transactionsPrefiltered: true,
+        personalEntries,
+        investmentEntries,
+        stockTransactions,
+        companies,
+        filingStatus: taxSettings?.filingStatus,
+        carryforward: carryforwardForYear(taxSettings, taxYearNum),
+        confirmedDuplicateKeys: investmentDuplicateKeys,
+      }),
+    [dataset.eligibleTransactions, personalEntries, investmentEntries, stockTransactions, investmentDuplicateKeys, taxSettings, taxYearNum, cutoff, taxCompany, companies],
+  );
   const incomeSummary = useMemo(() => {
-    const { investmentPosition: _position, ...rows } = buildReportsIncomeSummary({
-      taxYear: Number(taxYear),
-      companyFilter: taxCompany,
-      transactions,
-      personalEntries,
-      investmentEntries,
-      stockTransactions,
-      companies,
-      filingStatus: taxSettings?.filingStatus,
-      carryforward: carryforwardForYear(taxSettings, Number(taxYear)),
-      confirmedDuplicateKeys: investmentDuplicateKeys,
-    });
+    const { investmentPosition: _position, ...rows } = incomeFull;
     return rows;
-  }, [transactions, personalEntries, investmentEntries, stockTransactions, investmentDuplicateKeys, taxSettings, taxYear, taxCompany, companies]);
+  }, [incomeFull]);
 
-  // ──── Deductions Summary (Section 3) ────
+  // ──── Investment detail — straight from the canonical investment position ────
+  const investments = useMemo(() => {
+    const p = incomeFull.investmentPosition;
+    return {
+      shortTerm: p.shortTermRealized,
+      longTerm: p.longTermRealized,
+      interest: incomeFull.interest,
+      dividends: incomeFull.dividend,
+      qualifiedDividends: p.qualifiedDividends,
+      capitalLossDeduction: p.capitalLossDeduction,
+      capitalLossCarryforward: p.capitalLossCarryforward,
+      warnings: p.ambiguities.map((a) => a.message),
+    };
+  }, [incomeFull]);
+
+  // ──── Owner-level adjustments (Section 3) ────
   const deductions = useMemo(() => {
-    const yearMatch = (d: string) => d?.startsWith(taxYear);
-    const hsaRowsForYear = hsaRows.filter((r) => yearMatch(r.contribution_date));
+    // HSA rows are already limited to the selected tax year; future-dated rows are not recorded yet.
+    const hsaRowsForYear = hsaRows.filter((r) => String(r.contribution_date) <= today);
     const hsaSummary = computeHsaContributionSummary({
-      taxYear: Number(taxYear) || currentYear,
+      taxYear: taxYearNum,
       coverage: (taxSettings?.hsaCoverageType as "individual" | "family") || "individual",
       catchUpEligible: !!taxSettings?.hsaAge55Catchup,
       coveragePeriods: taxSettings?.hsaCoveragePeriods,
@@ -328,15 +337,16 @@ export default function Reports() {
         contribution_type: (r as any).contribution_type,
       })),
     });
-    const healthcareForYear = incomeEntries
-      .filter((e) => yearMatch(e.income_date))
+    // Self-employed health insurance: recorded on 1099 / K-1 income only.
+    const selfEmployedHealth = sumOwnerHealthcareDeduction(dataset.enrichmentEntries as any[]);
+    // Payroll premiums are already out of W-2 wages — informational.
+    const payrollHealthPremiums = personalEntries
+      .filter((e: any) => e.include_in_tax_estimate !== false && !isAwaitingActualReview(e) && inReportPeriod(e.income_date, taxYearNum, cutoff))
+      .filter((e: any) => taxCompany === "all" || e.company === taxCompany)
       .reduce((s, e) => s + Number((e as any).healthcare_deduction || 0), 0);
-    const homeOfficeTotal = homeOfficeDeductions
-      .filter((d) => d.include_in_tax_calculation && d.status === "active")
-      .reduce((s, d) => s + Number(d.allowed_amount || 0), 0);
     // Only employee pre-tax money is a personal deduction: employer-funded
     // contributions and Roth/Traditional IRA amounts are excluded.
-    const retirement401k = Number(taxYear) === currentYear ? annualizedRetirement.employeeTotal : 0;
+    const retirement401k = annualizedRetirement.employeeTotal;
     return {
       hsa: hsaSummary.total,
       hsaEmployeePayroll: hsaSummary.payrollEmployee,
@@ -345,76 +355,68 @@ export default function Reports() {
       hsaDeductible: hsaSummary.deductibleTotal,
       hsaExcess: hsaSummary.excess,
       hsaLimit: hsaSummary.applicableLimit,
-      healthcare: healthcareForYear,
-      mileage: taxData.mileageDeduction,
-      homeOffice: homeOfficeTotal,
+      healthcare: selfEmployedHealth,
+      payrollHealthPremiums,
+      // Already inside business expenses — shown for reference, never added again.
+      mileage: sched.mileage + k1Active.mileage,
+      homeOffice: sched.homeOffice + k1Active.homeOffice,
       retirement401k,
+      ownerLevelTotal: hsaSummary.deductibleTotal + retirement401k + selfEmployedHealth,
     };
-  }, [hsaRows, incomeEntries, homeOfficeDeductions, taxData.mileageDeduction, annualizedRetirement.employeeTotal, taxYear, currentYear, taxSettings?.hsaCoverageType, taxSettings?.hsaAge55Catchup]);
+  }, [hsaRows, today, personalEntries, dataset.enrichmentEntries, sched, k1Active, annualizedRetirement.employeeTotal, taxYearNum, cutoff, taxCompany, taxSettings?.hsaCoverageType, taxSettings?.hsaAge55Catchup, taxSettings?.hsaCoveragePeriods]);
 
   // ──── Tax Summary (Section 4) ────
+  // Liability, actual credits and saved reserves are three different things.
   const taxSummary = useMemo(() => {
-    const isCurrentYear = Number(taxYear) === currentYear;
-    const est = isCurrentYear ? (forecastEstimate ?? actualEstimate) : null;
-    const yearMatch = (d: string) => d?.startsWith(taxYear);
+    const isCurrentYear = taxYearNum === currentYear;
+    // Recorded activity only: the Actual Only estimate, never the Planner forecast.
+    const est = isCurrentYear ? actualEstimate : null;
     const paymentsMade = taxPayments
-      .filter((p) => Number(p.applied_tax_year) === Number(taxYear))
+      .filter((p) => paymentAppliesToTaxYear(p, taxYearNum) && String(p.payment_date) <= today)
       .reduce((s, p) => s + Number(p.amount), 0);
-    const reserveSaved = taxSavings
-      .filter((s) => yearMatch(s.savings_date))
-      .reduce((sum, s) => sum + Number(s.amount), 0);
-
-    if (!est) {
-      return {
-        totalLiability: 0,
-        federal: 0,
-        state: 0,
-        selfEmployment: 0,
-        withheld: 0,
-        reserveSaved,
-        paymentsMade,
-        remaining: 0,
-        available: false,
-      };
-    }
-    const state = (est.personalStateTax || 0) + (est.businessStateTax || 0);
-    const withheld = est.taxesAlreadyWithheld || 0;
-    const totalLiability = est.totalTaxLiability || 0;
-    const remaining = Math.max(0, totalLiability - withheld - paymentsMade - reserveSaved);
-    return {
-      totalLiability,
-      federal: est.federalTax || 0,
-      state,
-      selfEmployment: est.seTax?.total || 0,
-      withheld,
-      reserveSaved,
+    const reserveSaved = isCurrentYear && actualDebug
+      ? Number(actualDebug.taxSavingsSetAside || 0)
+      : taxSavings
+          .filter((e) => inReportPeriod(e.savings_date, taxYearNum, cutoff))
+          .reduce((sum, e) => sum + Number(e.amount), 0);
+    return buildReportsTaxSummary({
+      estimate: est
+        ? {
+            totalLiability: est.totalTaxLiability || 0,
+            federal: est.federalTax || 0,
+            selfEmployment: est.seTax?.total || 0,
+            niit: est.niit || 0,
+            state: (est.personalStateTax || 0) + (est.businessStateTax || 0),
+            federalWithheld: est.federalWithheld || 0,
+            stateWithheld: est.stateWithheld || 0,
+          }
+        : null,
       paymentsMade,
-      remaining,
-      available: true,
-    };
-  }, [actualEstimate, forecastEstimate, taxYear, currentYear, taxPayments, taxSavings]);
+      reserveSaved,
+    });
+  }, [actualEstimate, actualDebug, taxYearNum, currentYear, cutoff, today, taxPayments, taxSavings]);
 
   // ──── Quarterly (Section 5) ────
   const quarterly = useMemo(() => {
-    const isCurrentYear = Number(taxYear) === currentYear;
+    const isCurrentYear = taxYearNum === currentYear;
     if (!isCurrentYear) {
-      // For prior years, just show payments paid per quarter
+      // Past years: payments applied to each quarter. No recommendation exists, so none is shown.
       const byQ: Record<string, number> = { Q1: 0, Q2: 0, Q3: 0, Q4: 0 };
       for (const p of taxPayments) {
-        if (Number(p.applied_tax_year) !== Number(taxYear)) continue;
+        if (!paymentAppliesToTaxYear(p, taxYearNum)) continue;
         const q = p.applied_quarter || p.quarter;
         if (q && byQ[q] !== undefined) byQ[q] += Number(p.amount);
       }
       return [1, 2, 3, 4].map((q) => ({
         quarter: `Q${q}` as "Q1" | "Q2" | "Q3" | "Q4",
-        recommended: 0,
-        paid: byQ[`Q${q}`],
-        remaining: 0,
+        recommended: undefined as number | undefined,
+        paid: byQ[`Q${q}`] as number | undefined,
+        remaining: undefined as number | undefined,
       }));
     }
     return [1, 2, 3, 4].map((q) => {
       const rec = buildQuarterRecommendation({
-        year: Number(taxYear),
+        year: taxYearNum,
         quarter: q as 1 | 2 | 3 | 4,
         annualTaxLiability: quarterInputBase.annualTaxLiability,
         quarterMethod: quarterInputBase.quarterMethod,
@@ -428,158 +430,50 @@ export default function Reports() {
       });
       return {
         quarter: `Q${q}` as "Q1" | "Q2" | "Q3" | "Q4",
-        recommended: rec.recommendedPaymentToMake,
-        paid: rec.paidThisQuarter,
-        remaining: rec.recommendedPaymentToMake,
+        recommended: rec.recommendedPaymentToMake as number | undefined,
+        paid: rec.paidThisQuarter as number | undefined,
+        remaining: rec.recommendedPaymentToMake as number | undefined,
       };
     });
-  }, [taxYear, currentYear, quarterInputBase, taxPayments]);
+  }, [taxYearNum, currentYear, quarterInputBase, taxPayments]);
 
   // ──── Shared Export Payload (CSV + PDF + QA preview) ────
   // Reuses the exact same computed objects already shown on the page so we
-  // never recompute totals for exports. Also exposes entity-level business
-  // rows and passive K-1 rows used by the QA preview panel below.
+  // never recompute totals for exports.
   const exportPayload = useMemo(() => {
     const companyLabel = taxCompany === "all" ? "All Companies" : taxCompany;
-    const categories = EXPENSE_CATEGORIES.map((cat) => ({
-      label: cat,
-      amount: taxData.byCategory[cat] || 0,
-    }));
-    if (taxData.homeOfficeDeduction > 0) {
-      categories.push({ label: HOME_OFFICE_REPORT_LABEL, amount: taxData.homeOfficeDeduction });
-    }
-
-    // Entity-level business rows (only includes 1099 + active K-1 entities).
-    const companyByName = new Map(companies.map((c) => [c.name, c]));
-    const entityType = (name: string): string => {
-      const c = companyByName.get(name);
-      if (!c) return "—";
-      if (c.companyType === "1099_schedule_c") return "1099 / Schedule C";
-      if (isActiveK1Company(c)) return "K-1 (Active)";
-      return "—";
-    };
-    const entityMap = new Map<string, { income: number; expenses: number }>();
-    for (const t of taxData.incomeTxs) {
-      const key = t.entity || "—";
-      const row = entityMap.get(key) || { income: 0, expenses: 0 };
-      row.income += Math.abs(Number(t.amount) || 0);
-      entityMap.set(key, row);
-    }
-    for (const t of taxData.expenseTxs) {
-      const key = t.entity || "—";
-      const row = entityMap.get(key) || { income: 0, expenses: 0 };
-      row.expenses += Math.abs(Number(t.amount) || 0);
-      entityMap.set(key, row);
-    }
-    const businessEntityRows = [...entityMap.entries()]
-      .map(([entity, v]) => ({
-        entity,
-        type: entityType(entity),
-        income: v.income,
-        expenses: v.expenses,
-        net: v.income - v.expenses,
-      }))
-      .sort((a, b) => b.income - a.income);
-
-    // ── Per-entity Schedule C / Active K-1 worksheets ──
-    // Reuses the same income/expense txs that drive the combined taxData totals,
-    // then layers in per-entity mileage and home office. No new tax calcs.
-    const entityNamesForWorksheets = new Set<string>();
-    for (const t of taxData.incomeTxs) if (t.entity) entityNamesForWorksheets.add(t.entity);
-    for (const t of taxData.expenseTxs) if (t.entity) entityNamesForWorksheets.add(t.entity);
-
-    const homeOfficeByEntity = new Map<string, number>();
-    for (const d of homeOfficeDeductions) {
-      if (!d.include_in_tax_calculation || d.status !== "active") continue;
-      const cName = companies.find((c) => c.id === d.company_id)?.name;
-      if (!cName || !businessCompanyNames.has(cName)) continue;
-      if (taxCompany !== "all" && cName !== taxCompany) continue;
-      homeOfficeByEntity.set(cName, (homeOfficeByEntity.get(cName) || 0) + Number(d.allowed_amount || 0));
-    }
-
-    const businessWorksheets = [...entityNamesForWorksheets]
-      .filter((name) => businessCompanyNames.has(name))
-      .map((name) => {
-        const type = entityType(name);
-        const incomeTxs = taxData.incomeTxs.filter((t) => t.entity === name);
-        const expenseTxs = taxData.expenseTxs.filter((t) => t.entity === name);
-        const grossReceipts = incomeTxs.reduce((s, t) => s + Math.abs(Number(t.amount) || 0), 0);
-
-        const byCat: Record<string, number> = {};
-        for (const cat of EXPENSE_CATEGORIES) byCat[cat] = 0;
-        for (const t of expenseTxs) {
-          const cat = mapLegacyCategory(t.category);
-          byCat[cat] = (byCat[cat] || 0) + Math.abs(Number(t.amount) || 0);
-        }
-        const mileageForEntity = mileageByCompanyName.get(name) || 0;
-        if (mileageForEntity > 0) {
-          byCat[VEHICLE_CATEGORY] = (byCat[VEHICLE_CATEGORY] || 0) + mileageForEntity;
-        }
-        const homeOfficeForEntity = homeOfficeByEntity.get(name) || 0;
-
-        const cats: { label: string; amount: number }[] = EXPENSE_CATEGORIES.map((c) => ({
-          label: c,
-          amount: byCat[c] || 0,
-        }));
-        if (homeOfficeForEntity > 0) {
-          cats.push({ label: HOME_OFFICE_REPORT_LABEL, amount: homeOfficeForEntity });
-        }
-
-        const totalExpenses =
-          expenseTxs.reduce((s, t) => s + Math.abs(Number(t.amount) || 0), 0) +
-          mileageForEntity +
-          homeOfficeForEntity;
-
-        return {
-          entity: name,
-          type,
-          grossReceipts,
-          categories: cats,
-          totalExpenses,
-          netProfit: grossReceipts - totalExpenses,
-        };
-      })
-      .sort((a, b) => b.grossReceipts - a.grossReceipts);
-
-    // Passive K-1 rows (income only, excluded from business profit).
-    const yearStart = `${taxYear}-01-01`;
-    const yearEnd = `${taxYear}-12-31`;
-    const passiveMap = new Map<string, number>();
-    for (const t of transactions) {
-      if (t.transaction_type !== "income") continue;
-      if (t.transaction_date < yearStart || t.transaction_date > yearEnd) continue;
-      if (!t.entity || !passiveK1CompanyNames.has(t.entity)) continue;
-      passiveMap.set(t.entity, (passiveMap.get(t.entity) || 0) + Math.abs(Number(t.amount) || 0));
-    }
-    const passiveK1Rows = [...passiveMap.entries()]
-      .map(([entity, income]) => ({ entity, income }))
-      .sort((a, b) => b.income - a.income);
-
-    // Filing status / taxable income / effective rate (current-year estimate only)
-    const isCurrentYear = Number(taxYear) === currentYear;
-    const est = isCurrentYear ? (forecastEstimate ?? actualEstimate) : null;
-
+    const est = taxYearNum === currentYear ? actualEstimate : null;
+    const reportNotes = [
+      ...dataset.notes,
+      ...(taxSummary.available ? [] : [`No in-app tax estimate exists for ${taxYear}: liability and withholding are shown as not available, not as $0.`]),
+      ...investments.warnings,
+    ];
     return {
       taxYear,
       companyLabel,
       filingStatus: taxSettings?.filingStatus,
       taxableIncome: est?.taxableIncome,
-      effectiveRate: est?.effectiveRate,
+      /** Percent units, exactly as the tax engine emits them. */
+      effectiveRatePercent: est?.effectiveRate,
       income: incomeSummary,
-      business: {
-        grossReceipts: taxData.grossIncome,
-        categories,
-        totalExpenses: taxData.totalExpenses,
-        netProfit: taxData.netProfit,
-      },
+      business: sched,
+      k1Business: k1Active,
       deductions,
       tax: taxSummary,
       quarters: quarterly,
-      businessEntityRows,
-      businessWorksheets,
-      passiveK1Rows,
+      investments,
+      reportNotes,
+      businessEntityRows: dataset.worksheets.map((w) => ({
+        entity: w.entity,
+        type: w.type,
+        income: w.grossReceipts,
+        expenses: w.totalExpenses,
+        net: w.netProfit,
+      })),
+      businessWorksheets: dataset.worksheets,
+      passiveK1Rows: dataset.passiveK1Rows,
     };
-  }, [taxCompany, taxYear, taxData, incomeSummary, deductions, taxSummary, quarterly, transactions, passiveK1CompanyNames, companies, taxSettings, currentYear, forecastEstimate, actualEstimate, homeOfficeDeductions, mileageByCompanyName, businessCompanyNames]);
+  }, [taxCompany, taxYear, taxYearNum, dataset, sched, k1Active, incomeSummary, deductions, taxSummary, quarterly, investments, taxSettings, currentYear, actualEstimate]);
 
   function logExportPayload(kind: "csv" | "pdf") {
     if (!import.meta.env.DEV) return;
@@ -588,6 +482,7 @@ export default function Reports() {
       taxYear: exportPayload.taxYear,
       company: exportPayload.companyLabel,
       income: exportPayload.income,
+      cutoff,
       businessGrossReceipts: exportPayload.business.grossReceipts,
       businessExpenses: exportPayload.business.totalExpenses,
       businessNetProfit: exportPayload.business.netProfit,
@@ -610,21 +505,36 @@ export default function Reports() {
 
   function exportTaxCSV() {
     logExportPayload("csv");
-    const { companyLabel, income, business, deductions: ded, tax, quarters } = exportPayload;
-    let csv = `Annual Tax Summary\nCompany,${companyLabel}\nTax Year,${taxYear}\n\n`;
+    const { companyLabel, income, business, k1Business, deductions: ded, tax, quarters, investments: inv, reportNotes, businessWorksheets } = exportPayload;
+    const na = (n: number | null | undefined) => (n === null || n === undefined ? "Not available" : n);
+    const q = (t: string) => `"${String(t).replace(/"/g, '""')}"`;
+    const categoryBlock = (g: { categories: Array<{ label: string; amount: number; deductible?: number; review?: number }>; totalExpenses: number; deductibleExpenses?: number; reviewExpenses?: number; netProfit: number; netProfitDeductibleOnly?: number }) => {
+      let out = `Category,Recorded,Deductible,Needs Review\n`;
+      for (const c of g.categories) {
+        if (c.amount <= 0) continue;
+        out += `${q(c.label)},${c.amount},${c.deductible ?? c.amount},${c.review ?? 0}\n`;
+      }
+      out += `Total Expenses,${g.totalExpenses},${g.deductibleExpenses ?? g.totalExpenses},${g.reviewExpenses ?? 0}\n`;
+      out += `Net Profit/Loss (recorded expenses),${g.netProfit}\nNet Profit/Loss if review amounts are not deductible,${g.netProfitDeductibleOnly ?? g.netProfit}\n\n`;
+      return out;
+    };
+    let csv = `Annual Tax Summary\nCompany,${q(companyLabel)}\nTax Year,${taxYear}\nBasis,Recorded activity only\nPeriod,${taxYear}-01-01 to ${cutoff}\n\n`;
     csv += `INCOME SUMMARY\nW-2 Income,${income.w2}\n1099 Income,${income.income1099}\nK-1 Income (Active),${income.k1Active}\nK-1 Income (Passive),${income.k1Passive}\nK-1 Income (Total),${income.k1}\nInvestment (cap gains),${income.investment}\nInterest Income,${income.interest}\nDividend Income,${income.dividend}\nOrdinary Losses (Personal Income),${-income.ordinaryLosses}\nTotal Gross Income,${income.total}\n\n`;
-    csv += `BUSINESS / SCHEDULE C\nGross Receipts/Sales,${business.grossReceipts}\n`;
-    for (const c of business.categories) {
-      if (c.label === HOME_OFFICE_REPORT_LABEL && c.amount <= 0) continue;
-      csv += `"${c.label}",${c.amount}\n`;
+    csv += `SCHEDULE C (1099 businesses only)\nGross Receipts/Sales,${business.grossReceipts}\n` + categoryBlock(business);
+    csv += `ACTIVE K-1 PARTNERSHIPS (not Schedule C)\nActive K-1 Income,${k1Business.grossReceipts}\n` + categoryBlock(k1Business);
+    for (const w of businessWorksheets) {
+      csv += `WORKSHEET,${q(w.entity)},${q(w.type)}\n${w.kind === "k1_active" ? "Active K-1 Income" : "Gross Receipts/Sales"},${w.grossReceipts}\n` + categoryBlock(w);
     }
-    csv += `Total Expenses,${business.totalExpenses}\nNet Profit/Loss,${business.netProfit}\n\n`;
-    csv += `DEDUCTIONS\nHSA Contributions (total),${ded.hsa}\nHSA Deductible,${ded.hsaDeductible}\nHSA Excess,${ded.hsaExcess}\nHSA Annual Limit,${ded.hsaLimit}\n401(k) / Retirement,${ded.retirement401k}\nMileage,${ded.mileage}\nHome Office,${ded.homeOffice}\nHealthcare,${ded.healthcare}\n\n`;
-    csv += `TAX SUMMARY\nFederal Tax Estimate,${tax.federal}\nState Tax Estimate,${tax.state}\nSelf-Employment Tax,${tax.selfEmployment}\nEstimated Annual Tax Liability,${tax.totalLiability}\nTaxes Already Withheld,${tax.withheld}\nTax Reserve Saved,${tax.reserveSaved}\nQuarterly Payments Made,${tax.paymentsMade}\nRemaining Estimated Liability,${tax.remaining}\n\n`;
+    csv += `OWNER-LEVEL ADJUSTMENTS\nHSA Contributions (total),${ded.hsa}\nHSA Deductible,${ded.hsaDeductible}\nHSA Excess,${ded.hsaExcess}\nHSA Annual Limit,${ded.hsaLimit}\nRetirement Contributions Recorded (employee),${ded.retirement401k}\nSelf-Employed Health Insurance Recorded,${ded.healthcare}\nOwner-Level Adjustments Recorded,${ded.ownerLevelTotal}\n`;
+    csv += `Standard Mileage (already in business expenses),${ded.mileage}\nHome Office (already in business expenses),${ded.homeOffice}\nPre-Tax Payroll Health Premiums (already excluded from W-2 wages),${ded.payrollHealthPremiums}\n\n`;
+    csv += `TAX SUMMARY\nFederal Income Tax Estimate,${na(tax.federal)}\nSelf-Employment Tax Estimate,${na(tax.selfEmployment)}\nNet Investment Income Tax Estimate,${na(tax.niit)}\nState Tax Estimate,${na(tax.state)}\nEstimated Tax Liability,${na(tax.totalLiability)}\nActual Federal Withholding,${na(tax.federalWithheld)}\nActual State Withholding,${na(tax.stateWithheld)}\nActual Estimated Tax Payments,${tax.paymentsMade}\nEstimated Remaining Balance After Withholding and Payments,${na(tax.remaining)}\nTax Reserves Saved,${tax.reserveSaved}\nRemaining Funding Gap After Reserves,${na(tax.fundingGap)}\n\n`;
+    csv += `INVESTMENTS\nShort-Term Realized Gain/Loss,${inv.shortTerm}\nLong-Term Realized Gain/Loss,${inv.longTerm}\nInterest,${inv.interest}\nDividends,${inv.dividends}\nQualified Dividends,${inv.qualifiedDividends}\nCapital-Loss Deduction Used,${inv.capitalLossDeduction}\nEstimated Capital-Loss Carryforward (not saved automatically),${inv.capitalLossCarryforward}\n\n`;
     csv += `QUARTERLY\nQuarter,Recommended,Paid,Remaining\n`;
-    for (const q of quarters) {
-      csv += `${q.quarter},${q.recommended},${q.paid ?? ""},${q.remaining ?? ""}\n`;
+    for (const row of quarters) {
+      csv += `${row.quarter},${row.recommended ?? ""},${row.paid ?? ""},${row.remaining ?? ""}\n`;
     }
+    csv += `\nREPORT BASIS AND REVIEW ITEMS\n`;
+    for (const n of reportNotes) csv += `${q(n)}\n`;
     downloadBlob(csv, `tax-summary-${taxYear}.csv`);
   }
 
@@ -638,26 +548,8 @@ export default function Reports() {
   function confirmExportTaxPDF() {
     if (taxEstimateLoading) return;
     logExportPayload("pdf");
-    let appendixTxs: TransactionRow[] | undefined;
-    if (includeAppendix) {
-      const yearStart = `${taxYear}-01-01`;
-      const yearEnd = `${taxYear}-12-31`;
-      appendixTxs = transactions
-        .filter((t) => {
-          if (t.transaction_date < yearStart || t.transaction_date > yearEnd) return false;
-          if (taxCompany !== "all" && t.entity !== taxCompany) return false;
-          return true;
-        })
-        .sort((a, b) => a.transaction_date.localeCompare(b.transaction_date))
-        .map((t) => ({
-          date: t.transaction_date,
-          vendor: t.vendor || "—",
-          category: mapLegacyCategory(t.category) || t.category || "—",
-          amount: Math.abs(Number(t.amount) || 0),
-          type: t.transaction_type as "income" | "expense",
-          entity: t.entity || "Unassigned",
-        }));
-    }
+    // Appendix uses the same eligible records as every total above.
+    const appendixTxs: TransactionRow[] | undefined = includeAppendix ? dataset.appendix : undefined;
     // Always generate against the current exportPayload with a fresh
     // export id + timestamp so no stale blob / URL / filename is reused.
     exportTaxPrepPdf({
@@ -665,15 +557,18 @@ export default function Reports() {
       companyLabel: exportPayload.companyLabel,
       filingStatus: exportPayload.filingStatus,
       taxableIncome: exportPayload.taxableIncome,
-      effectiveRate: exportPayload.effectiveRate,
+      effectiveRatePercent: exportPayload.effectiveRatePercent,
       income: exportPayload.income,
       business: exportPayload.business,
+      k1Business: exportPayload.k1Business,
       businessEntityRows: exportPayload.businessEntityRows,
       businessWorksheets: exportPayload.businessWorksheets,
       passiveK1Rows: exportPayload.passiveK1Rows,
       deductions: exportPayload.deductions,
       tax: exportPayload.tax,
       quarters: exportPayload.quarters,
+      investments: exportPayload.investments,
+      reportNotes: exportPayload.reportNotes,
       includeAppendix,
       transactions: appendixTxs,
       generatedAt: new Date(),
@@ -697,11 +592,25 @@ export default function Reports() {
     return [...names].filter((n) => n !== "Unassigned").sort();
   }, [transactions, companies]);
 
+  // Every year that has any saved record — not only business transactions.
   const years = useMemo(() => {
-    const yrs = new Set(transactions.map((t) => t.transaction_date.slice(0, 4)));
-    yrs.add(String(currentYear));
+    const yrs = new Set<string>([String(currentYear)]);
+    const add = (d: unknown) => {
+      const y = String(d ?? "").slice(0, 4);
+      if (/^(19|20)\d\d$/.test(y)) yrs.add(y);
+    };
+    transactions.forEach((t) => add(t.transaction_date));
+    incomeEntries.forEach((e) => add(e.income_date));
+    personalEntries.forEach((e) => add(e.income_date));
+    investmentEntries.forEach((e: any) => add(e.entry_date));
+    stockTransactions.forEach((e: any) => add(e.sale_date));
+    taxPayments.forEach((p) => add(p.applied_tax_year ?? p.payment_date));
+    taxSavings.forEach((e) => add(e.savings_date));
+    retirementContribs.forEach((c) => add(c.contribution_date || c.start_date));
     return [...yrs].sort().reverse();
-  }, [transactions, currentYear]);
+  }, [transactions, incomeEntries, personalEntries, investmentEntries, stockTransactions, taxPayments, taxSavings, retirementContribs, currentYear]);
+
+  const fmtNA = (n: number | null | undefined) => (n === null || n === undefined ? "Not available" : fmt(n));
 
   // ── Small UI helpers ──
   const SummaryCard = ({
@@ -728,6 +637,26 @@ export default function Reports() {
       </div>
     );
   };
+
+  const CategoryLine = ({
+    row,
+    dimZero,
+  }: {
+    row: { label: string; amount: number; review?: number; note?: string };
+    dimZero?: boolean;
+  }) => (
+    <div className={`px-4 py-1.5 ${dimZero && row.amount === 0 ? "opacity-50" : ""}`}>
+      <div className="flex justify-between gap-3">
+        <span className="text-sm">{row.label}</span>
+        <span className="text-sm tabular-nums">{row.amount > 0 ? fmt(row.amount) : "—"}</span>
+      </div>
+      {(row.review ?? 0) > 0 && (
+        <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-0.5">
+          {fmt(row.review!)} needs accountant review. {row.note}
+        </p>
+      )}
+    </div>
+  );
 
   const SectionCard = ({
     title,
@@ -921,13 +850,19 @@ export default function Reports() {
           {/* Top-level summary cards */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <SummaryCard label="Total Gross Income" value={fmt(incomeSummary.total)} accent="primary" />
-            <SummaryCard label="Business Net Profit" value={fmt(taxData.netProfit)} accent={taxData.netProfit >= 0 ? "success" : "destructive"} />
-            <SummaryCard label="Estimated Tax Liability" value={fmt(taxSummary.totalLiability)} />
-            <SummaryCard label="Remaining Liability" value={fmt(taxSummary.remaining)} accent={taxSummary.remaining > 0 ? "destructive" : "success"} />
+            <SummaryCard label="Schedule C Net Profit" value={fmt(sched.netProfit)} accent={sched.netProfit >= 0 ? "success" : "destructive"} />
+            <SummaryCard label="Estimated Tax Liability" value={fmtNA(taxSummary.totalLiability)} />
+            <SummaryCard label="Remaining After Payments" value={fmtNA(taxSummary.remaining)} accent={(taxSummary.remaining ?? 0) > 0 ? "destructive" : "success"} />
           </div>
+          <p className="text-xs text-muted-foreground" data-testid="report-basis">
+            Recorded activity only, {taxYear}-01-01 through {cutoff}. Planned income and expenses are not included.
+            {dataset.pendingReview.count > 0 && (
+              <> {dataset.pendingReview.count} automatically converted {dataset.pendingReview.count === 1 ? "record" : "records"} ({fmt(dataset.pendingReview.amount)}) awaiting review {dataset.pendingReview.count === 1 ? "is" : "are"} left out until confirmed.</>
+            )}
+          </p>
 
           {/* Section 1 — Income Summary */}
-          <SectionCard title="1. Income Summary" subtitle={`All income sources for ${taxYear}`}>
+          <SectionCard title="1. Income Summary" subtitle={`Recorded income for ${taxYear}`}>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
               <KVRow label="W-2 Income" value={fmt(incomeSummary.w2)} />
               <KVRow label="1099 Income" value={fmt(incomeSummary.income1099)} />
@@ -947,16 +882,21 @@ export default function Reports() {
           </SectionCard>
 
           {/* Section 2 — Business Summary (Schedule C, collapsible) */}
-          <SectionCard title="2. Business Summary" subtitle="Schedule C — gross receipts, IRS expense categories, net profit">
+          <SectionCard title="2. Business Summary" subtitle="Schedule C (1099) businesses only — active K-1 partnerships are listed separately below">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
-              <SummaryCard label="Gross Receipts" value={fmt(taxData.grossIncome)} />
-              <SummaryCard label="Total Expenses" value={fmt(taxData.totalExpenses)} />
+              <SummaryCard label="Gross Receipts" value={fmt(sched.grossReceipts)} />
+              <SummaryCard label="Total Expenses" value={fmt(sched.totalExpenses)} />
               <SummaryCard
                 label="Net Profit / Loss"
-                value={fmt(taxData.netProfit)}
-                accent={taxData.netProfit >= 0 ? "success" : "destructive"}
+                value={fmt(sched.netProfit)}
+                accent={sched.netProfit >= 0 ? "success" : "destructive"}
               />
             </div>
+            {sched.reviewExpenses > 0 && (
+              <p className="text-xs text-amber-700 dark:text-amber-400 mb-3">
+                {fmt(sched.reviewExpenses)} of recorded expenses needs accountant review. Net profit would be {fmt(sched.netProfitDeductibleOnly)} if none of it is deductible.
+              </p>
+            )}
             <Collapsible open={scheduleCOpen} onOpenChange={setScheduleCOpen}>
               <CollapsibleTrigger asChild>
                 <Button variant="ghost" size="sm" className="gap-1.5 text-xs">
@@ -976,7 +916,7 @@ export default function Reports() {
                   <div className="divide-y divide-border">
                     <div className="flex justify-between px-4 py-2">
                       <span className="text-sm">1. Gross receipts or sales</span>
-                      <span className="text-sm font-semibold tabular-nums">{fmt(taxData.grossIncome)}</span>
+                      <span className="text-sm font-semibold tabular-nums">{fmt(sched.grossReceipts)}</span>
                     </div>
                   </div>
                   <div className="px-4 py-2 bg-muted/30 border-y border-border">
@@ -985,35 +925,23 @@ export default function Reports() {
                     </p>
                   </div>
                   <div className="divide-y divide-border">
-                    {EXPENSE_CATEGORIES.map((cat, i) => {
-                      const amt = taxData.byCategory[cat] || 0;
-                      return (
-                        <div key={cat} className={`flex justify-between px-4 py-1.5 ${amt === 0 ? "opacity-50" : ""}`}>
-                          <span className="text-sm">{i + 8}. {cat}</span>
-                          <span className="text-sm tabular-nums">{amt > 0 ? fmt(amt) : "—"}</span>
-                        </div>
-                      );
-                    })}
-                    {taxData.homeOfficeDeduction > 0 && (
-                      <div className="flex justify-between px-4 py-1.5">
-                        <span className="text-sm">{HOME_OFFICE_REPORT_LABEL}</span>
-                        <span className="text-sm tabular-nums">{fmt(taxData.homeOfficeDeduction)}</span>
-                      </div>
-                    )}
+                    {sched.categories.map((c) => (
+                      <CategoryLine key={c.id} row={c} dimZero />
+                    ))}
                   </div>
                   <div className="divide-y divide-border border-t border-border bg-muted/10">
                     <div className="flex justify-between px-4 py-2">
                       <span className="text-sm font-semibold">Total Expenses</span>
-                      <span className="text-sm font-bold tabular-nums">{fmt(taxData.totalExpenses)}</span>
+                      <span className="text-sm font-bold tabular-nums">{fmt(sched.totalExpenses)}</span>
                     </div>
                     <div className="flex justify-between px-4 py-2.5">
                       <span className="text-sm font-bold">Net Profit / Loss</span>
                       <span
                         className={`text-base font-bold tabular-nums ${
-                          taxData.netProfit >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"
+                          sched.netProfit >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"
                         }`}
                       >
-                        {fmt(taxData.netProfit)}
+                        {fmt(sched.netProfit)}
                       </span>
                     </div>
                   </div>
@@ -1026,7 +954,7 @@ export default function Reports() {
           {exportPayload.businessWorksheets.length > 0 && (
             <SectionCard
               title="2b. Business Worksheets by Entity"
-              subtitle="One Schedule C / Active K-1 worksheet per business — easier to enter into TurboTax or hand to a CPA"
+              subtitle="One worksheet per business. Schedule C and active K-1 are kept separate; mileage and home office appear once, inside expenses."
             >
               <div className="space-y-4">
                 {exportPayload.businessWorksheets.map((w) => {
@@ -1065,12 +993,7 @@ export default function Reports() {
                         ) : (
                           w.categories
                             .filter((c) => c.amount > 0)
-                            .map((c) => (
-                              <div key={c.label} className="flex justify-between px-4 py-1.5">
-                                <span className="text-sm">{c.label}</span>
-                                <span className="text-sm tabular-nums">{fmt(c.amount)}</span>
-                              </div>
-                            ))
+                            .map((c) => <CategoryLine key={c.label} row={c} />)
                         )}
                       </div>
                       <div className="divide-y divide-border border-t border-border bg-muted/10">
@@ -1098,73 +1021,99 @@ export default function Reports() {
 
 
 
-          {/* Section 3 — Deductions Summary */}
-          <SectionCard title="3. Deductions Summary" subtitle="Above-the-line and tax-tracked deductions">
+          {/* Section 2c — Active K-1 (never part of Schedule C) */}
+          {(k1Active.grossReceipts !== 0 || k1Active.totalExpenses !== 0) && (
+            <SectionCard title="2c. Active K-1 Partnerships" subtitle="Reported separately from Schedule C">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <SummaryCard label="Active K-1 Income" value={fmt(k1Active.grossReceipts)} />
+                <SummaryCard label="Recorded Expenses" value={fmt(k1Active.totalExpenses)} />
+                <SummaryCard label="Net" value={fmt(k1Active.netProfit)} accent={k1Active.netProfit >= 0 ? "success" : "destructive"} />
+              </div>
+            </SectionCard>
+          )}
+
+          {/* Section 3 — Owner-level adjustments */}
+          <SectionCard title="3. Owner-Level Adjustments" subtitle="Claimed on your personal return — separate from business operating expenses">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
-              <KVRow
-                label="HSA Contributions (total)"
-                value={fmt(deductions.hsa)}
-              />
-              <KVRow
-                label="HSA — Employee (payroll)"
-                value={fmt(deductions.hsaEmployeePayroll)}
-              />
-              <KVRow
-                label="HSA — Employer contribution"
-                value={fmt(deductions.hsaEmployer)}
-              />
-              <KVRow
-                label="HSA — Individual"
-                value={fmt(deductions.hsaIndividual)}
-              />
-              <KVRow
-                label={`HSA Deductible (limit ${fmt(deductions.hsaLimit)})`}
-                value={fmt(deductions.hsaDeductible)}
-              />
+              <KVRow label="HSA Contributions (total)" value={fmt(deductions.hsa)} />
+              <KVRow label="HSA — Employee (payroll)" value={fmt(deductions.hsaEmployeePayroll)} />
+              <KVRow label="HSA — Employer contribution" value={fmt(deductions.hsaEmployer)} />
+              <KVRow label="HSA — Individual" value={fmt(deductions.hsaIndividual)} />
+              <KVRow label={`HSA Deductible (limit ${fmt(deductions.hsaLimit)})`} value={fmt(deductions.hsaDeductible)} />
               {deductions.hsaExcess > 0 && (
-                <KVRow
-                  label="HSA Excess (non-deductible)"
-                  value={fmt(deductions.hsaExcess)}
-                />
+                <KVRow label="HSA Excess (non-deductible)" value={fmt(deductions.hsaExcess)} />
               )}
-              <KVRow label="401(k) / Retirement Contributions" value={fmt(deductions.retirement401k)} />
-              <KVRow label="Mileage Deduction" value={fmt(deductions.mileage)} />
-              <KVRow label="Home Office Deduction" value={fmt(deductions.homeOffice)} />
-              <KVRow label="Healthcare Deduction" value={fmt(deductions.healthcare)} />
+              <KVRow label="Retirement Contributions Recorded (employee)" value={fmt(deductions.retirement401k)} />
+              <KVRow label="Self-Employed Health Insurance Recorded" value={fmt(deductions.healthcare)} />
             </div>
             <div className="mt-3 pt-3 border-t border-border flex justify-between">
-              <span className="text-sm font-semibold text-foreground">Total Deductions</span>
-              <span className="text-base font-bold text-foreground tabular-nums">
-                {fmt(
-                  deductions.hsaDeductible +
-                    deductions.retirement401k +
-                    deductions.mileage +
-                    deductions.homeOffice +
-                    deductions.healthcare,
-                )}
-              </span>
+              <span className="text-sm font-semibold text-foreground">Owner-Level Adjustments Recorded</span>
+              <span className="text-base font-bold text-foreground tabular-nums">{fmt(deductions.ownerLevelTotal)}</span>
+            </div>
+            <div className="mt-4 rounded-lg bg-muted/30 px-3 py-2">
+              <p className="text-xs text-muted-foreground mb-1">
+                Shown for reference only — already counted elsewhere, so not added to the total above.
+              </p>
+              <KVRow label="Standard mileage (in business expenses)" value={fmt(deductions.mileage)} accent="muted" />
+              <KVRow label="Home office (in business expenses)" value={fmt(deductions.homeOffice)} accent="muted" />
+              <KVRow label="Pre-tax payroll health premiums (already out of W-2 wages)" value={fmt(deductions.payrollHealthPremiums)} accent="muted" />
             </div>
           </SectionCard>
 
           {/* Section 4 — Tax Summary */}
-          <SectionCard title="4. Tax Summary" subtitle="From the in-app tax engine">
+          <SectionCard title="4. Tax Summary" subtitle="Estimate from recorded activity, actual payments, and money set aside">
             {!taxSummary.available ? (
-              <p className="text-sm text-muted-foreground">
-                Tax engine estimates are only available for the current tax year ({currentYear}).
-                Payments and reserve totals for {taxYear} are shown below.
+              <p className="text-sm text-muted-foreground mb-2">
+                The tax estimate and withholding are only available for the current tax year ({currentYear}).
+                For {taxYear}, estimated payments and saved reserves are shown; other amounts are marked not available.
               </p>
             ) : null}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
-              <KVRow label="Federal Tax Estimate" value={fmt(taxSummary.federal)} />
-              <KVRow label="State Tax Estimate" value={fmt(taxSummary.state)} />
-              <KVRow label="Self-Employment Tax Estimate" value={fmt(taxSummary.selfEmployment)} />
-              <KVRow label="Estimated Annual Tax Liability" value={fmt(taxSummary.totalLiability)} bold />
-              <KVRow label="Taxes Already Withheld" value={fmt(taxSummary.withheld)} accent="success" />
-              <KVRow label="Tax Reserve Saved" value={fmt(taxSummary.reserveSaved)} accent="success" />
-              <KVRow label="Quarterly Payments Made" value={fmt(taxSummary.paymentsMade)} accent="success" />
-              <KVRow label="Remaining Estimated Liability" value={fmt(taxSummary.remaining)} bold accent={taxSummary.remaining > 0 ? "destructive" : "success"} />
+              <KVRow label="Federal Income Tax Estimate" value={fmtNA(taxSummary.federal)} />
+              <KVRow label="Self-Employment Tax Estimate" value={fmtNA(taxSummary.selfEmployment)} />
+              {(taxSummary.niit ?? 0) > 0 && <KVRow label="Net Investment Income Tax Estimate" value={fmtNA(taxSummary.niit)} />}
+              <KVRow label="State Tax Estimate" value={fmtNA(taxSummary.state)} />
+              <KVRow label="Estimated Tax Liability" value={fmtNA(taxSummary.totalLiability)} bold />
+              <KVRow label="Actual Federal Withholding" value={fmtNA(taxSummary.federalWithheld)} accent="success" />
+              <KVRow label="Actual State Withholding" value={fmtNA(taxSummary.stateWithheld)} accent="success" />
+              <KVRow label="Actual Estimated Tax Payments" value={fmt(taxSummary.paymentsMade)} accent="success" />
+              <KVRow label="Estimated Remaining Balance After Payments" value={fmtNA(taxSummary.remaining)} bold accent={(taxSummary.remaining ?? 0) > 0 ? "destructive" : "success"} />
+              <KVRow label="Tax Reserves Saved (set aside, not paid)" value={fmt(taxSummary.reserveSaved)} />
+              <KVRow label="Remaining Funding Gap After Reserves" value={fmtNA(taxSummary.fundingGap)} bold accent={(taxSummary.fundingGap ?? 0) > 0 ? "destructive" : "success"} />
             </div>
+            <p className="text-xs text-muted-foreground mt-2">
+              Estimated payments are not recorded as federal or state separately, so they are shown as one amount.
+            </p>
           </SectionCard>
+
+          {/* Section 4b — Investments */}
+          <SectionCard title="4b. Investment Summary" subtitle="Realized results, income and capital-loss treatment">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">
+              <KVRow label="Short-Term Realized Gain / Loss" value={fmt(investments.shortTerm)} />
+              <KVRow label="Long-Term Realized Gain / Loss" value={fmt(investments.longTerm)} />
+              <KVRow label="Interest" value={fmt(investments.interest)} />
+              <KVRow label="Dividends" value={fmt(investments.dividends)} />
+              <KVRow label="Capital-Loss Deduction Used" value={fmt(investments.capitalLossDeduction)} />
+              <KVRow label="Estimated Capital-Loss Carryforward" value={fmt(investments.capitalLossCarryforward)} />
+            </div>
+            {investments.capitalLossCarryforward > 0 && (
+              <p className="text-xs text-muted-foreground mt-2">The carryforward is an estimate and is not saved for next year automatically.</p>
+            )}
+            {investments.warnings.length > 0 && (
+              <ul className="mt-3 space-y-1 text-xs text-amber-700 dark:text-amber-400 list-disc pl-4">
+                {investments.warnings.map((w, i) => <li key={i}>{w}</li>)}
+              </ul>
+            )}
+          </SectionCard>
+
+          {/* Review items */}
+          {dataset.notes.length > 1 && (
+            <SectionCard title="Items for Accountant Review" subtitle="How this report was built and what still needs a decision">
+              <ul className="space-y-1 text-xs text-muted-foreground list-disc pl-4" data-testid="report-review-items">
+                {dataset.notes.map((n, i) => <li key={i}>{n}</li>)}
+              </ul>
+            </SectionCard>
+          )}
 
           {/* Section 5 — Quarterly Tax Summary */}
           <SectionCard title="5. Quarterly Tax Summary" subtitle="Recommended estimated payments by quarter">
@@ -1182,7 +1131,7 @@ export default function Reports() {
                   {quarterly.map((q) => (
                     <tr key={q.quarter} className="border-b border-border last:border-0">
                       <td className="py-2.5 font-medium text-foreground">{q.quarter}</td>
-                      <td className="py-2.5 text-right tabular-nums">{fmt(q.recommended)}</td>
+                      <td className="py-2.5 text-right tabular-nums">{q.recommended !== undefined ? fmt(q.recommended) : "—"}</td>
                       <td className="py-2.5 text-right tabular-nums text-emerald-600 dark:text-emerald-400">
                         {q.paid !== undefined ? fmt(q.paid) : "—"}
                       </td>
@@ -1304,20 +1253,20 @@ export default function Reports() {
               {
                 label: "Effective Tax Rate",
                 value:
-                  exportPayload.effectiveRate !== undefined
-                    ? pct(exportPayload.effectiveRate)
+                  exportPayload.effectiveRatePercent !== undefined
+                    ? pct(exportPayload.effectiveRatePercent)
                     : "—",
               },
               {
                 label: "Estimated Annual Tax Liability",
-                value: fmt(exportPayload.tax.totalLiability),
+                value: fmtNA(exportPayload.tax.totalLiability),
                 emphasis: true,
               },
-              { label: "Taxes Already Withheld", value: fmt(exportPayload.tax.withheld) },
-              { label: "Tax Reserve Saved", value: fmt(exportPayload.tax.reserveSaved) },
+              { label: "Actual Withholding", value: fmtNA(exportPayload.tax.withheld) },
+              { label: "Estimated Payments Made", value: fmt(exportPayload.tax.paymentsMade) },
               {
-                label: "Remaining Estimated Liability",
-                value: fmt(exportPayload.tax.remaining),
+                label: "Remaining Balance After Payments",
+                value: fmtNA(exportPayload.tax.remaining),
                 emphasis: true,
               },
             ].map((c) => (

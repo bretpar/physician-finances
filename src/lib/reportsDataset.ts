@@ -1,0 +1,358 @@
+/**
+ * Canonical actuals dataset for Reports → Annual Tax Summary, the tax-prep
+ * PDF and the CSV export.
+ *
+ * Not a tax calculation. It selects recorded activity for one tax year up to
+ * a reporting cutoff and arranges it; every rule is reused:
+ *   • business exclusion        → `isExcludedFromBusiness` (transfers, excluded, personal)
+ *   • authoritative gross       → `resolveLineageForTaxContext` / `applyMergeLineageGross`
+ *   • business vs passive K-1   → `reportingAggregation`
+ *   • expense categories        → Schedule C catalog identifiers (`resolveScheduleCCategory`)
+ *   • mileage dollars           → `getMileageEntryDeduction`
+ * Saved records are never changed; lineage gross is an in-memory copy.
+ */
+import { isExcludedFromBusiness } from "@/lib/businessExclusion";
+import { resolveLineageForTaxContext } from "@/lib/lineageContext";
+import { selectLinkedEnrichmentEntries, type MergeLineageFinding } from "@/lib/taxRecordSelection";
+import { isActiveK1Company, isBusinessReportingCompany, isPassiveK1Company } from "@/lib/reportingAggregation";
+import { SCHEDULE_C_CATEGORIES, resolveScheduleCCategory, type ScheduleCCategory } from "@/lib/scheduleC";
+import { HOME_OFFICE_REPORT_LABEL } from "@/lib/homeOfficeDeduction";
+import { getMileageEntryDeduction } from "@/hooks/useMileage";
+import { inReportPeriod, isAwaitingActualReview } from "@/lib/reportsEligibility";
+
+type Row = Record<string, any>;
+const r2 = (n: number) => Math.round(n * 100) / 100;
+const abs = (v: unknown) => Math.abs(Number(v) || 0);
+
+export interface ReportCategoryRow {
+  id: string;
+  label: string;
+  /** Recorded expense amount. */
+  amount: number;
+  /** Portion whose deductibility is established from the records. */
+  deductible: number;
+  /** Portion left for accountant review (recorded − deductible). */
+  review: number;
+  note?: string;
+}
+
+export interface ReportBusinessGroup {
+  grossReceipts: number;
+  categories: ReportCategoryRow[];
+  /** Recorded expenses, including standard mileage and home office once each. */
+  totalExpenses: number;
+  deductibleExpenses: number;
+  reviewExpenses: number;
+  /** Gross less recorded expenses (same basis as the in-app estimate). */
+  netProfit: number;
+  /** Gross less only the established-deductible expenses. */
+  netProfitDeductibleOnly: number;
+  mileage: number;
+  homeOffice: number;
+}
+
+export interface ReportWorksheet extends ReportBusinessGroup {
+  entity: string;
+  companyId: string;
+  kind: "schedule_c" | "k1_active";
+  type: "1099 / Schedule C" | "K-1 (Active)";
+  flags: string[];
+}
+
+export interface ReportAppendixRow {
+  date: string;
+  vendor: string;
+  category: string;
+  amount: number;
+  type: "income" | "expense";
+  entity: string;
+}
+
+export interface ReportsDataset {
+  taxYear: number;
+  cutoff: string;
+  /** Lineage-applied active transactions, all years (for date-range reports). */
+  lineageTransactions: Row[];
+  /** Report-eligible transactions for the year, company filter applied. */
+  eligibleTransactions: Row[];
+  /** Business income entries linked to an eligible income transaction. */
+  enrichmentEntries: Row[];
+  /** Schedule C (1099) businesses only — never K-1. */
+  scheduleC: ReportBusinessGroup;
+  /** Active K-1 partnerships, reported separately from Schedule C. */
+  k1Active: ReportBusinessGroup;
+  worksheets: ReportWorksheet[];
+  passiveK1Rows: Array<{ entity: string; income: number }>;
+  appendix: ReportAppendixRow[];
+  pendingReview: { count: number; amount: number };
+  lineageFindings: MergeLineageFinding[];
+  /** Plain-language disclosures for the report (basis, exclusions, review items). */
+  notes: string[];
+}
+
+export interface ReportsDatasetArgs {
+  taxYear: number;
+  /** YYYY-MM-DD; defaults to Dec 31 of the tax year. */
+  cutoff?: string | null;
+  /** "all" or a company name. */
+  companyFilter?: string;
+  /** Active transactions. */
+  transactions: readonly Row[];
+  /** Every transaction incl. merged rows — read only, for merge lineage. */
+  transactionHistory?: readonly Row[] | null;
+  incomeEntries?: readonly Row[] | null;
+  lineageConfirmedGroupIds?: ReadonlySet<string>;
+  companies: readonly Row[];
+  mileageEntries?: readonly Row[] | null;
+  homeOfficeDeductions?: readonly Row[] | null;
+}
+
+const HOME_OFFICE_ID = "home_office";
+const money = (n: number) => `$${r2(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+interface Bucket { recorded: number; deductible: number; review: number; notes: Set<string> }
+
+function emptyGroup(): ReportBusinessGroup {
+  return { grossReceipts: 0, categories: [], totalExpenses: 0, deductibleExpenses: 0, reviewExpenses: 0, netProfit: 0, netProfitDeductibleOnly: 0, mileage: 0, homeOffice: 0 };
+}
+
+function finishGroup(gross: number, buckets: Map<string, Bucket>, mileage: number, homeOffice: number): ReportBusinessGroup {
+  const row = (id: string, label: string): ReportCategoryRow => {
+    const b = buckets.get(id);
+    return {
+      id, label,
+      amount: r2(b?.recorded ?? 0), deductible: r2(b?.deductible ?? 0), review: r2(b?.review ?? 0),
+      ...(b && b.notes.size ? { note: [...b.notes].join(" ") } : {}),
+    };
+  };
+  const categories = SCHEDULE_C_CATEGORIES.map((c) => row(c.value, c.label));
+  if ((buckets.get(HOME_OFFICE_ID)?.recorded ?? 0) > 0) categories.push(row(HOME_OFFICE_ID, HOME_OFFICE_REPORT_LABEL));
+  const totalExpenses = r2(categories.reduce((s, c) => s + c.amount, 0));
+  const deductibleExpenses = r2(categories.reduce((s, c) => s + c.deductible, 0));
+  return {
+    grossReceipts: r2(gross), categories, totalExpenses, deductibleExpenses,
+    reviewExpenses: r2(totalExpenses - deductibleExpenses),
+    netProfit: r2(gross - totalExpenses), netProfitDeductibleOnly: r2(gross - deductibleExpenses),
+    mileage: r2(mileage), homeOffice: r2(homeOffice),
+  };
+}
+
+function combine(sheets: ReportWorksheet[]): ReportBusinessGroup {
+  if (sheets.length === 0) return finishGroup(0, new Map(), 0, 0);
+  const buckets = new Map<string, Bucket>();
+  for (const w of sheets) for (const c of w.categories) {
+    const b = buckets.get(c.id) ?? { recorded: 0, deductible: 0, review: 0, notes: new Set<string>() };
+    b.recorded += c.amount; b.deductible += c.deductible; b.review += c.review;
+    if (c.note) b.notes.add(c.note);
+    buckets.set(c.id, b);
+  }
+  return finishGroup(sheets.reduce((s, w) => s + w.grossReceipts, 0), buckets, sheets.reduce((s, w) => s + w.mileage, 0), sheets.reduce((s, w) => s + w.homeOffice, 0));
+}
+
+export const MEALS_NOTE = "Business meals are generally 50% deductible; the other 50% is listed for accountant review because exceptions can apply.";
+export const EQUIPMENT_NOTE = "Includes equipment purchases that may need to be capitalized and depreciated rather than deducted as supplies.";
+export const VEHICLE_NOTE = "Standard mileage and recorded vehicle expenses are both present. Only the mileage amount is treated as established; recorded vehicle costs need review (parking and tolls may still qualify; fuel, repairs and insurance cannot be claimed with standard mileage for the same use).";
+
+export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
+  const { taxYear, companyFilter = "all" } = args;
+  const cutoff = args.cutoff || `${taxYear}-12-31`;
+  const companies = args.companies as Row[];
+  const byId = new Map(companies.map((c) => [String(c.id), c]));
+  const byName = new Map(companies.map((c) => [String(c.name), c]));
+  const companyOf = (t: Row): Row | undefined => (t.source_id && byId.get(String(t.source_id))) || byName.get(String(t.entity || ""));
+  const passesFilter = (name: string | undefined, entity?: string | null) =>
+    companyFilter === "all" || name === companyFilter || (!!entity && entity === companyFilter);
+
+  const active = (args.transactions as Row[]).filter((t) => !t.status || t.status === "active");
+  const entriesAll = ((args.incomeEntries ?? []) as Row[]);
+  const lineage = resolveLineageForTaxContext({
+    activeTransactions: active,
+    transactionHistory: (args.transactionHistory ?? undefined) as Row[] | undefined,
+    allIncomeEntries: entriesAll,
+    countedIncomeEntries: entriesAll.filter((e) => e.status !== "merged"),
+    confirmedGroupIds: args.lineageConfirmedGroupIds,
+  });
+
+  const eligible: Row[] = [];
+  let pendingCount = 0, pendingAmount = 0;
+  for (const t of lineage.transactions) {
+    if (isExcludedFromBusiness(t)) continue; // transfers, report-excluded, personal
+    if (!inReportPeriod(t.transaction_date, taxYear, cutoff)) continue;
+    if (!passesFilter(companyOf(t)?.name, t.entity)) continue;
+    if (isAwaitingActualReview(t)) { pendingCount += 1; pendingAmount += abs(t.amount); continue; }
+    eligible.push(t);
+  }
+
+  // Standard mileage (month/year rows) and home office, per company.
+  const cutoffYear = Number(cutoff.slice(0, 4));
+  const cutoffMonth = Number(cutoff.slice(5, 7));
+  const mileageBy = new Map<string, number>();
+  for (const e of (args.mileageEntries ?? []) as Row[]) {
+    if (Number(e.year) !== taxYear || !e.company_id) continue;
+    if (taxYear === cutoffYear && Number(e.month) > cutoffMonth) continue;
+    mileageBy.set(String(e.company_id), (mileageBy.get(String(e.company_id)) || 0) + getMileageEntryDeduction(e));
+  }
+  const homeBy = new Map<string, number>();
+  for (const d of (args.homeOfficeDeductions ?? []) as Row[]) {
+    if (!d.include_in_tax_calculation || d.status !== "active" || !d.company_id) continue;
+    if (d.tax_year != null && Number(d.tax_year) !== taxYear) continue;
+    homeBy.set(String(d.company_id), (homeBy.get(String(d.company_id)) || 0) + (Number(d.allowed_amount) || 0));
+  }
+
+  const txBy = new Map<string, Row[]>();
+  const passive = new Map<string, number>();
+  for (const t of eligible) {
+    const c = companyOf(t);
+    if (!c) continue;
+    if (t.transaction_type === "income" && isPassiveK1Company(c as any)) passive.set(c.name, (passive.get(c.name) || 0) + abs(t.amount));
+    if (!isBusinessReportingCompany(c as any)) continue;
+    const list = txBy.get(String(c.id)) ?? [];
+    list.push(t);
+    txBy.set(String(c.id), list);
+  }
+
+  const notes: string[] = [];
+  let unmapped = 0;
+  const worksheets: ReportWorksheet[] = [];
+  for (const c of companies) {
+    if (!isBusinessReportingCompany(c as any) || !passesFilter(c.name)) continue;
+    const txs = txBy.get(String(c.id)) ?? [];
+    const mileage = mileageBy.get(String(c.id)) || 0;
+    const homeOffice = homeBy.get(String(c.id)) || 0;
+    // Businesses with only mileage or home-office activity still get a worksheet.
+    if (txs.length === 0 && mileage <= 0 && homeOffice <= 0) continue;
+
+    const buckets = new Map<string, Bucket>();
+    const bucket = (id: string) => {
+      let b = buckets.get(id);
+      if (!b) { b = { recorded: 0, deductible: 0, review: 0, notes: new Set<string>() }; buckets.set(id, b); }
+      return b;
+    };
+    const flags: string[] = [];
+    let gross = 0, vehicleTx = 0;
+    for (const t of txs) {
+      const amt = abs(t.amount);
+      if (t.transaction_type === "income") { gross += amt; continue; }
+      if (t.transaction_type !== "expense") continue;
+      let id: ScheduleCCategory | null = resolveScheduleCCategory(t.category);
+      if (!id) { id = "other"; unmapped += 1; }
+      const b = bucket(id);
+      b.recorded += amt;
+      if (id === "car_truck") { vehicleTx += amt; continue; }
+      if (/equipment/i.test(String(t.category || ""))) { b.review += amt; b.notes.add(EQUIPMENT_NOTE); continue; }
+      if (id === "meals") { b.deductible += amt * 0.5; b.review += amt * 0.5; b.notes.add(MEALS_NOTE); continue; }
+      b.deductible += amt;
+    }
+    if (mileage > 0 || vehicleTx > 0) {
+      const b = bucket("car_truck");
+      b.recorded += mileage;
+      if (mileage > 0 && vehicleTx > 0) {
+        b.deductible += mileage; b.review += vehicleTx; b.notes.add(VEHICLE_NOTE);
+        flags.push(`${c.name}: ${money(mileage)} standard mileage and ${money(vehicleTx)} recorded vehicle expenses — vehicle method needs review.`);
+      } else {
+        b.deductible += mileage + vehicleTx;
+      }
+    }
+    if (homeOffice > 0) { const b = bucket(HOME_OFFICE_ID); b.recorded += homeOffice; b.deductible += homeOffice; }
+    if ((buckets.get("meals")?.review ?? 0) > 0) flags.push(`${c.name}: ${money(buckets.get("meals")!.review)} of meals shown for review (50% limit).`);
+    if ((buckets.get("supplies")?.review ?? 0) > 0) flags.push(`${c.name}: ${money(buckets.get("supplies")!.review)} of equipment may need to be capitalized.`);
+
+    const k1 = isActiveK1Company(c as any);
+    worksheets.push({
+      ...finishGroup(gross, buckets, mileage, homeOffice),
+      entity: c.name, companyId: String(c.id),
+      kind: k1 ? "k1_active" : "schedule_c",
+      type: k1 ? "K-1 (Active)" : "1099 / Schedule C",
+      flags,
+    });
+  }
+  worksheets.sort((a, b) => b.grossReceipts - a.grossReceipts || a.entity.localeCompare(b.entity));
+
+  const liveIncomeIds = new Set(eligible.filter((t) => t.transaction_type === "income").map((t) => t.id));
+  const enrichmentEntries = selectLinkedEnrichmentEntries(lineage.incomeEntries as any[], lineage.transactions as any[])
+    .filter((e: Row) => liveIncomeIds.has(e.linked_transaction_id));
+
+  const appendix: ReportAppendixRow[] = eligible
+    .filter((t) => t.transaction_type === "income" || t.transaction_type === "expense")
+    .sort((a, b) => String(a.transaction_date).localeCompare(String(b.transaction_date)))
+    .map((t) => {
+      const id = t.transaction_type === "expense" ? resolveScheduleCCategory(t.category) ?? "other" : null;
+      return {
+        date: t.transaction_date,
+        vendor: t.vendor || "—",
+        category: id ? SCHEDULE_C_CATEGORIES.find((c) => c.value === id)!.label : (t.category || "Income"),
+        amount: abs(t.amount),
+        type: t.transaction_type,
+        entity: companyOf(t)?.name || t.entity || "Unassigned",
+      };
+    });
+
+  notes.push(`Recorded activity only, dated ${taxYear}-01-01 through ${cutoff}. Planned income, planned expenses, transfers, report-excluded and merged or duplicate records are not included.`);
+  if (pendingCount > 0) notes.push(`${pendingCount} automatically converted Planner ${pendingCount === 1 ? "record" : "records"} (${money(pendingAmount)}) still awaiting review in the ledger ${pendingCount === 1 ? "is" : "are"} not included until confirmed as actual.`);
+  const applied = lineage.findings.filter((f) => f.status === "authoritative_gross_applied");
+  if (applied.length > 0) notes.push(`${applied.length} merged ${applied.length === 1 ? "payment uses" : "payments use"} the confirmed gross income instead of the net bank deposit, counted once.`);
+  const unresolved = lineage.findings.filter((f) => f.status !== "authoritative_gross_applied");
+  if (unresolved.length > 0) notes.push(`${unresolved.length} merged ${unresolved.length === 1 ? "payment is" : "payments are"} reported at the bank-deposit amount because the gross amount is not yet confirmed (see Link Review).`);
+  if (unmapped > 0) notes.push(`${unmapped} ${unmapped === 1 ? "expense has" : "expenses have"} a category label outside the standard list and ${unmapped === 1 ? "is" : "are"} shown under Other expenses.`);
+  for (const w of worksheets) notes.push(...w.flags);
+
+  return {
+    taxYear, cutoff,
+    lineageTransactions: lineage.transactions,
+    eligibleTransactions: eligible,
+    enrichmentEntries,
+    scheduleC: combine(worksheets.filter((w) => w.kind === "schedule_c")),
+    k1Active: combine(worksheets.filter((w) => w.kind === "k1_active")),
+    worksheets,
+    passiveK1Rows: [...passive.entries()].map(([entity, income]) => ({ entity, income: r2(income) })).sort((a, b) => b.income - a.income),
+    appendix,
+    pendingReview: { count: pendingCount, amount: r2(pendingAmount) },
+    lineageFindings: lineage.findings,
+    notes,
+  };
+}
+
+// ── Tax liability vs. payments vs. reserves ───────────────────────────────
+export interface ReportsTaxSummary {
+  /** False when no in-app estimate exists for the year (liability unknown, not zero). */
+  available: boolean;
+  totalLiability: number | null;
+  federal: number | null;
+  selfEmployment: number | null;
+  niit: number | null;
+  state: number | null;
+  federalWithheld: number | null;
+  stateWithheld: number | null;
+  /** Federal + state withholding (each subtracted once). */
+  withheld: number | null;
+  /** Estimated payments applied to the tax year. */
+  paymentsMade: number;
+  /** Liability − withholding − estimated payments. */
+  remaining: number | null;
+  /** Money set aside, not paid. */
+  reserveSaved: number;
+  /** Remaining balance not yet covered by reserves. */
+  fundingGap: number | null;
+}
+
+export function buildReportsTaxSummary(args: {
+  estimate?: { totalLiability: number; federal: number; selfEmployment: number; niit?: number; state: number; federalWithheld: number; stateWithheld: number } | null;
+  paymentsMade: number;
+  reserveSaved: number;
+}): ReportsTaxSummary {
+  const paymentsMade = r2(args.paymentsMade || 0);
+  const reserveSaved = r2(args.reserveSaved || 0);
+  const e = args.estimate;
+  if (!e) {
+    return { available: false, totalLiability: null, federal: null, selfEmployment: null, niit: null, state: null, federalWithheld: null, stateWithheld: null, withheld: null, paymentsMade, remaining: null, reserveSaved, fundingGap: null };
+  }
+  const withheld = r2((e.federalWithheld || 0) + (e.stateWithheld || 0));
+  const remaining = r2(Math.max(0, (e.totalLiability || 0) - withheld - paymentsMade));
+  return {
+    available: true,
+    totalLiability: r2(e.totalLiability || 0), federal: r2(e.federal || 0), selfEmployment: r2(e.selfEmployment || 0), niit: r2(e.niit || 0), state: r2(e.state || 0),
+    federalWithheld: r2(e.federalWithheld || 0), stateWithheld: r2(e.stateWithheld || 0), withheld,
+    paymentsMade, remaining, reserveSaved,
+    fundingGap: r2(Math.max(0, remaining - reserveSaved)),
+  };
+}

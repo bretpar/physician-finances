@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
-import { SCHEDULE_C_CATEGORIES } from "@/lib/scheduleC";
+import { SCHEDULE_C_CATEGORIES, getScheduleCMeta, isLegacyCategoryLabel, resolveScheduleCCategory } from "@/lib/scheduleC";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useCategoryUsage } from "@/hooks/useCategoryUsage";
 import { sortCategoriesByUsage, frequentlyUsedCategories } from "@/lib/categoryUsage";
@@ -26,16 +26,10 @@ const ALL_CATEGORIES = SCHEDULE_C_CATEGORIES.map((category) => category.label);
 
 export const EXPENSE_CATEGORIES = ALL_CATEGORIES;
 
-/** Map legacy saved categories to current Schedule C labels */
+/** Map legacy saved categories to current Schedule C labels (other text is kept as saved). */
 export function mapLegacyCategory(cat: string): string {
-  const map: Record<string, string> = {
-    "Professional Fees": "Legal and professional services",
-    "Software / Subscriptions": "Office expense",
-    "Medical Equipment": "Supplies",
-    "CME / Education": "Other expenses",
-    "Vehicle / Mileage": "Car and truck expenses",
-  };
-  return map[cat] || cat;
+  if (!isLegacyCategoryLabel(cat)) return cat;
+  return getScheduleCMeta(resolveScheduleCCategory(cat)).label;
 }
 
 interface Props {

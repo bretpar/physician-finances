@@ -38,3 +38,11 @@
 - [x] Integrate W-2 historical estimates into shared forecast with edit-safe provenance; business history deliberately deferred without expense provenance.
 - [x] Recognize detailed YTD before creating plans and reuse shared Planner breakdown.
 - [x] Run focused onboarding forecast tests (18 passed); automatic preview checks passed; no browser QA or publishing.
+
+# Accountant report accuracy (Dec 7 audit)
+- [x] One recorded-actuals dataset for Reports summary, worksheets, PDF appendix and CSV (cutoff, unreviewed conversions, transfers, excluded rows).
+- [x] Confirmed gross via merge lineage; legacy legal/vehicle category labels; mileage/home-office-only businesses; recorded vs deductible vs review amounts.
+- [x] Schedule C separate from active K-1; owner-level adjustments separate; mileage/home office shown once.
+- [x] Liability vs withholding vs payments vs reserves vs funding gap; investment detail; selected year drives every source; 0.75% rate formatting.
+- [x] 31 focused tests passed. No browser QA suite, no publishing (left for Codex).
+

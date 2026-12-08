@@ -8,14 +8,14 @@
  *   • investments → `computeInvestmentPosition` (all ledgers incl. legacy
  *     Stocks, confirmed duplicates counted once, capital-loss limit),
  *   • tax-year filter → `isInTaxYear`.
- * Scope is the whole tax year (equivalent to the estimate's full-year records,
- * without Planner projections).
+ * Scope is recorded activity in the tax year up to the reporting cutoff
+ * (no Planner projections, no conversions still awaiting review).
  */
 import { classifyPersonalIncome } from "@/lib/incomeClassification";
 import { computeInvestmentPosition, type InvestmentPosition } from "@/lib/investmentCalculation";
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { isActiveK1Company, isPassiveK1Company } from "@/lib/reportingAggregation";
-import { isInTaxYear } from "@/lib/taxYearScope";
+import { inReportPeriod, isAwaitingActualReview } from "@/lib/reportsEligibility";
 
 export interface ReportsIncomeSummary {
   w2: number;
@@ -37,6 +37,10 @@ export interface ReportsIncomeSummaryArgs {
   taxYear: number;
   /** "all" or a company name. */
   companyFilter?: string;
+  /** Reporting cutoff (YYYY-MM-DD). Omitted = the whole tax year. */
+  cutoff?: string | null;
+  /** True when `transactions` is the report dataset's already-filtered set. */
+  transactionsPrefiltered?: boolean;
   transactions: readonly any[];
   personalEntries: readonly any[];
   investmentEntries?: readonly any[] | null;
@@ -50,17 +54,20 @@ export interface ReportsIncomeSummaryArgs {
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
 export function buildReportsIncomeSummary(args: ReportsIncomeSummaryArgs): ReportsIncomeSummary {
-  const { taxYear, companyFilter = "all" } = args;
+  const { taxYear, companyFilter = "all", cutoff = null } = args;
   const companyByName = new Map(args.companies.map((c: any) => [c.name, c]));
+  const companyById = new Map(args.companies.map((c: any) => [String(c.id), c]));
 
   let bizW2 = 0, biz1099 = 0, k1Active = 0, k1Passive = 0, bizOther = 0;
   for (const t of args.transactions) {
     if (t.transaction_type !== "income") continue;
     if (isExcludedFromBusiness(t)) continue;
-    if (!isInTaxYear(t.transaction_date, taxYear)) continue;
-    if (companyFilter !== "all" && t.entity !== companyFilter) continue;
+    if (t.status && t.status !== "active") continue;
+    if (!inReportPeriod(t.transaction_date, taxYear, cutoff)) continue;
+    if (isAwaitingActualReview(t)) continue;
+    if (!args.transactionsPrefiltered && companyFilter !== "all" && t.entity !== companyFilter) continue;
     const amt = Math.abs(Number(t.amount) || 0);
-    const c: any = companyByName.get(t.entity || "");
+    const c: any = (t.source_id && companyById.get(String(t.source_id))) || companyByName.get(t.entity || "");
     const ct = c?.companyType;
     if (ct === "w2" || ct === "scorp_w2") bizW2 += amt;
     else if (ct === "1099_schedule_c") biz1099 += amt;
@@ -72,14 +79,14 @@ export function buildReportsIncomeSummary(args: ReportsIncomeSummaryArgs): Repor
 
   // Same Personal Income rows the tax estimate counts.
   const personal = args.personalEntries.filter(
-    (e) => e.include_in_tax_estimate !== false && (companyFilter === "all" || e.company === companyFilter),
+    (e) => e.include_in_tax_estimate !== false && !isAwaitingActualReview(e) && (companyFilter === "all" || e.company === companyFilter),
   );
   const investmentPosition = computeInvestmentPosition({
     investmentEntries: args.investmentEntries as any[],
     stockTransactions: args.stockTransactions as any[],
     personalEntries: personal as any[],
     taxYear,
-    asOf: null,
+    asOf: cutoff,
     filingStatus: args.filingStatus,
     carryforward: args.carryforward,
     confirmedDuplicateKeys: args.confirmedDuplicateKeys,
@@ -87,7 +94,7 @@ export function buildReportsIncomeSummary(args: ReportsIncomeSummaryArgs): Repor
 
   let perW2 = 0, perOrdinary = 0, interest = 0, dividend = 0, ordinaryLosses = 0;
   for (const e of personal) {
-    if (!isInTaxYear(e.income_date, taxYear)) continue;
+    if (!inReportPeriod(e.income_date, taxYear, cutoff)) continue;
     if (investmentPosition.personalIdsHandled.has(String(e.id))) continue; // owned by the investment position
     const amt = Number(e.gross_amount || 0);
     const cat = classifyPersonalIncome(e);

@@ -93,7 +93,7 @@ const baseInput = (over: Partial<TaxPrepPdfInput> = {}): TaxPrepPdfInput => ({
   companyLabel: "All Companies",
   filingStatus: "single",
   taxableIncome: 80900,
-  effectiveRate: 12.5,
+  effectiveRatePercent: 12.5,
   income: {
     w2: 100000, income1099: 0, k1: 0, k1Active: 0, k1Passive: 0,
     investment: 0, interest: 0, dividend: 0, total: 100000,
