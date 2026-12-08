@@ -53,6 +53,8 @@ export interface CategoryRow {
   amount: number;
   /** Established-deductible portion (defaults to the recorded amount). */
   deductible?: number;
+  /** Portion not deductible under a general rule (e.g. 50% meals limit). */
+  adjustment?: number;
   /** Portion left for accountant review. */
   review?: number;
   note?: string;
@@ -65,8 +67,11 @@ export interface BusinessSummaryRows {
   totalExpenses: number;
   deductibleExpenses?: number;
   reviewExpenses?: number;
+  adjustmentExpenses?: number;
   netProfit: number;
   netProfitDeductibleOnly?: number;
+  /** Recorded → tax-adjusted reconciliation rows (from the shared Reports dataset). */
+  reconciliation?: Array<{ label: string; amount: number; emphasis?: boolean }>;
 }
 
 export interface InvestmentRows {
@@ -127,6 +132,15 @@ export interface TaxSummaryRows {
   fundingGap?: number | null;
 }
 
+export interface RetirementRows {
+  lines: Array<{ earnerLabel: string; label: string; treatment: string; amount: number }>;
+  employeeTotal: number;
+  employerTotal: number;
+  iraTotal: number;
+  reviewTotal: number;
+  notes: string[];
+}
+
 export interface QuarterRow {
   quarter: "Q1" | "Q2" | "Q3" | "Q4";
   recommended?: number;
@@ -164,8 +178,11 @@ export interface BusinessWorksheet {
   totalExpenses: number;
   deductibleExpenses?: number;
   reviewExpenses?: number;
+  adjustmentExpenses?: number;
   netProfit: number;
   netProfitDeductibleOnly?: number;
+  /** Recorded → tax-adjusted reconciliation rows (from the shared Reports dataset). */
+  reconciliation?: Array<{ label: string; amount: number; emphasis?: boolean }>;
 }
 
 export interface TaxPrepPdfInput {
@@ -187,6 +204,8 @@ export interface TaxPrepPdfInput {
   businessWorksheets?: BusinessWorksheet[];
   passiveK1Rows?: PassiveK1Row[];
   deductions: DeductionRows;
+  /** Recorded retirement contributions (payroll + standalone, counted once). */
+  retirement?: RetirementRows;
   tax: TaxSummaryRows;
   quarters: QuarterRow[];
   includeAppendix?: boolean;
@@ -511,19 +530,29 @@ function renderBusinessTable(doc: jsPDF, startY: number, b: BusinessSummaryRows,
   const ded = (c: CategoryRow) => c.deductible ?? c.amount;
   const rev = (c: CategoryRow) => c.review ?? 0;
   const totalDed = b.deductibleExpenses ?? cats.reduce((s, c) => s + ded(c), 0);
+  const adj = (c: CategoryRow) => c.adjustment ?? 0;
+  const totalAdj = b.adjustmentExpenses ?? cats.reduce((s, c) => s + adj(c), 0);
   const totalRev = b.reviewExpenses ?? cats.reduce((s, c) => s + rev(c), 0);
+  const dash = (n: number) => (n > 0 ? fmt(n) : "—");
   const body: any[][] = [
-    [bold(incomeLabel), boldR(fmt(b.grossReceipts)), "", ""],
+    [bold(incomeLabel), boldR(fmt(b.grossReceipts)), "", "", ""],
     ...(cats.length === 0
-      ? [[{ content: "No expenses recorded.", colSpan: 4, styles: { halign: "center", textColor: 120 } }]]
-      : cats.map((c) => [c.label, fmt(c.amount), fmt(ded(c)), rev(c) > 0 ? fmt(rev(c)) : "—"])),
-    [bold("Total Expenses"), boldR(fmt(b.totalExpenses)), boldR(fmt(totalDed)), boldR(totalRev > 0 ? fmt(totalRev) : "—")],
-    [bold("Net Profit / Loss (recorded expenses)"), boldR(fmt(b.netProfit)), "", ""],
+      ? [[{ content: "No expenses recorded.", colSpan: 5, styles: { halign: "center", textColor: 120 } }]]
+      : cats.map((c) => [c.label, fmt(c.amount), fmt(ded(c)), dash(adj(c)), dash(rev(c))])),
+    [bold("Total Expenses"), boldR(fmt(b.totalExpenses)), boldR(fmt(totalDed)), boldR(dash(totalAdj)), boldR(dash(totalRev))],
+    [bold("Recorded business profit"), boldR(fmt(b.netProfit)), "", "", ""],
   ];
-  if (totalRev > 0) {
-    body.push([bold("Net Profit / Loss if review amounts are not deductible"), boldR(fmt(b.netProfitDeductibleOnly ?? b.grossReceipts - totalDed)), "", ""]);
+  if (totalAdj > 0 || totalRev > 0) {
+    body.push([{ content: "Recorded vs. tax-adjusted profit — reporting estimate; the in-app tax estimate does not yet apply these adjustments", colSpan: 5, styles: { fontStyle: "italic", textColor: 110 } }]);
+    const rows = b.reconciliation ?? [
+      { label: "Supported deductible expenses", amount: totalDed },
+      { label: "Deductibility adjustments (recorded, not deductible)", amount: totalAdj },
+      { label: "Amounts requiring accountant review (not deducted below)", amount: totalRev },
+      { label: "Estimated tax-adjusted business profit", amount: b.netProfitDeductibleOnly ?? b.grossReceipts - totalDed, emphasis: true },
+    ];
+    for (const r of rows) body.push(r.emphasis ? [bold(r.label), boldR(fmt(r.amount)), "", "", ""] : [r.label, fmt(r.amount), "", "", ""]);
   }
-  renderTable(doc, startY, [[lineHeader, "Recorded", "Deductible", "Needs review"]], body, { moneyCols: [1, 2, 3] });
+  renderTable(doc, startY, [[lineHeader, "Recorded", "Deductible", "Not deductible", "Needs review"]], body, { moneyCols: [1, 2, 3, 4] });
 
   let y = tableBottom(doc, startY);
   doc.setFont("helvetica", "italic");
@@ -609,7 +638,7 @@ function renderDeductions(doc: jsPDF, data: TaxPrepPdfInput) {
     body.push(["HSA Excess (non-deductible)", fmt(hsaExcess)]);
   }
   body.push(
-    ["Retirement contributions recorded (employee)", fmt(d.retirement401k)],
+    ["Standalone employee plan contributions (not through payroll)", fmt(d.retirement401k)],
     ["Self-employed health insurance recorded", fmt(d.healthcare)],
     [
       { content: "Owner-level adjustments recorded", styles: { fontStyle: "bold" } },
@@ -673,19 +702,33 @@ function renderK1Summary(doc: jsPDF, data: TaxPrepPdfInput) {
   });
 }
 
+function renderRetirement(doc: jsPDF, data: TaxPrepPdfInput) {
+  const r = data.retirement!;
+  const body: any[][] = r.lines.length === 0
+    ? [[{ content: "No retirement contributions recorded for this period.", colSpan: 4, styles: { halign: "center", textColor: 120 } }]]
+    : [
+        ...r.lines.map((l) => [l.earnerLabel, l.label, l.treatment, fmt(l.amount)]),
+        [bold("Employee contributions"), "", "", boldR(fmt(r.employeeTotal))],
+        [bold("Employer contributions"), "", "", boldR(fmt(r.employerTotal))],
+        [bold("IRA contributions"), "", "", boldR(fmt(r.iraTotal))],
+        ...(r.reviewTotal > 0 ? [["Needs review (not in totals)", "", "", fmt(r.reviewTotal)]] : []),
+      ];
+  renderTable(doc, CONTENT_TOP + 8, [["Owner", "Contribution", "Tax treatment", "Amount"]], body, { moneyCols: [3] });
+  renderNoteLines(doc, tableBottom(doc, CONTENT_TOP + 8), r.notes);
+}
+
 function renderQuarterly(doc: jsPDF, data: TaxPrepPdfInput) {
   const body = data.quarters.map((q) => [
     q.quarter,
-    q.recommended !== undefined ? fmt(q.recommended) : "—",
-    q.paid !== undefined ? fmt(q.paid) : "—",
-    q.remaining !== undefined ? fmt(q.remaining) : "—",
+    q.paid !== undefined ? fmt(q.paid) : "Not available",
+    q.recommended !== undefined ? fmt(q.recommended) : "Not available",
   ]);
   renderTable(
     doc,
     CONTENT_TOP + 8,
-    [["Quarter", "Recommended Payment", "Paid", "Remaining"]],
+    [["Quarter", "Paid (recorded)", "Planning estimate — forecast-based, not a recorded payment"]],
     body,
-    { moneyCols: [1, 2, 3], striped: true },
+    { moneyCols: [1, 2], striped: true },
   );
   let y = tableBottom(doc, CONTENT_TOP + 8);
 
@@ -882,8 +925,9 @@ export function exportTaxPrepPdf(data: TaxPrepPdfInput): TaxPrepPdfResult {
   pages.push(
     { title: "Owner-Level Adjustments", render: () => renderDeductions(doc, data) },
     { title: "K-1 Summary", render: () => renderK1Summary(doc, data) },
-    { title: "Quarterly Tax Planning", render: () => renderQuarterly(doc, data) },
   );
+  if (data.retirement) pages.push({ title: "Retirement Contributions Recorded", render: () => renderRetirement(doc, data) });
+  pages.push({ title: "Quarterly Estimated Taxes", render: () => renderQuarterly(doc, data) });
   if (data.investments) pages.push({ title: "Investment Summary", render: () => renderInvestments(doc, data) });
   if (data.reportNotes && data.reportNotes.length > 0) {
     pages.push({ title: "Report Basis and Review Items", render: () => renderNoteLines(doc, CONTENT_TOP + 12, data.reportNotes!) });

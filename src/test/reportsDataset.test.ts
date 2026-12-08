@@ -100,7 +100,7 @@ describe("business expense classification", () => {
   it("category rows reconcile with per-business and combined totals", () => {
     for (const g of [locums, mileageOnly, d.scheduleC, d.k1Active]) {
       expect(g.categories.reduce((s, c) => s + c.amount, 0)).toBeCloseTo(g.totalExpenses, 2);
-      expect(g.deductibleExpenses + g.reviewExpenses).toBeCloseTo(g.totalExpenses, 2);
+      expect(g.deductibleExpenses + g.adjustmentExpenses + g.reviewExpenses).toBeCloseTo(g.totalExpenses, 2);
     }
     expect(d.scheduleC.totalExpenses).toBeCloseTo(locums.totalExpenses + mileageOnly.totalExpenses, 2);
   });
@@ -113,7 +113,7 @@ describe("business expense classification", () => {
   });
 
   it("meals are 50% established, equipment is flagged, and mileage + vehicle costs are not both claimed", () => {
-    expect(cat(locums, "meals")).toMatchObject({ amount: 1_000, deductible: 500, review: 500 });
+    expect(cat(locums, "meals")).toMatchObject({ amount: 1_000, deductible: 500, adjustment: 500, review: 0 });
     expect(cat(locums, "supplies")).toMatchObject({ amount: 6_000, deductible: 0, review: 6_000 });
     const car = cat(locums, "car_truck");
     expect(car.amount).toBeCloseTo(locums.mileage + 400, 2);

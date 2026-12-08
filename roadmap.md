@@ -46,3 +46,10 @@
 - [x] Liability vs withholding vs payments vs reserves vs funding gap; investment detail; selected year drives every source; 0.75% rate formatting.
 - [x] 31 focused tests passed. No browser QA suite, no publishing (left for Codex).
 
+
+# Accountant report — remaining gaps (Dec 8)
+- [x] Recorded vs tax-adjusted business profit reconciliation (meals 50% as an adjustment; uncertain items stay in review, never assumed deductible).
+- [x] Recorded retirement contributions: payroll deferrals, employer money, standalone, 1099/Solo and partnership; by owner, side and tax treatment; through the cutoff.
+- [x] Profit & Loss follows the selected range for mileage and home office; refunds keep their sign.
+- [x] Quarterly planning estimate labelled as forecast-based and separated from recorded payments.
+- [x] Preview, PDF, CSV and worksheets share the new fields. 20 focused tests passed. No browser QA, no publishing (left for Codex).

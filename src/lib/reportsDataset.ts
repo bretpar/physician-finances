@@ -31,9 +31,18 @@ export interface ReportCategoryRow {
   amount: number;
   /** Portion whose deductibility is established from the records. */
   deductible: number;
-  /** Portion left for accountant review (recorded − deductible). */
+  /** Portion not deductible under a general rule (e.g. the 50% meals limit). */
+  adjustment: number;
+  /** Portion whose treatment is uncertain — left for accountant review, not deducted. */
   review: number;
   note?: string;
+}
+
+export interface ReportReconciliationRow {
+  key: "recorded_income" | "recorded_expenses" | "recorded_profit" | "deductible" | "adjustments" | "review" | "tax_adjusted_profit";
+  label: string;
+  amount: number;
+  emphasis?: boolean;
 }
 
 export interface ReportBusinessGroup {
@@ -41,12 +50,20 @@ export interface ReportBusinessGroup {
   categories: ReportCategoryRow[];
   /** Recorded expenses, including standard mileage and home office once each. */
   totalExpenses: number;
+  /** Supported deductible expenses. */
   deductibleExpenses: number;
+  /** Deductibility adjustments: recorded but not deductible under a general rule. */
+  adjustmentExpenses: number;
+  /** Uncertain amounts needing accountant review (not deducted in the tax-adjusted figure). */
   reviewExpenses: number;
   /** Gross less recorded expenses (same basis as the in-app estimate). */
   netProfit: number;
-  /** Gross less only the established-deductible expenses. */
+  /** Estimated tax-adjusted profit: gross less only the supported deductible expenses. */
+  taxAdjustedProfit: number;
+  /** Same figure, kept under its earlier name. */
   netProfitDeductibleOnly: number;
+  /** Recorded → tax-adjusted reconciliation rows, shared by preview, PDF and CSV. */
+  reconciliation: ReportReconciliationRow[];
   mileage: number;
   homeOffice: number;
 }
@@ -110,18 +127,15 @@ export interface ReportsDatasetArgs {
 const HOME_OFFICE_ID = "home_office";
 const money = (n: number) => `$${r2(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-interface Bucket { recorded: number; deductible: number; review: number; notes: Set<string> }
-
-function emptyGroup(): ReportBusinessGroup {
-  return { grossReceipts: 0, categories: [], totalExpenses: 0, deductibleExpenses: 0, reviewExpenses: 0, netProfit: 0, netProfitDeductibleOnly: 0, mileage: 0, homeOffice: 0 };
-}
+interface Bucket { recorded: number; deductible: number; adjustment: number; review: number; notes: Set<string> }
+const newBucket = (): Bucket => ({ recorded: 0, deductible: 0, adjustment: 0, review: 0, notes: new Set<string>() });
 
 function finishGroup(gross: number, buckets: Map<string, Bucket>, mileage: number, homeOffice: number): ReportBusinessGroup {
   const row = (id: string, label: string): ReportCategoryRow => {
     const b = buckets.get(id);
     return {
       id, label,
-      amount: r2(b?.recorded ?? 0), deductible: r2(b?.deductible ?? 0), review: r2(b?.review ?? 0),
+      amount: r2(b?.recorded ?? 0), deductible: r2(b?.deductible ?? 0), adjustment: r2(b?.adjustment ?? 0), review: r2(b?.review ?? 0),
       ...(b && b.notes.size ? { note: [...b.notes].join(" ") } : {}),
     };
   };
@@ -129,10 +143,22 @@ function finishGroup(gross: number, buckets: Map<string, Bucket>, mileage: numbe
   if ((buckets.get(HOME_OFFICE_ID)?.recorded ?? 0) > 0) categories.push(row(HOME_OFFICE_ID, HOME_OFFICE_REPORT_LABEL));
   const totalExpenses = r2(categories.reduce((s, c) => s + c.amount, 0));
   const deductibleExpenses = r2(categories.reduce((s, c) => s + c.deductible, 0));
+  const adjustmentExpenses = r2(categories.reduce((s, c) => s + c.adjustment, 0));
+  const reviewExpenses = r2(totalExpenses - deductibleExpenses - adjustmentExpenses);
+  const netProfit = r2(gross - totalExpenses);
+  const taxAdjustedProfit = r2(gross - deductibleExpenses);
   return {
-    grossReceipts: r2(gross), categories, totalExpenses, deductibleExpenses,
-    reviewExpenses: r2(totalExpenses - deductibleExpenses),
-    netProfit: r2(gross - totalExpenses), netProfitDeductibleOnly: r2(gross - deductibleExpenses),
+    grossReceipts: r2(gross), categories, totalExpenses, deductibleExpenses, adjustmentExpenses, reviewExpenses,
+    netProfit, taxAdjustedProfit, netProfitDeductibleOnly: taxAdjustedProfit,
+    reconciliation: [
+      { key: "recorded_income", label: "Recorded business income", amount: r2(gross) },
+      { key: "recorded_expenses", label: "Recorded expenses", amount: totalExpenses },
+      { key: "recorded_profit", label: "Recorded business profit", amount: netProfit, emphasis: true },
+      { key: "deductible", label: "Supported deductible expenses", amount: deductibleExpenses },
+      { key: "adjustments", label: "Deductibility adjustments (recorded, not deductible)", amount: adjustmentExpenses },
+      { key: "review", label: "Amounts requiring accountant review (not deducted below)", amount: reviewExpenses },
+      { key: "tax_adjusted_profit", label: "Estimated tax-adjusted business profit", amount: taxAdjustedProfit, emphasis: true },
+    ],
     mileage: r2(mileage), homeOffice: r2(homeOffice),
   };
 }
@@ -141,15 +167,16 @@ function combine(sheets: ReportWorksheet[]): ReportBusinessGroup {
   if (sheets.length === 0) return finishGroup(0, new Map(), 0, 0);
   const buckets = new Map<string, Bucket>();
   for (const w of sheets) for (const c of w.categories) {
-    const b = buckets.get(c.id) ?? { recorded: 0, deductible: 0, review: 0, notes: new Set<string>() };
-    b.recorded += c.amount; b.deductible += c.deductible; b.review += c.review;
+    const b = buckets.get(c.id) ?? newBucket();
+    b.recorded += c.amount; b.deductible += c.deductible; b.adjustment += c.adjustment; b.review += c.review;
     if (c.note) b.notes.add(c.note);
     buckets.set(c.id, b);
   }
   return finishGroup(sheets.reduce((s, w) => s + w.grossReceipts, 0), buckets, sheets.reduce((s, w) => s + w.mileage, 0), sheets.reduce((s, w) => s + w.homeOffice, 0));
 }
 
-export const MEALS_NOTE = "Business meals are generally 50% deductible; the other 50% is listed for accountant review because exceptions can apply.";
+export const MEALS_NOTE = "Business meals are generally 50% deductible. The other 50% is treated as not deductible because no exception is documented in the records.";
+export const ESTIMATE_BASIS_NOTE = "The in-app tax estimate is based on recorded business profit and does not yet apply these deductibility adjustments or review items; the tax-adjusted profit is a reporting estimate only.";
 export const EQUIPMENT_NOTE = "Includes equipment purchases that may need to be capitalized and depreciated rather than deducted as supplies.";
 export const VEHICLE_NOTE = "Standard mileage and recorded vehicle expenses are both present. Only the mileage amount is treated as established; recorded vehicle costs need review (parking and tolls may still qualify; fuel, repairs and insurance cannot be claimed with standard mileage for the same use).";
 
@@ -225,7 +252,7 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
     const buckets = new Map<string, Bucket>();
     const bucket = (id: string) => {
       let b = buckets.get(id);
-      if (!b) { b = { recorded: 0, deductible: 0, review: 0, notes: new Set<string>() }; buckets.set(id, b); }
+      if (!b) { b = newBucket(); buckets.set(id, b); }
       return b;
     };
     const flags: string[] = [];
@@ -240,7 +267,7 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
       b.recorded += amt;
       if (id === "car_truck") { vehicleTx += amt; continue; }
       if (/equipment/i.test(String(t.category || ""))) { b.review += amt; b.notes.add(EQUIPMENT_NOTE); continue; }
-      if (id === "meals") { b.deductible += amt * 0.5; b.review += amt * 0.5; b.notes.add(MEALS_NOTE); continue; }
+      if (id === "meals") { b.deductible += amt * 0.5; b.adjustment += amt * 0.5; b.notes.add(MEALS_NOTE); continue; }
       b.deductible += amt;
     }
     if (mileage > 0 || vehicleTx > 0) {
@@ -254,7 +281,7 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
       }
     }
     if (homeOffice > 0) { const b = bucket(HOME_OFFICE_ID); b.recorded += homeOffice; b.deductible += homeOffice; }
-    if ((buckets.get("meals")?.review ?? 0) > 0) flags.push(`${c.name}: ${money(buckets.get("meals")!.review)} of meals shown for review (50% limit).`);
+    if ((buckets.get("meals")?.adjustment ?? 0) > 0) flags.push(`${c.name}: ${money(buckets.get("meals")!.adjustment)} of recorded meals is not deductible under the general 50% limit.`);
     if ((buckets.get("supplies")?.review ?? 0) > 0) flags.push(`${c.name}: ${money(buckets.get("supplies")!.review)} of equipment may need to be capitalized.`);
 
     const k1 = isActiveK1Company(c as any);
@@ -295,6 +322,7 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
   if (unresolved.length > 0) notes.push(`${unresolved.length} merged ${unresolved.length === 1 ? "payment is" : "payments are"} reported at the bank-deposit amount because the gross amount is not yet confirmed (see Link Review).`);
   if (unmapped > 0) notes.push(`${unmapped} ${unmapped === 1 ? "expense has" : "expenses have"} a category label outside the standard list and ${unmapped === 1 ? "is" : "are"} shown under Other expenses.`);
   for (const w of worksheets) notes.push(...w.flags);
+  if (worksheets.some((w) => w.adjustmentExpenses > 0 || w.reviewExpenses > 0)) notes.push(ESTIMATE_BASIS_NOTE);
 
   return {
     taxYear, cutoff,
