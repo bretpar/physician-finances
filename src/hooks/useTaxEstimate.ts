@@ -1,4 +1,5 @@
 import { readBusinessRelationship } from "@/lib/businessRelationships";
+import { applySameYearRefunds } from "@/lib/signedExpense";
 import { paycheckSection125 } from "@/lib/w2PayrollTax";
 import { fsaConfigsByStream } from "@/hooks/useProjectedIncome";
 import { employerMatchFormulaByStream } from "@/lib/employerMatchPaycheck";
@@ -532,6 +533,10 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       }
     }
 
+    // Signed expenses: refunds reduce their own business/category (same-year rule).
+    const signedExpenses = applySameYearRefunds(
+      (txs as any[]).filter((t) => t.transaction_type === "expense" && !isExcludedFromBusiness(t) && t.entity !== "Unassigned" && t.origin_type !== "ytd_catchup"),
+    );
     for (const t of txs) {
       if (t.transaction_type !== "expense") continue;
       if (isExcludedFromBusiness(t as any) || t.entity === "Unassigned") continue;
@@ -554,7 +559,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       // SE-taxable net profit.
       if (!company) continue;
       if (isSETaxableEntity({ filingType: filing, k1TaxTreatment: company.k1TaxTreatment, includeSETaxInRecommendation: company.includeSETaxInRecommendation })) {
-        seEligibleExpenses += Math.abs(Number(t.amount) || 0);
+        seEligibleExpenses += signedExpenses.amountOf(t as any);
       }
       // Business-state-eligible operating expenses, attributed by the
       // expense's OWN company (same eligibility as receipts). Independent of
@@ -564,7 +569,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         (filing === "1099_schedule_c" || filing === "k1_partnership" || filing === "scorp_distribution") &&
         eligibleCompanyIds.has(company.id)
       ) {
-        businessStateEligibleTxExpenses += Math.abs(Number(t.amount) || 0);
+        businessStateEligibleTxExpenses += signedExpenses.amountOf(t as any);
       }
     }
 
@@ -965,13 +970,12 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       // Preferential slice: net long-term gain + qualified dividends.
       const longTermCapitalGains = investmentPosition.preferentialInvestmentIncome;
 
-      const businessExpenses = scope.transactions
+      const businessExpenses = applySameYearRefunds(scope.transactions
         .filter((t) => t.transaction_type === "expense" && !isExcludedFromBusiness(t as any) && t.entity !== "Unassigned")
         // Exclude YTD catch-up expense mirror rows — cu.business.expenses
         // already feeds the tax math; the mirror exists only so Business
         // Activity shows the deduction in the ledger.
-        .filter((t) => (t as any).origin_type !== "ytd_catchup")
-        .reduce((s, t) => s + Math.abs(t.amount), 0);
+        .filter((t) => (t as any).origin_type !== "ytd_catchup") as any[]).total;
       const homeOfficeByCompany = getIncludedHomeOfficeByCompany(homeOfficeDeductions);
       const homeOfficeDeduction = getIncludedHomeOfficeTotal(homeOfficeDeductions);
       let seEligibleHomeOfficeDeduction = 0;

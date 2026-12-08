@@ -19,6 +19,8 @@ import { SCHEDULE_C_CATEGORIES, resolveScheduleCCategory, type ScheduleCCategory
 import { HOME_OFFICE_REPORT_LABEL } from "@/lib/homeOfficeDeduction";
 import { getMileageEntryDeduction } from "@/hooks/useMileage";
 import { inReportPeriod, isAwaitingActualReview } from "@/lib/reportsEligibility";
+import { applySameYearRefunds, HELD_REFUND_NOTE } from "@/lib/signedExpense";
+import { paymentAppliesToTaxYear } from "@/lib/taxPaymentYear";
 
 type Row = Record<string, any>;
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -83,6 +85,8 @@ export interface ReportAppendixRow {
   amount: number;
   type: "income" | "expense";
   entity: string;
+  /** Set on refunds: whether the refund was applied or held for review. */
+  note?: string;
 }
 
 export interface ReportsDataset {
@@ -102,6 +106,10 @@ export interface ReportsDataset {
   passiveK1Rows: Array<{ entity: string; income: number }>;
   appendix: ReportAppendixRow[];
   pendingReview: { count: number; amount: number };
+  /** Expense refunds applied against same-year expenses (positive total). */
+  expenseRefundsApplied: number;
+  /** Refunds held out as possible prior-year recoveries — not applied, for review. */
+  refundsNeedingReview: { count: number; amount: number };
   lineageFindings: MergeLineageFinding[];
   /** Plain-language disclosures for the report (basis, exclusions, review items). */
   notes: string[];
@@ -226,6 +234,9 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
     homeBy.set(String(d.company_id), (homeBy.get(String(d.company_id)) || 0) + (Number(d.allowed_amount) || 0));
   }
 
+  // Signed expenses: a negative expense is a refund of its own business and
+  // category (same-year rule); refunds that do not fit are held for review.
+  const signed = applySameYearRefunds(eligible.filter((t) => t.transaction_type === "expense" && !!companyOf(t) && isBusinessReportingCompany(companyOf(t) as any)));
   const txBy = new Map<string, Row[]>();
   const passive = new Map<string, number>();
   for (const t of eligible) {
@@ -258,9 +269,10 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
     const flags: string[] = [];
     let gross = 0, vehicleTx = 0;
     for (const t of txs) {
-      const amt = abs(t.amount);
-      if (t.transaction_type === "income") { gross += amt; continue; }
-      if (t.transaction_type !== "expense") continue;
+      if (t.transaction_type === "income") { gross += abs(t.amount); continue; }
+      if (t.transaction_type !== "expense" || signed.isHeld(t)) continue;
+      // Signed: a refund carries the same category treatment as the expense it reverses.
+      const amt = signed.amountOf(t);
       let id: ScheduleCCategory | null = resolveScheduleCCategory(t.category);
       if (!id) { id = "other"; unmapped += 1; }
       const b = bucket(id);
@@ -307,9 +319,14 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
       return {
         date: t.transaction_date,
         vendor: t.vendor || "—",
-        category: id ? SCHEDULE_C_CATEGORIES.find((c) => c.value === id)!.label : (t.category || "Income"),
-        amount: abs(t.amount),
+        category: (id ? SCHEDULE_C_CATEGORIES.find((c) => c.value === id)!.label : (t.category || "Income"))
+          + (signed.isHeld(t) ? " — refund not applied (needs review)" : ""),
+        // Expenses keep their sign: a refund is listed as a negative expense.
+        amount: t.transaction_type === "expense" ? r2(Number(t.amount) || 0) : abs(t.amount),
         type: t.transaction_type,
+        ...(t.transaction_type === "expense" && Number(t.amount) < 0
+          ? { note: signed.isHeld(t) ? "Refund not applied — possible prior-year recovery, needs review" : "Refund — reduces this expense category" }
+          : {}),
         entity: companyOf(t)?.name || t.entity || "Unassigned",
       };
     });
@@ -321,6 +338,8 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
   const unresolved = lineage.findings.filter((f) => f.status !== "authoritative_gross_applied");
   if (unresolved.length > 0) notes.push(`${unresolved.length} merged ${unresolved.length === 1 ? "payment is" : "payments are"} reported at the bank-deposit amount because the gross amount is not yet confirmed (see Link Review).`);
   if (unmapped > 0) notes.push(`${unmapped} ${unmapped === 1 ? "expense has" : "expenses have"} a category label outside the standard list and ${unmapped === 1 ? "is" : "are"} shown under Other expenses.`);
+  if (signed.appliedRefunds > 0) notes.push(`${money(signed.appliedRefunds)} of expense refunds reduce the expense category they were recorded under and follow that category's treatment.`);
+  if (signed.held.length > 0) notes.push(HELD_REFUND_NOTE(signed.held.length, money(signed.heldAmount)));
   for (const w of worksheets) notes.push(...w.flags);
   if (worksheets.some((w) => w.adjustmentExpenses > 0 || w.reviewExpenses > 0)) notes.push(ESTIMATE_BASIS_NOTE);
 
@@ -335,6 +354,8 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
     passiveK1Rows: [...passive.entries()].map(([entity, income]) => ({ entity, income: r2(income) })).sort((a, b) => b.income - a.income),
     appendix,
     pendingReview: { count: pendingCount, amount: r2(pendingAmount) },
+    expenseRefundsApplied: r2(signed.appliedRefunds),
+    refundsNeedingReview: { count: signed.held.length, amount: r2(signed.heldAmount) },
     lineageFindings: lineage.findings,
     notes,
   };
@@ -344,18 +365,22 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
 export interface ReportsTaxSummary {
   /** False when no in-app estimate exists for the year (liability unknown, not zero). */
   available: boolean;
+  /** GROSS liability, before any withholding or payment: federal + SE + NIIT + gross state. */
   totalLiability: number | null;
   federal: number | null;
   selfEmployment: number | null;
   niit: number | null;
+  /** Gross state liability, before state withholding. */
   state: number | null;
   federalWithheld: number | null;
   stateWithheld: number | null;
-  /** Federal + state withholding (each subtracted once). */
+  /** Federal + state withholding credited (each exactly once). */
   withheld: number | null;
+  /** State withholding beyond the state liability — not credited against other taxes. */
+  stateWithholdingNotCredited: number | null;
   /** Estimated payments applied to the tax year. */
   paymentsMade: number;
-  /** Liability − withholding − estimated payments. */
+  /** Gross liability − withholding credited − estimated payments. */
   remaining: number | null;
   /** Money set aside, not paid. */
   reserveSaved: number;
@@ -363,8 +388,18 @@ export interface ReportsTaxSummary {
   fundingGap: number | null;
 }
 
+/**
+ * Every input is explicit: liabilities are GROSS (before withholding) and each
+ * credit is subtracted here once. Never pass an engine figure that is already
+ * net of withholding (`personalStateTax`, `totalTaxLiability`).
+ */
 export function buildReportsTaxSummary(args: {
-  estimate?: { totalLiability: number; federal: number; selfEmployment: number; niit?: number; state: number; federalWithheld: number; stateWithheld: number } | null;
+  estimate?: {
+    federalGross: number; selfEmployment: number; niit?: number;
+    /** State liability before state withholding. */
+    stateGross: number;
+    federalWithheld: number; stateWithheld: number;
+  } | null;
   paymentsMade: number;
   reserveSaved: number;
 }): ReportsTaxSummary {
@@ -372,15 +407,45 @@ export function buildReportsTaxSummary(args: {
   const reserveSaved = r2(args.reserveSaved || 0);
   const e = args.estimate;
   if (!e) {
-    return { available: false, totalLiability: null, federal: null, selfEmployment: null, niit: null, state: null, federalWithheld: null, stateWithheld: null, withheld: null, paymentsMade, remaining: null, reserveSaved, fundingGap: null };
+    return { available: false, totalLiability: null, federal: null, selfEmployment: null, niit: null, state: null, federalWithheld: null, stateWithheld: null, withheld: null, stateWithholdingNotCredited: null, paymentsMade, remaining: null, reserveSaved, fundingGap: null };
   }
-  const withheld = r2((e.federalWithheld || 0) + (e.stateWithheld || 0));
-  const remaining = r2(Math.max(0, (e.totalLiability || 0) - withheld - paymentsMade));
+  const federal = r2(e.federalGross || 0), selfEmployment = r2(e.selfEmployment || 0), niit = r2(e.niit || 0), state = r2(e.stateGross || 0);
+  const federalWithheld = r2(e.federalWithheld || 0), stateWithheld = r2(e.stateWithheld || 0);
+  const totalLiability = r2(federal + selfEmployment + niit + state);
+  // State withholding can only offset state tax (same cap the state engine applies).
+  const stateCredited = Math.min(stateWithheld, state);
+  const withheld = r2(federalWithheld + stateCredited);
+  const remaining = r2(Math.max(0, totalLiability - withheld - paymentsMade));
   return {
-    available: true,
-    totalLiability: r2(e.totalLiability || 0), federal: r2(e.federal || 0), selfEmployment: r2(e.selfEmployment || 0), niit: r2(e.niit || 0), state: r2(e.state || 0),
-    federalWithheld: r2(e.federalWithheld || 0), stateWithheld: r2(e.stateWithheld || 0), withheld,
+    available: true, totalLiability, federal, selfEmployment, niit, state,
+    federalWithheld, stateWithheld, withheld, stateWithholdingNotCredited: r2(stateWithheld - stateCredited),
     paymentsMade, remaining, reserveSaved,
     fundingGap: r2(Math.max(0, remaining - reserveSaved)),
   };
+}
+
+// ── Recorded estimated tax payments (annual and quarterly share one rule) ──
+export interface ReportsEstimatedPayments {
+  total: number;
+  byQuarter: Record<"Q1" | "Q2" | "Q3" | "Q4", number>;
+  /** Recorded for the year but with no quarter assigned. */
+  unassignedQuarter: number;
+  count: number;
+}
+export const PAYMENT_JURISDICTION_NOTE = "Estimated tax payments are not recorded as federal or state. The amounts shown may include either; confirm the jurisdiction of each payment before applying it.";
+export const HOUSEHOLD_ESTIMATE_NOTE = (company: string) => `A company filter (${company}) is selected, but the tax estimate, withholding, estimated payments and reserves are household-wide and are not limited to that company.`;
+
+/** Estimated payments only — payroll withholding and reserves are never included. */
+export function buildRecordedEstimatedPayments(payments: readonly Row[], taxYear: number, cutoff: string): ReportsEstimatedPayments {
+  const byQuarter = { Q1: 0, Q2: 0, Q3: 0, Q4: 0 };
+  let total = 0, unassignedQuarter = 0, count = 0;
+  for (const p of payments) {
+    if (!paymentAppliesToTaxYear(p as any, taxYear)) continue;
+    if (String(p.payment_date || "").slice(0, 10) > cutoff) continue;
+    const amount = Number(p.amount) || 0;
+    const q = String(p.applied_quarter || p.quarter || "") as keyof typeof byQuarter;
+    total += amount; count += 1;
+    if (q in byQuarter) byQuarter[q] += amount; else unassignedQuarter += amount;
+  }
+  return { total: r2(total), byQuarter: { Q1: r2(byQuarter.Q1), Q2: r2(byQuarter.Q2), Q3: r2(byQuarter.Q3), Q4: r2(byQuarter.Q4) }, unassignedQuarter: r2(unassignedQuarter), count };
 }

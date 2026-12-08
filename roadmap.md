@@ -1,3 +1,10 @@
+# December 8 financial integrity corrections
+- [x] Saved-paycheck overwrite protection: enrichment needs affirmative proof of an unedited raw import.
+- [x] Signed expense refunds across Business Activity, Dashboard, P&L, Annual Tax Summary, Tax Overview, PDF and CSV ($92,000 fixture).
+- [x] Gross liability with each credit applied once ($1,050 / $550 fixture); quarterly rows show estimated payments only.
+- [x] Owner-level standalone retirement from the deduplicated records; possible duplicates kept as review items.
+- [x] 17 new focused tests plus related report/tax tests pass; typecheck clean. No browser QA, no publishing (Codex verifies).
+
 # Final investment and tax-year accuracy corrections
 - [x] Generic Personal Income losses no longer enter capital-loss netting or carryforward; flagged for review.
 - [x] Sales missing basis and gain: fix action on Investments plus incomplete-estimate warning on Dashboard, Tax Overview, Income Planner and W-4.

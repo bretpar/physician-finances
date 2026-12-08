@@ -5,14 +5,13 @@ import { useState, useMemo } from "react";
 import { useTransactions, useTransactionHistory } from "@/hooks/useTransactions";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { buildReportsDataset, buildReportsTaxSummary } from "@/lib/reportsDataset";
+import { buildReportsDataset, buildReportsTaxSummary, buildRecordedEstimatedPayments, PAYMENT_JURISDICTION_NOTE, HOUSEHOLD_ESTIMATE_NOTE } from "@/lib/reportsDataset";
 import { reportCutoff, inReportPeriod, isAwaitingActualReview } from "@/lib/reportsEligibility";
-import { paymentAppliesToTaxYear } from "@/lib/taxPaymentYear";
 import { getTodayLocalDateString } from "@/lib/localDate";
 import { useIncomeEntries } from "@/hooks/useIncome";
 import { usePersonalIncomeEntries } from "@/hooks/usePersonalIncome";
 import { useInvestmentIncomeEntries, useInvestmentDuplicateConfirmations } from "@/hooks/useInvestmentIncome";
-import { useRetirementContributions, useAnnualizedContributions } from "@/hooks/useRetirementContributions";
+import { useRetirementContributions } from "@/hooks/useRetirementContributions";
 import { useTaxPayments } from "@/hooks/useTaxPayments";
 import { useTaxSavings } from "@/hooks/useTaxSavings";
 import { useCompanies } from "@/contexts/CompanyContext";
@@ -111,20 +110,6 @@ export default function Reports() {
   const { data: taxSettings } = useTaxSettings();
   const quarterInputBase = useQuarterRecommendationInput();
 
-  // Recorded retirement contributions only: recurring schedules stop at the cutoff.
-  const recordedRetirement = useMemo(
-    () =>
-      retirementContribs.flatMap((c) => {
-        if (c.frequency === "one_time") {
-          const d = c.contribution_date || c.start_date;
-          return d && d <= cutoff ? [c] : [];
-        }
-        if (c.start_date && c.start_date > cutoff) return [];
-        return [{ ...c, end_date: c.end_date && c.end_date < cutoff ? c.end_date : cutoff }];
-      }),
-    [retirementContribs, cutoff],
-  );
-  const annualizedRetirement = useAnnualizedContributions(recordedRetirement, taxYearNum);
 
   // Merge-lineage mappings confirmed in Link Review (same keys the tax estimate reads).
   const { data: lineageConfirmationKeys } = useQuery({
@@ -268,9 +253,13 @@ export default function Reports() {
       .filter((e: any) => e.include_in_tax_estimate !== false && !isAwaitingActualReview(e) && inReportPeriod(e.income_date, taxYearNum, cutoff))
       .filter((e: any) => taxCompany === "all" || e.company === taxCompany)
       .reduce((s, e) => s + Number((e as any).healthcare_deduction || 0), 0);
-    // Only employee pre-tax money is a personal deduction: employer-funded
-    // contributions and Roth/Traditional IRA amounts are excluded.
-    const retirement401k = annualizedRetirement.employeeTotal;
+    // Standalone employee plan contributions come from the same deduplicated
+    // records as the retirement section: paycheck-linked mirrors are excluded,
+    // possible duplicates stay as review items. They are recorded amounts, not
+    // established deductions, so they are never added to the total below.
+    const retirement401k = retirement.standaloneEmployee.recorded;
+    const retirementScheduleDerived = retirement.standaloneEmployee.scheduleDerived;
+    const retirementReview = retirement.standaloneEmployee.possibleDuplicate;
     return {
       hsa: hsaSummary.total,
       hsaEmployeePayroll: hsaSummary.payrollEmployee,
@@ -285,9 +274,15 @@ export default function Reports() {
       mileage: sched.mileage + k1Active.mileage,
       homeOffice: sched.homeOffice + k1Active.homeOffice,
       retirement401k,
-      ownerLevelTotal: hsaSummary.deductibleTotal + retirement401k + selfEmployedHealth,
+      retirementScheduleDerived,
+      retirementReview,
+      ownerLevelTotal: hsaSummary.deductibleTotal + selfEmployedHealth,
     };
-  }, [hsaRows, today, personalEntries, dataset.enrichmentEntries, sched, k1Active, annualizedRetirement.employeeTotal, taxYearNum, cutoff, taxCompany, taxSettings?.hsaCoverageType, taxSettings?.hsaAge55Catchup, taxSettings?.hsaCoveragePeriods]);
+  }, [hsaRows, today, personalEntries, dataset.enrichmentEntries, sched, k1Active, retirement.standaloneEmployee, taxYearNum, cutoff, taxCompany, taxSettings?.hsaCoverageType, taxSettings?.hsaAge55Catchup, taxSettings?.hsaCoveragePeriods]);
+
+  // Recorded estimated payments: one rule (applied tax year + reporting cutoff)
+  // for the annual total and the quarterly rows. Withholding is never included.
+  const recordedPayments = useMemo(() => buildRecordedEstimatedPayments(taxPayments as any[], taxYearNum, cutoff), [taxPayments, taxYearNum, cutoff]);
 
   // ──── Tax Summary (Section 4) ────
   // Liability, actual credits and saved reserves are three different things.
@@ -295,9 +290,7 @@ export default function Reports() {
     const isCurrentYear = taxYearNum === currentYear;
     // Recorded activity only: the Actual Only estimate, never the Planner forecast.
     const est = isCurrentYear ? actualEstimate : null;
-    const paymentsMade = taxPayments
-      .filter((p) => paymentAppliesToTaxYear(p, taxYearNum) && String(p.payment_date) <= today)
-      .reduce((s, p) => s + Number(p.amount), 0);
+    const paymentsMade = recordedPayments.total;
     const reserveSaved = isCurrentYear && actualDebug
       ? Number(actualDebug.taxSavingsSetAside || 0)
       : taxSavings
@@ -306,11 +299,13 @@ export default function Reports() {
     return buildReportsTaxSummary({
       estimate: est
         ? {
-            totalLiability: est.totalTaxLiability || 0,
-            federal: est.federalTax || 0,
+            // Gross liabilities only: the engine's personalStateTax / businessStateTax /
+            // totalTaxLiability are already net of state withholding.
+            federalGross: est.federalTax || 0,
             selfEmployment: est.seTax?.total || 0,
             niit: est.niit || 0,
-            state: (est.personalStateTax || 0) + (est.businessStateTax || 0),
+            stateGross: (est.personalStateTaxGross ?? ((est.personalStateTax || 0) + (est.personalStateWithheldCredited || 0)))
+              + (est.businessStateTaxGross ?? ((est.businessStateTax || 0) + (est.businessStateWithheldCredited || 0))),
             federalWithheld: est.federalWithheld || 0,
             stateWithheld: est.stateWithheld || 0,
           }
@@ -318,23 +313,19 @@ export default function Reports() {
       paymentsMade,
       reserveSaved,
     });
-  }, [actualEstimate, actualDebug, taxYearNum, currentYear, cutoff, today, taxPayments, taxSavings]);
+  }, [actualEstimate, actualDebug, taxYearNum, currentYear, cutoff, recordedPayments.total, taxSavings]);
 
   // ──── Quarterly (Section 5) ────
   const quarterly = useMemo(() => {
     const isCurrentYear = taxYearNum === currentYear;
+    const paidIn = (q: number) => recordedPayments.byQuarter[`Q${q}` as "Q1" | "Q2" | "Q3" | "Q4"] as number | undefined;
     if (!isCurrentYear) {
       // Past years: payments applied to each quarter. No recommendation exists, so none is shown.
-      const byQ: Record<string, number> = { Q1: 0, Q2: 0, Q3: 0, Q4: 0 };
-      for (const p of taxPayments) {
-        if (!paymentAppliesToTaxYear(p, taxYearNum)) continue;
-        const q = p.applied_quarter || p.quarter;
-        if (q && byQ[q] !== undefined) byQ[q] += Number(p.amount);
-      }
       return [1, 2, 3, 4].map((q) => ({
         quarter: `Q${q}` as "Q1" | "Q2" | "Q3" | "Q4",
         recommended: undefined as number | undefined,
-        paid: byQ[`Q${q}`] as number | undefined,
+        paid: paidIn(q),
+        federalWithheld: undefined as number | undefined,
         remaining: undefined as number | undefined,
       }));
     }
@@ -355,11 +346,21 @@ export default function Reports() {
       return {
         quarter: `Q${q}` as "Q1" | "Q2" | "Q3" | "Q4",
         recommended: rec.recommendedPaymentToMake as number | undefined,
-        paid: rec.paidThisQuarter as number | undefined,
+        // Estimated payments only. Payroll withholding is shown in its own column.
+        paid: paidIn(q),
+        federalWithheld: rec.paidFromWithholding as number | undefined,
         remaining: rec.recommendedPaymentToMake as number | undefined,
       };
     });
-  }, [taxYearNum, currentYear, quarterInputBase, taxPayments]);
+  }, [taxYearNum, currentYear, quarterInputBase, recordedPayments]);
+
+  // Disclosures shown identically in the preview, PDF and CSV.
+  const taxDisclosures = useMemo(() => [
+    ...(recordedPayments.count > 0 ? [PAYMENT_JURISDICTION_NOTE] : []),
+    ...(recordedPayments.unassignedQuarter > 0 ? [`${fmt(recordedPayments.unassignedQuarter)} of recorded estimated payments has no quarter assigned; it is in the annual total but not in a quarter row.`] : []),
+    ...((taxSummary.stateWithholdingNotCredited ?? 0) > 0 ? [`${fmt(taxSummary.stateWithholdingNotCredited!)} of state withholding exceeds the estimated state tax and is not credited against federal tax.`] : []),
+    ...(taxCompany !== "all" ? [HOUSEHOLD_ESTIMATE_NOTE(taxCompany)] : []),
+  ], [recordedPayments, taxSummary.stateWithholdingNotCredited, taxCompany]);
 
   // ──── Shared Export Payload (CSV + PDF + QA preview) ────
   // Reuses the exact same computed objects already shown on the page so we
@@ -370,6 +371,7 @@ export default function Reports() {
     const reportNotes = [
       ...dataset.notes,
       ...(taxSummary.available ? [] : [`No in-app tax estimate exists for ${taxYear}: liability and withholding are shown as not available, not as $0.`]),
+      ...taxDisclosures,
       ...investments.warnings,
     ];
     return {
@@ -398,7 +400,7 @@ export default function Reports() {
       businessWorksheets: dataset.worksheets,
       passiveK1Rows: dataset.passiveK1Rows,
     };
-  }, [taxCompany, taxYear, taxYearNum, dataset, sched, k1Active, incomeSummary, deductions, retirement, taxSummary, quarterly, investments, taxSettings, currentYear, actualEstimate]);
+  }, [taxCompany, taxYear, taxYearNum, dataset, sched, k1Active, incomeSummary, deductions, retirement, taxSummary, quarterly, investments, taxSettings, currentYear, actualEstimate, taxDisclosures]);
 
   function logExportPayload(kind: "csv" | "pdf") {
     if (!import.meta.env.DEV) return;
@@ -427,6 +429,7 @@ export default function Reports() {
     }
     if (plData.expenseCredits > 0) csv += `\nRefunds and corrections netted against expenses,${plData.expenseCredits}\n`;
     if (plData.pendingReview.count > 0) csv += `Automatically converted Planner records awaiting review (not included),${plData.pendingReview.amount}\n`;
+    if (plData.refundsNeedingReview.count > 0) csv += `Expense refunds not applied — possible prior-year recoveries (needs review),${plData.refundsNeedingReview.amount}\n`;
     downloadBlob(csv, "profit-loss-report.csv");
   }
 
@@ -453,9 +456,10 @@ export default function Reports() {
     for (const w of businessWorksheets) {
       csv += `WORKSHEET,${q(w.entity)},${q(w.type)}\n${w.kind === "k1_active" ? "Active K-1 Income" : "Gross Receipts/Sales"},${w.grossReceipts}\n` + categoryBlock(w);
     }
-    csv += `OWNER-LEVEL ADJUSTMENTS\nHSA Contributions (total),${ded.hsa}\nHSA Deductible,${ded.hsaDeductible}\nHSA Excess,${ded.hsaExcess}\nHSA Annual Limit,${ded.hsaLimit}\nStandalone Employee Plan Contributions Recorded (not through payroll),${ded.retirement401k}\nSelf-Employed Health Insurance Recorded,${ded.healthcare}\nOwner-Level Adjustments Recorded,${ded.ownerLevelTotal}\n`;
+    csv += `OWNER-LEVEL ADJUSTMENTS\nHSA Contributions (total),${ded.hsa}\nHSA Deductible,${ded.hsaDeductible}\nHSA Excess,${ded.hsaExcess}\nHSA Annual Limit,${ded.hsaLimit}\nSelf-Employed Health Insurance Recorded,${ded.healthcare}\nOwner-Level Adjustments Recorded (HSA deductible + self-employed health),${ded.ownerLevelTotal}\n`;
+    csv += `STANDALONE EMPLOYEE PLAN CONTRIBUTIONS (recorded; deductibility not established; not in the total above; paycheck-linked records excluded)\nDated Records,${ded.retirement401k}\nFrom Recurring Schedules (deposits not confirmed),${ded.retirementScheduleDerived}\nPossible Payroll Duplicates (unresolved review item),${ded.retirementReview}\n`;
     csv += `Standard Mileage (already in business expenses),${ded.mileage}\nHome Office (already in business expenses),${ded.homeOffice}\nPre-Tax Payroll Health Premiums (already excluded from W-2 wages),${ded.payrollHealthPremiums}\n\n`;
-    csv += `TAX SUMMARY\nFederal Income Tax Estimate,${na(tax.federal)}\nSelf-Employment Tax Estimate,${na(tax.selfEmployment)}\nNet Investment Income Tax Estimate,${na(tax.niit)}\nState Tax Estimate,${na(tax.state)}\nEstimated Tax Liability,${na(tax.totalLiability)}\nActual Federal Withholding,${na(tax.federalWithheld)}\nActual State Withholding,${na(tax.stateWithheld)}\nActual Estimated Tax Payments,${tax.paymentsMade}\nEstimated Remaining Balance After Withholding and Payments,${na(tax.remaining)}\nTax Reserves Saved,${tax.reserveSaved}\nRemaining Funding Gap After Reserves,${na(tax.fundingGap)}\n\n`;
+    csv += `TAX SUMMARY${taxCompany === "all" ? "" : " (household-wide; not limited to the selected company)"}\nFederal Income Tax Estimate,${na(tax.federal)}\nSelf-Employment Tax Estimate,${na(tax.selfEmployment)}\nNet Investment Income Tax Estimate,${na(tax.niit)}\nState Tax Estimate (before withholding),${na(tax.state)}\nEstimated Tax Liability (before withholding and payments),${na(tax.totalLiability)}\nActual Federal Withholding,${na(tax.federalWithheld)}\nActual State Withholding,${na(tax.stateWithheld)}\nActual Estimated Tax Payments (federal/state not recorded separately),${tax.paymentsMade}\nEstimated Remaining Balance After Withholding and Payments,${na(tax.remaining)}\nTax Reserves Saved,${tax.reserveSaved}\nRemaining Funding Gap After Reserves,${na(tax.fundingGap)}\n\n`;
     csv += `INVESTMENTS\nShort-Term Realized Gain/Loss,${inv.shortTerm}\nLong-Term Realized Gain/Loss,${inv.longTerm}\nInterest,${inv.interest}\nDividends,${inv.dividends}\nQualified Dividends,${inv.qualifiedDividends}\nCapital-Loss Deduction Used,${inv.capitalLossDeduction}\nEstimated Capital-Loss Carryforward (not saved automatically),${inv.capitalLossCarryforward}\n\n`;
     csv += `RETIREMENT CONTRIBUTIONS RECORDED (payroll and standalone; counted once)\n`;
     if (ret.lines.length === 0) csv += `No retirement contributions recorded for this period\n`;
@@ -466,8 +470,8 @@ export default function Reports() {
       if (ret.reviewTotal > 0) csv += `Needs Review (not in totals),,,${ret.reviewTotal}\n`;
     }
     for (const n of ret.notes) csv += `${q(n)}\n`;
-    csv += `\nRECORDED ESTIMATED TAX PAYMENTS BY QUARTER\nQuarter,Paid\n`;
-    for (const row of quarters) csv += `${row.quarter},${row.paid ?? "Not available"}\n`;
+    csv += `\nRECORDED ESTIMATED TAX PAYMENTS BY QUARTER (estimated payments only; payroll withholding shown separately)\nQuarter,Estimated Payments Recorded,Federal Payroll Withholding (not an estimated payment)\n`;
+    for (const row of quarters) csv += `${row.quarter},${row.paid ?? "Not available"},${row.federalWithheld ?? "Not available"}\n`;
     csv += `\nPLANNING ESTIMATE ONLY (forecast-based; not a recorded payment or actual activity)\nQuarter,Suggested Payment\n`;
     for (const row of quarters) csv += `${row.quarter},${row.recommended ?? "Not available"}\n`;
     csv += `\nREPORT BASIS AND REVIEW ITEMS\n`;
@@ -760,6 +764,7 @@ export default function Reports() {
             Mileage and home office follow the selected period: mileage is counted for each month the period touches, at that month's rate; home office is the annual amount for the tax year.
             {plData.expenseCredits > 0 && <> Refunds and corrections of {fmt(plData.expenseCredits)} are netted against expenses.</>}
             {plData.pendingReview.count > 0 && <> {plData.pendingReview.count} automatically converted Planner {plData.pendingReview.count === 1 ? "record" : "records"} ({fmt(plData.pendingReview.amount)}) awaiting review {plData.pendingReview.count === 1 ? "is" : "are"} not included.</>}
+            {plData.refundsNeedingReview.count > 0 && <> {plData.refundsNeedingReview.count} expense {plData.refundsNeedingReview.count === 1 ? "refund" : "refunds"} ({fmt(plData.refundsNeedingReview.amount)}) larger than the same-year expenses in that category {plData.refundsNeedingReview.count === 1 ? "is" : "are"} not applied and {plData.refundsNeedingReview.count === 1 ? "needs" : "need"} review.</>}
           </p>
         </TabsContent>
 
@@ -1006,12 +1011,23 @@ export default function Reports() {
               {deductions.hsaExcess > 0 && (
                 <KVRow label="HSA Excess (non-deductible)" value={fmt(deductions.hsaExcess)} />
               )}
-              <KVRow label="Standalone Employee Plan Contributions (not through payroll)" value={fmt(deductions.retirement401k)} />
               <KVRow label="Self-Employed Health Insurance Recorded" value={fmt(deductions.healthcare)} />
             </div>
             <div className="mt-3 pt-3 border-t border-border flex justify-between">
               <span className="text-sm font-semibold text-foreground">Owner-Level Adjustments Recorded</span>
               <span className="text-base font-bold text-foreground tabular-nums">{fmt(deductions.ownerLevelTotal)}</span>
+            </div>
+            <div className="mt-4 rounded-lg bg-muted/30 px-3 py-2" data-testid="owner-level-retirement">
+              <p className="text-xs text-muted-foreground mb-1">
+                Standalone employee plan contributions (not through payroll) — recorded amounts whose deductibility is not established, so they are not in the total above. Records linked to a paycheck are counted on the paycheck only.
+              </p>
+              <KVRow label="Dated records" value={fmt(deductions.retirement401k)} accent="muted" />
+              {deductions.retirementScheduleDerived > 0 && (
+                <KVRow label="From recurring schedules (deposits not confirmed)" value={fmt(deductions.retirementScheduleDerived)} accent="muted" />
+              )}
+              {deductions.retirementReview > 0 && (
+                <KVRow label="Possible payroll duplicates (needs review)" value={fmt(deductions.retirementReview)} accent="muted" />
+              )}
             </div>
             <div className="mt-4 rounded-lg bg-muted/30 px-3 py-2">
               <p className="text-xs text-muted-foreground mb-1">
@@ -1035,8 +1051,8 @@ export default function Reports() {
               <KVRow label="Federal Income Tax Estimate" value={fmtNA(taxSummary.federal)} />
               <KVRow label="Self-Employment Tax Estimate" value={fmtNA(taxSummary.selfEmployment)} />
               {(taxSummary.niit ?? 0) > 0 && <KVRow label="Net Investment Income Tax Estimate" value={fmtNA(taxSummary.niit)} />}
-              <KVRow label="State Tax Estimate" value={fmtNA(taxSummary.state)} />
-              <KVRow label="Estimated Tax Liability" value={fmtNA(taxSummary.totalLiability)} bold />
+              <KVRow label="State Tax Estimate (before withholding)" value={fmtNA(taxSummary.state)} />
+              <KVRow label="Estimated Tax Liability (before withholding and payments)" value={fmtNA(taxSummary.totalLiability)} bold />
               <KVRow label="Actual Federal Withholding" value={fmtNA(taxSummary.federalWithheld)} accent="success" />
               <KVRow label="Actual State Withholding" value={fmtNA(taxSummary.stateWithheld)} accent="success" />
               <KVRow label="Actual Estimated Tax Payments" value={fmt(taxSummary.paymentsMade)} accent="success" />
@@ -1111,7 +1127,8 @@ export default function Reports() {
                 <thead>
                   <tr className="border-b border-border text-xs text-muted-foreground uppercase tracking-wide">
                     <th className="text-left py-2 font-medium">Quarter</th>
-                    <th className="text-right py-2 font-medium">Paid (recorded)</th>
+                    <th className="text-right py-2 font-medium normal-case">Estimated payments recorded</th>
+                    <th className="text-right py-2 font-medium normal-case">Federal payroll withholding</th>
                     <th className="text-right py-2 font-medium normal-case">Planning estimate*</th>
                   </tr>
                 </thead>
@@ -1123,6 +1140,9 @@ export default function Reports() {
                         {q.paid !== undefined ? fmt(q.paid) : "Not available"}
                       </td>
                       <td className="py-2.5 text-right tabular-nums text-muted-foreground">
+                        {q.federalWithheld !== undefined ? fmt(q.federalWithheld) : "Not available"}
+                      </td>
+                      <td className="py-2.5 text-right tabular-nums text-muted-foreground">
                         {q.recommended !== undefined ? fmt(q.recommended) : "Not available"}
                       </td>
                     </tr>
@@ -1130,6 +1150,14 @@ export default function Reports() {
                 </tbody>
               </table>
             </div>
+            <p className="text-xs text-muted-foreground mt-2">
+              Payroll withholding is shown for reference and is never counted as an estimated payment.
+            </p>
+            {taxDisclosures.length > 0 && (
+              <ul className="mt-2 space-y-1 text-xs text-amber-700 dark:text-amber-400 list-disc pl-4" data-testid="report-tax-disclosures">
+                {taxDisclosures.map((n, i) => <li key={i}>{n}</li>)}
+              </ul>
+            )}
             <p className="text-xs text-muted-foreground mt-2">
               *Planning estimate: a suggested payment based on the income forecast, including planned income. It is not a recorded payment and not part of your actual financial activity.
             </p>

@@ -17,6 +17,7 @@ import { mapLegacyCategory } from "@/components/ExpenseCategoryCombobox";
 import { getScheduleCMeta } from "@/lib/scheduleC";
 import { HOME_OFFICE_REPORT_LABEL } from "@/lib/homeOfficeDeduction";
 import { isAwaitingActualReview } from "@/lib/reportsEligibility";
+import { applySameYearRefunds } from "@/lib/signedExpense";
 
 type Row = Record<string, any>;
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -32,6 +33,8 @@ export interface ProfitLoss {
   /** Total of refunds / corrections netted against expenses (positive number). */
   expenseCredits: number;
   pendingReview: { count: number; amount: number };
+  /** Refunds held out as possible prior-year recoveries — not applied, for review. */
+  refundsNeedingReview: { count: number; amount: number };
 }
 
 export function buildProfitLoss(args: {
@@ -58,6 +61,7 @@ export function buildProfitLoss(args: {
 
   let grossIncome = 0, txExpenses = 0, expenseCredits = 0, pendingCount = 0, pendingAmount = 0;
   const byCategory: Record<string, number> = {};
+  const expenseRows: Row[] = [];
   for (const t of args.transactions as Row[]) {
     if (t.transaction_type !== "income" && t.transaction_type !== "expense") continue;
     if (isExcludedFromBusiness(t as any) || !allowed(t.entity)) continue;
@@ -66,6 +70,13 @@ export function buildProfitLoss(args: {
     const amount = Number(t.amount) || 0;
     if (isAwaitingActualReview(t)) { pendingCount += 1; pendingAmount += Math.abs(amount); continue; }
     if (t.transaction_type === "income") { grossIncome += amount; continue; }
+    expenseRows.push(t);
+  }
+  // Shared same-year refund rule: a refund reduces its own business and category.
+  const signed = applySameYearRefunds(expenseRows);
+  for (const t of expenseRows) {
+    if (signed.isHeld(t)) continue;
+    const amount = signed.amountOf(t);
     txExpenses += amount;
     if (amount < 0) expenseCredits += -amount;
     const cat = mapLegacyCategory(t.category);
@@ -106,5 +117,6 @@ export function buildProfitLoss(args: {
     netProfit: r2(grossIncome - totalExpenses),
     byCategory, expenseCredits: r2(expenseCredits),
     pendingReview: { count: pendingCount, amount: r2(pendingAmount) },
+    refundsNeedingReview: { count: signed.held.length, amount: r2(signed.heldAmount) },
   };
 }

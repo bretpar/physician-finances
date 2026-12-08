@@ -43,6 +43,7 @@ import { getCanonicalTotalFederalPayrollTaxes } from "@/lib/federalWithholding";
 import { syncIncomeEntryHsa } from "@/lib/incomeEntryHsaSync";
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { computeBusinessSummary, BUSINESS_COMPANY_TYPES } from "@/lib/businessSummary";
+import { isExpenseRefund } from "@/lib/signedExpense";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { txTone } from "@/lib/transactionTones";
 import { useCompanies } from "@/contexts/CompanyContext";
@@ -791,7 +792,8 @@ export default function Transactions() {
         date: tx.transaction_date,
         name: tx.vendor,
         company: tx.source_id || (companies.filter((c) => c.name === tx.entity).length === 1 ? companies.find((c) => c.name === tx.entity)?.id || "" : ""),
-        amount: String(Math.abs(tx.amount)),
+        // Expenses keep their sign so a refund (negative) reopens, saves and reloads as a refund.
+        amount: String(txType === "expense" ? Number(tx.amount) || 0 : Math.abs(tx.amount)),
         category: tx.category,
         schedule_c_category: (tx as any).schedule_c_category || "",
         notes: tx.notes || "",
@@ -1241,7 +1243,8 @@ export default function Transactions() {
       const type = (t.transaction_type || "expense");
       const isIncomeTx = type === "income";
       const gross = Math.abs(Number(t.amount) || 0);
-      const displayAmt = type === "expense" ? -gross : gross;
+      // Expenses export signed: a refund (negative expense) exports as a positive credit.
+      const displayAmt = type === "expense" ? -(Number(t.amount) || 0) : gross;
       const typeLabel = type === "income" ? "Income" : type === "transfer" ? "Transfer" : "Expense";
 
       // Net Received precedence — resolved via the shared helper so CSV
@@ -1726,6 +1729,7 @@ export default function Transactions() {
             const transferLabel = isTransferTx && tx.transfer_subtype
               ? TRANSFER_SUBTYPES.find((s) => s.value === tx.transfer_subtype)?.label || "Transfer"
               : "Transfer";
+            const isRefundTx = isExpenseRefund({ ...tx, transaction_type: type });
             const displayAmount = isIncomeTx ? Math.abs(tx.amount) : isTransferTx ? Math.abs(tx.amount) : -Math.abs(tx.amount);
             const source = tx.source_type || "manual";
             const isSelected = selectedIds.has(tx.id);
@@ -1771,7 +1775,7 @@ export default function Transactions() {
                   {getTransactionCompanyLabel(tx)}
                 </span>
                 <span className={`text-sm font-semibold tabular-nums text-right ${isIncomeTx ? txTone("income").amount : isTransferTx ? txTone("transfer").amount : txTone("expense").amount}`}>
-                  {isIncomeTx ? "+" : isTransferTx ? "" : "-"}{fmt(Math.abs(displayAmount))}
+                  {isIncomeTx || isRefundTx ? "+" : isTransferTx ? "" : "-"}{fmt(Math.abs(displayAmount))}{isRefundTx ? " refund" : ""}
                 </span>
                 <span className="text-center">
                   {(() => {
@@ -1861,6 +1865,8 @@ export default function Transactions() {
                   const badges: LedgerRowBadge[] = [];
                   if (isTransferTx) badges.push({ label: transferLabel, tone: "muted" });
                   else badges.push({ label: isIncomeTx ? "Income" : "Expense", tone: isIncomeTx ? "success" : "expense" });
+                  const isRefundTx = isExpenseRefund({ ...tx, transaction_type: type });
+                  if (isRefundTx) badges.push({ label: "Refund", tone: "info" });
                   if (tx.needs_review) badges.push({ label: "Review", tone: "warning" });
                   if ((tx as any).origin_type === "planner_converted") badges.push({ label: "From Planner", tone: "info" });
                   const isCatchupOrigin = (tx as any).origin_type === "ytd_catchup";
@@ -2038,7 +2044,7 @@ export default function Transactions() {
                       date={dateStr}
                       amount={displayAmount}
                       amountTone={isIncomeTx ? "positive" : isTransferTx ? "neutral" : "negative"}
-                      amountPrefix={isIncomeTx ? "+" : isTransferTx ? "" : "-"}
+                      amountPrefix={isIncomeTx || isRefundTx ? "+" : isTransferTx ? "" : "-"}
                       badges={badges}
                       expandableContent={expandableContent}
                       selected={mobileSelectionMode ? isMobileSelected : selectedIds.has(tx.id)}
@@ -2585,7 +2591,12 @@ export default function Transactions() {
               </div>
               <div>
                 <Label className="text-xs text-muted-foreground mb-1.5 block">Amount</Label>
-                <Input type="number" min="0" step="0.01" placeholder="0.00" value={expenseForm.amount} onChange={(e) => setExpenseForm((f) => ({ ...f, amount: e.target.value }))} />
+                <Input type="number" min={expenseForm.is_transfer ? "0" : undefined} step="0.01" placeholder="0.00" value={expenseForm.amount} onChange={(e) => setExpenseForm((f) => ({ ...f, amount: e.target.value }))} />
+                {!expenseForm.is_transfer && (
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    {num(expenseForm.amount) < 0 ? "Refund — reduces this category's expenses for the same year." : "For a refund of an expense, enter a negative amount."}
+                  </p>
+                )}
               </div>
             </div>
 

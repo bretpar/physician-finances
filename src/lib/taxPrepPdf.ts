@@ -99,7 +99,12 @@ export interface DeductionRows {
   hsaExcess?: number;
   /** Applicable IRS HSA limit for the tax year and coverage type. */
   hsaLimit?: number;
+  /** Standalone employee plan contributions, dated records — recorded, deductibility not established. */
   retirement401k: number;
+  /** Same, derived from recurring schedules (deposits not confirmed). */
+  retirementScheduleDerived?: number;
+  /** Possible payroll duplicates — unresolved review item. */
+  retirementReview?: number;
   /** Already inside business expenses — informational, never added again. */
   mileage: number;
   /** Already inside business expenses — informational, never added again. */
@@ -144,7 +149,10 @@ export interface RetirementRows {
 export interface QuarterRow {
   quarter: "Q1" | "Q2" | "Q3" | "Q4";
   recommended?: number;
+  /** Recorded estimated payments only (never payroll withholding). */
   paid?: number;
+  /** Federal payroll withholding in the quarter — reference only. */
+  federalWithheld?: number;
   remaining?: number;
 }
 
@@ -615,7 +623,8 @@ function renderDeductions(doc: jsPDF, data: TaxPrepPdfInput) {
   const hsaDeductible = d.hsaDeductible ?? d.hsa;
   const hsaExcess = d.hsaExcess ?? 0;
   // Owner-level adjustments only. Mileage and home office are business expenses already.
-  const total = hsaDeductible + d.retirement401k + d.healthcare;
+  // Standalone retirement contributions are recorded amounts, not established deductions: listed, not totalled.
+  const total = hsaDeductible + d.healthcare;
   const body: any[][] = [
     ["HSA Contributions (total)", fmt(d.hsa)],
   ];
@@ -638,12 +647,15 @@ function renderDeductions(doc: jsPDF, data: TaxPrepPdfInput) {
     body.push(["HSA Excess (non-deductible)", fmt(hsaExcess)]);
   }
   body.push(
-    ["Standalone employee plan contributions (not through payroll)", fmt(d.retirement401k)],
     ["Self-employed health insurance recorded", fmt(d.healthcare)],
     [
       { content: "Owner-level adjustments recorded", styles: { fontStyle: "bold" } },
       { content: fmt(total), styles: { fontStyle: "bold", halign: "right" } },
     ],
+    [{ content: "Standalone employee plan contributions (not through payroll) — recorded, deductibility not established, not in the total above", colSpan: 2, styles: { fontStyle: "italic", textColor: 110 } }],
+    ["  Dated records", fmt(d.retirement401k)],
+    ...((d.retirementScheduleDerived ?? 0) > 0 ? [["  From recurring schedules (deposits not confirmed)", fmt(d.retirementScheduleDerived!)]] : []),
+    ...((d.retirementReview ?? 0) > 0 ? [["  Possible payroll duplicates (needs review)", fmt(d.retirementReview!)]] : []),
     [{ content: "Already included in business expenses — do not claim again", colSpan: 2, styles: { fontStyle: "italic", textColor: 110 } }],
     ["  Standard mileage", fmt(d.mileage)],
     ["  Home office", fmt(d.homeOffice)],
@@ -721,14 +733,15 @@ function renderQuarterly(doc: jsPDF, data: TaxPrepPdfInput) {
   const body = data.quarters.map((q) => [
     q.quarter,
     q.paid !== undefined ? fmt(q.paid) : "Not available",
+    q.federalWithheld !== undefined ? fmt(q.federalWithheld) : "Not available",
     q.recommended !== undefined ? fmt(q.recommended) : "Not available",
   ]);
   renderTable(
     doc,
     CONTENT_TOP + 8,
-    [["Quarter", "Paid (recorded)", "Planning estimate — forecast-based, not a recorded payment"]],
+    [["Quarter", "Estimated payments recorded", "Federal payroll withholding (not a payment)", "Planning estimate — forecast-based, not a recorded payment"]],
     body,
-    { moneyCols: [1, 2], striped: true },
+    { moneyCols: [1, 2, 3], striped: true },
   );
   let y = tableBottom(doc, CONTENT_TOP + 8);
 
@@ -736,8 +749,8 @@ function renderQuarterly(doc: jsPDF, data: TaxPrepPdfInput) {
     ["Federal income tax estimate", fmtOrNA(data.tax.federal)],
     ["Self-employment tax estimate", fmtOrNA(data.tax.selfEmployment)],
     ...(data.tax.niit ? [["Net investment income tax estimate", fmt(data.tax.niit)]] : []),
-    ["State tax estimate", fmtOrNA(data.tax.state)],
-    [bold("Estimated tax liability"), boldR(fmtOrNA(data.tax.totalLiability))],
+    ["State tax estimate (before withholding)", fmtOrNA(data.tax.state)],
+    [bold("Estimated tax liability (before withholding and payments)"), boldR(fmtOrNA(data.tax.totalLiability))],
     ["Actual federal withholding", fmtOrNA(data.tax.federalWithheld ?? data.tax.withheld)],
     ...(data.tax.federalWithheld !== undefined ? [["Actual state withholding", fmtOrNA(data.tax.stateWithheld)]] : []),
     ["Actual estimated tax payments (federal/state not recorded separately)", fmt(data.tax.paymentsMade)],

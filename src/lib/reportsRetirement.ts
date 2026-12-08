@@ -49,6 +49,19 @@ export interface ReportsRetirement {
   byEarner: Array<{ earner: ReportEarner; earnerLabel: string; employee: number; employer: number; ira: number }>;
   /** Standalone records that may repeat a paycheck amount — both kept, flagged. */
   possibleDuplicateAmount: number;
+  /**
+   * Standalone employee plan contributions (not through payroll), from the same
+   * deduplicated records as the lines above. Records linked to a paycheck are
+   * already excluded. None of these is an established deduction.
+   */
+  standaloneEmployee: {
+    /** Dated one-time records. */
+    recorded: number;
+    /** Derived from a recurring schedule — individual deposits are not confirmed. */
+    scheduleDerived: number;
+    /** Matches a paycheck amount and may be the same money — unresolved, not an additional amount. */
+    possibleDuplicate: number;
+  };
   notes: string[];
 }
 
@@ -143,6 +156,8 @@ export function buildReportsRetirement(args: ReportsRetirementArgs): ReportsReti
 
   const lines = new Map<string, ReportRetirementLine>();
   let possibleDuplicateAmount = 0;
+  const standaloneEmployee = { recorded: 0, scheduleDerived: 0, possibleDuplicate: 0 };
+  let scheduleDerivedTotal = 0;
   for (const r of history) {
     // IRA rows carry no company in the history view; use the saved record's company for the filter.
     const original = args.contributions.find((c) => String(c.id) === r.recordId) as Row | undefined;
@@ -170,6 +185,17 @@ export function buildReportsRetirement(args: ReportsRetirementArgs): ReportsReti
         : `${seg} standalone employee contributions — ${r.accountLabel ?? ""}`.trim();
     }
     if (r.possibleDuplicate) possibleDuplicateAmount += r.amount;
+    // A recurring standalone record is a schedule, not a confirmed deposit.
+    const fromSchedule = r.source !== "Paycheck" && (frequencyOf.get(r.recordId)?.frequency ?? "one_time") !== "one_time";
+    if (fromSchedule) {
+      scheduleDerivedTotal += r.amount;
+      label += " (from a recurring schedule — deposits not individually confirmed)";
+    }
+    if (side === "employee" && r.source !== "Paycheck") {
+      if (r.possibleDuplicate) standaloneEmployee.possibleDuplicate += r.amount;
+      else if (fromSchedule) standaloneEmployee.scheduleDerived += r.amount;
+      else standaloneEmployee.recorded += r.amount;
+    }
     const key = `${earner}|${side}|${label}`;
     const line = lines.get(key) ?? { earner, earnerLabel: EARNER_LABEL[earner], side, label, treatment, amount: 0 };
     line.amount += r.amount;
@@ -191,6 +217,7 @@ export function buildReportsRetirement(args: ReportsRetirementArgs): ReportsReti
   if (out.some((l) => l.earner === "not_recorded")) notes.push("Contributions with no company (such as IRAs) do not record whether they belong to the taxpayer or the spouse.");
   if (sources.droppedDuplicateIds.length > 0) notes.push(`${sources.droppedDuplicateIds.length} standalone ${sources.droppedDuplicateIds.length === 1 ? "record is" : "records are"} linked to a paycheck and counted once, on the paycheck.`);
   if (possibleDuplicateAmount > 0) notes.push(`$${r2(possibleDuplicateAmount).toLocaleString("en-US", { minimumFractionDigits: 2 })} of standalone contributions matches a paycheck amount and may be the same money; both are shown until confirmed.`);
+  if (scheduleDerivedTotal > 0) notes.push(`$${r2(scheduleDerivedTotal).toLocaleString("en-US", { minimumFractionDigits: 2 })} comes from recurring contribution schedules up to the cutoff. These are scheduled amounts, not verified payments; confirm against account statements.`);
   if (reviewTotal > 0) notes.push("SEP IRA employee contributions are listed for review and are not included in the employee or employer totals.");
 
   return {
@@ -200,6 +227,7 @@ export function buildReportsRetirement(args: ReportsRetirementArgs): ReportsReti
       .map((earner) => ({ earner, earnerLabel: EARNER_LABEL[earner], employee: sum("employee", earner), employer: sum("employer", earner), ira: sum("ira", earner) }))
       .filter((e) => e.employee || e.employer || e.ira),
     possibleDuplicateAmount: r2(possibleDuplicateAmount),
+    standaloneEmployee: { recorded: r2(standaloneEmployee.recorded), scheduleDerived: r2(standaloneEmployee.scheduleDerived), possibleDuplicate: r2(standaloneEmployee.possibleDuplicate) },
     notes,
   };
 }

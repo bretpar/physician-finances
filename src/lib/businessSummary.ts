@@ -30,6 +30,7 @@
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { getMileageEntryDeduction } from "@/hooks/useMileage";
 import { isInTaxYear } from "@/lib/taxYearScope";
+import { applySameYearRefunds } from "@/lib/signedExpense";
 
 export const BUSINESS_COMPANY_TYPES: ReadonlySet<string> = new Set([
   "1099_schedule_c",
@@ -43,6 +44,8 @@ export interface BusinessSummary {
   mileageDeduction: number;
   deductions: number; // txExpenses + mileageDeduction
   profit: number;     // revenue − deductions
+  /** Expense refunds held out as possible prior-year recoveries (not applied). */
+  refundsNeedingReview: number;
 }
 
 export interface BusinessSummaryCompany {
@@ -136,14 +139,16 @@ export function computeBusinessSummary({
   };
 
   let revenue = 0;
-  let txExpenses = 0;
+  const expenseRows: any[] = [];
   for (const t of transactions) {
     if (!isBusinessRow(t)) continue;
     if (!inScope(t.transaction_date)) continue;
-    const amt = Math.abs(Number(t.amount) || 0);
-    if (t.transaction_type === "income") revenue += amt;
-    else if (t.transaction_type === "expense") txExpenses += amt;
+    if (t.transaction_type === "income") revenue += Math.abs(Number(t.amount) || 0);
+    else if (t.transaction_type === "expense") expenseRows.push(t);
   }
+  // Signed: a negative expense is a refund and reduces its category (same-year rule).
+  const signed = applySameYearRefunds(expenseRows);
+  let txExpenses = signed.total;
 
   let mileageDeduction = 0;
   for (const m of mileageEntries) {
@@ -175,5 +180,6 @@ export function computeBusinessSummary({
     mileageDeduction,
     deductions,
     profit: revenue - deductions,
+    refundsNeedingReview: signed.heldAmount,
   };
 }
