@@ -76,7 +76,8 @@ import {
 } from "@/lib/filingTypes";
 import { toast } from "sonner";
 import { resolveNetReceived } from "@/lib/netReceivedPrecedence";
-import { buildReminderComparison } from "@/lib/incomeRecommendationSurface";
+import { buildReminderComparison, resolveEventPayrollFunding } from "@/lib/incomeRecommendationSurface";
+import { useW4Calculation } from "@/hooks/useW4Calculation";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
 
 
@@ -663,6 +664,19 @@ export default function Transactions() {
    * canonical event shortfall from the SAME engine result; no new math.
    * W-2 sources funded through the annual W-4 stay suppressed.
    */
+  // Payroll election: how much of this event's assigned federal tax the
+  // remaining paychecks can actually carry (household funding plan, same year).
+  const w4Plan = useW4Calculation();
+  const eventPayrollFunding = useMemo(
+    () =>
+      resolveEventPayrollFunding(
+        recommendation?.fundedThroughPayroll ?? 0,
+        (w4Plan.status === "ready" || w4Plan.status === "provisional") && w4Plan.taxYear === incomeEntryTaxYear
+          ? w4Plan.federalFunding?.business
+          : null,
+      ),
+    [recommendation?.fundedThroughPayroll, w4Plan.status, w4Plan.taxYear, w4Plan.federalFunding, incomeEntryTaxYear],
+  );
   const displayRecommendedSavings = useMemo(() => {
     if (!recommendation) return 0;
     if (recommendation.fundedByAnnualW4) return 0;
@@ -954,7 +968,7 @@ export default function Transactions() {
               medicare_withholding: medicareWH,
               notes: incomeForm.notes,
               additional_tax_reserve: num(incomeForm.additional_tax_reserve),
-              ...recommendationSnapshotFields(rec, { keepSaved: incomeRecStatus !== "ready" }),
+              ...recommendationSnapshotFields(rec, { keepSaved: incomeRecStatus !== "ready", unavailable: incomeRecStatus !== "ready" }),
             } as any);
           } else {
             // No income_entry exists yet (e.g. imported Plaid tx) — create one
@@ -988,10 +1002,8 @@ export default function Transactions() {
                   status: "received",
                   linked_transaction_id: editingIncomeTxId,
                   additional_tax_reserve: num(incomeForm.additional_tax_reserve),
-                  base_tax_estimate: rec?.baseTaxEstimate || 0,
-                  dynamic_tax_recommendation: rec?.dynamicTaxRecommendation || 0,
-                  quarterly_adjustment_amount: rec?.quarterlyAdjustmentAmount || 0,
-                  recommendation_status: rec?.recommendationStatus || "on_track",
+                  // A new detail row: unavailable records are stored as such, never as $0 / on track.
+                  ...recommendationSnapshotFields(rec, { keepSaved: false, unavailable: incomeRecStatus !== "ready" }),
                 } as any).select("id").single();
                 if (error) {
                   console.error("[saveIncome] Failed to create income_entry", error);
@@ -1070,11 +1082,9 @@ export default function Transactions() {
         ss_withholding: ssWH,
         medicare_withholding: medicareWH,
         notes: incomeForm.notes,
-        base_tax_estimate: rec?.baseTaxEstimate || 0,
-        dynamic_tax_recommendation: rec?.dynamicTaxRecommendation || 0,
-        quarterly_adjustment_amount: rec?.quarterlyAdjustmentAmount || 0,
         additional_tax_reserve: num(incomeForm.additional_tax_reserve),
-        recommendation_status: rec?.recommendationStatus || "on_track",
+        // Unavailable records are stored as such, never as a calculated $0 / on track.
+        ...recommendationSnapshotFields(rec, { keepSaved: false, unavailable: incomeRecStatus !== "ready" }),
         // Pass the canonical visible recommendation through so useAddIncome
         // preserves it on the transaction row (avoids legacy 35% overwrite).
         recommended_withholding: recommendedWithholding,
@@ -1085,6 +1095,7 @@ export default function Transactions() {
       } as any;
 
       const showModal2 = true;
+      const savedPayrollUnfunded = incomeEntryIsFutureOpportunity ? eventPayrollFunding.unfunded : 0;
 
       addIncomeMutation.mutate(payload, {
         onSuccess: (result) => {
@@ -1101,6 +1112,12 @@ export default function Transactions() {
             });
           }
           setPendingIncomeAttachments([]);
+          if (savedPayrollUnfunded > 0.005) {
+            // A genuinely unfunded obligation is named, never folded into the reserve ask.
+            toast.warning(
+              `${fmt(savedPayrollUnfunded)} of federal tax on this income is assigned to paycheck withholding but isn't funded by your remaining paychecks.`,
+            );
+          }
           if (showModal2) {
             // Per-transaction reminder: nudge only if saved < 90% of rec.
             // Uses the SAME canonical recommendation the modal displayed so the
@@ -2374,7 +2391,16 @@ export default function Transactions() {
                   <p className="text-xs text-muted-foreground">{((displayRecommendedSavings / grossIncome) * 100).toFixed(1)}% of gross income to reserve</p>
                   {recommendation.fundedThroughPayroll > 0 && (
                     <p className="text-xs text-muted-foreground mt-1" data-testid="ba-income-funded-through-payroll">
-                      Federal tax on this income ({fmt(recommendation.fundedThroughPayroll)}) is covered by your paycheck withholding, so it isn&apos;t part of this reserve.
+                      Federal tax on this income ({fmt(recommendation.fundedThroughPayroll)}) is assigned to your paycheck withholding (W-4), so it isn&apos;t part of this reserve.
+                    </p>
+                  )}
+                  {eventPayrollFunding.unfunded > 0.005 && (
+                    <p className="text-xs text-foreground rounded-md border border-warning/40 bg-warning/10 p-2 mt-1" data-testid="ba-income-payroll-unfunded">
+                      {fmt(eventPayrollFunding.unfunded)} of that is not funded:{" "}
+                      {eventPayrollFunding.achievable > 0.005
+                        ? "your remaining paychecks can't realistically withhold that much."
+                        : "there are no remaining paychecks to withhold it from."}{" "}
+                      It isn&apos;t added to this reserve. Plan an estimated payment or savings for it, or change how business tax is funded in the W-4 Calculator.
                     </p>
                   )}
                 </div>

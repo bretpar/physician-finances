@@ -67,7 +67,7 @@ import { validateIncomeLinks, type LinkIssue } from "@/lib/incomeLinkValidation"
 import { type MergeLineageFinding } from "@/lib/taxRecordSelection";
 import { paymentAppliesToTaxYear } from "@/lib/taxPaymentYear";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
-import { excludeIncomeTransactionFromTaxContext, excludeIncomeEntriesLinkedToTransaction } from "@/lib/taxRecommendationContext";
+import { excludeIncomeTransactionFromTaxContext, excludeIncomeEntriesLinkedToTransaction, projectWithReplacementScope } from "@/lib/taxRecommendationContext";
 
 export type TaxMode = "actual" | "forecast";
 
@@ -1128,21 +1128,31 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       // planner conversions) so generateProjectedPaychecks can flag converted/
       // matched occurrences and getProjectedTotals excludes them — preventing
       // double-counting of converted planner rows alongside their ledger twin.
-      const activeBusinessIncomeTransactions = buildMatchableBusinessIncomeTransactions(scope.matchingTransactions as any);
-
       // Year-scoped by each occurrence's final date (same set the W-4 uses).
-      const projectedPaychecks = generateYearScopedProjectedPaychecks(
-        streams || [],
-        bonuses || [],
-        incomeEntriesClean,
-        overrides || [],
-        plannerConversions || [],
-        activeBusinessIncomeTransactions,
-        undefined,
-        closureLookup,
-        employerMatchFormulaByStream(streams || [], companies),
-        fsaConfigsByStream(streams || [], companies),
-        explicitTaxYear,
+      // Edit mode: the record being edited is released from the matching
+      // inputs too, so the occurrence it was recorded from stays in its own
+      // pricing forecast (preview, save and reopen price from one income set).
+      const projectedPaychecks = projectWithReplacementScope(
+        {
+          incomeEntries: incomeEntriesClean,
+          transactions: scope.matchingTransactions as any[],
+          plannerConversions: plannerConversions || [],
+        },
+        options.excludeTransactionId,
+        (matching) =>
+          generateYearScopedProjectedPaychecks(
+            streams || [],
+            bonuses || [],
+            matching.incomeEntries,
+            overrides || [],
+            matching.plannerConversions,
+            buildMatchableBusinessIncomeTransactions(matching.transactions as any),
+            undefined,
+            closureLookup,
+            employerMatchFormulaByStream(streams || [], companies),
+            fsaConfigsByStream(streams || [], companies),
+            explicitTaxYear,
+          ),
       );
       const projTotals = getProjectedTotals(projectedPaychecks, streams || [], companies || []);
       selection[incomeScope] = {
@@ -1511,7 +1521,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   // generateProjectedPaychecks inside buildInput. Omitting them froze the
   // headline Projected Income / Projected Taxes numbers after an occurrence
   // edit or a planner conversion.
-}, [isLoading, inputsFailed, currentYear, explicitTaxYear, taxCtx.position, priorYearInput, investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup]);
+}, [isLoading, inputsFailed, currentYear, explicitTaxYear, taxCtx.position, priorYearInput, investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup, options.excludeTransactionId]);
 
   // While saved records are re-read in the background, every figure below keeps
   // coming from the last fully loaded set, so an estimate never passes through

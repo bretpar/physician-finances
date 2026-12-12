@@ -293,6 +293,32 @@ export interface FederalFundingPlanInput {
 
   /** Explicit user election. Default false. */
   fundBusinessThroughPayroll?: boolean;
+  /**
+   * The most ADDITIONAL federal withholding (beyond regular payroll
+   * withholding) the remaining eligible paychecks can realistically carry —
+   * see `payrollWithholdingCapacity`. 0 when no paycheck is left. Omitted =
+   * capacity not evaluated (legacy callers): the whole assigned amount is
+   * treated as coverable.
+   */
+  payrollAdditionalCapacity?: number | null;
+}
+
+/**
+ * Realistic room for extra federal withholding on the paychecks still ahead:
+ * per employer, up to `practicalShare` of remaining gross pay less the regular
+ * withholding those paychecks already carry. An employer with no remaining
+ * paycheck has no room.
+ */
+export function payrollWithholdingCapacity(
+  rows: ReadonlyArray<{ remainingPaychecks?: number; remainingGross?: number; expectedNormalWithholding?: number }>,
+  practicalShare: number,
+): number {
+  let capacity = 0;
+  for (const r of rows) {
+    if (pos(r.remainingPaychecks) <= 0) continue;
+    capacity += Math.max(0, pos(r.remainingGross) * pos(practicalShare) - pos(r.expectedNormalWithholding));
+  }
+  return round2(capacity);
 }
 
 export interface FederalFundingPlan {
@@ -309,7 +335,11 @@ export interface FederalFundingPlan {
   payroll: {
     /** W-2 + other-income obligation, plus the business transfer when elected. */
     obligation: number;
-    /** Business obligation moved here by the election (0 otherwise). */
+    /**
+     * Business obligation the payroll channel carries under the election: the
+     * assigned amount, limited to what remaining paychecks can withhold. The
+     * rest stays in `business.unfunded` — it is in no W-4 ask.
+     */
     businessFundedThroughPayroll: number;
     actualFederalWithheld: number;
     additionalMedicareWithheld: number;
@@ -335,10 +365,23 @@ export interface FederalFundingPlan {
     anticipatedFutureReserves: number;
     /** Still to be sent to the IRS for business tax (obligation − payments). */
     plannedFutureRemittances: number;
-    /** What business reserves must still fund. 0 when funded through payroll. */
+    /** What business reserves must still fund. 0 when assigned to payroll. */
     reserveNeed: number;
-    /** Not covered by payments, cash reserved or anticipated reserves. */
+    /**
+     * Not covered by payments, cash reserved, anticipated reserves or
+     * achievable payroll withholding. Under the election this is the part of
+     * the assigned amount the remaining paychecks cannot carry.
+     */
     unfunded: number;
+    /** The user elected to fund business tax through payroll (an assignment, not coverage). */
+    payrollElected: boolean;
+    /** Business tax ASSIGNED to payroll by the election (0 otherwise). */
+    assignedToPayroll: number;
+    /** Part of the assigned amount remaining paychecks can realistically withhold. */
+    achievableThroughPayroll: number;
+    /** Part already covered by withholding planned at current payroll settings. */
+    coveredByPlannedWithholding: number;
+    /** True only when the election is on AND the whole assigned amount is achievable. */
     fundedThroughPayroll: boolean;
   };
 
@@ -425,7 +468,15 @@ export function buildFederalFundingPlan(input: FederalFundingPlanInput): Federal
 
   // ── Business channel ──
   const businessRemainingAfterCash = Math.max(0, round2(businessUncoveredAfterEst - businessCashReserved));
-  const businessFundedThroughPayroll = elected ? businessRemainingAfterCash : 0;
+  // The election ASSIGNS the remaining business tax to payroll. It is only
+  // funded to the extent the paychecks still ahead can carry it: payroll's own
+  // obligation (wages + other income) uses the available room first.
+  const assignedToPayroll = elected ? businessRemainingAfterCash : 0;
+  const payrollOwnGap = Math.max(0, round2(payrollUncoveredAfterDirect - estPayroll - payrollReserveCredit));
+  const capacity = input.payrollAdditionalCapacity == null ? null : round2(pos(input.payrollAdditionalCapacity));
+  const businessFundedThroughPayroll =
+    capacity == null ? assignedToPayroll : Math.min(assignedToPayroll, Math.max(0, round2(capacity - payrollOwnGap)));
+  const assignedUnfunded = round2(assignedToPayroll - businessFundedThroughPayroll);
   const anticipatedFutureReserves = elected
     ? 0
     : Math.min(
@@ -433,7 +484,7 @@ export function buildFederalFundingPlan(input: FederalFundingPlanInput): Federal
         businessRemainingAfterCash,
       );
   const reserveNeed = elected ? 0 : businessRemainingAfterCash;
-  const businessUnfunded = elected ? 0 : round2(businessRemainingAfterCash - anticipatedFutureReserves);
+  const businessUnfunded = elected ? assignedUnfunded : round2(businessRemainingAfterCash - anticipatedFutureReserves);
 
   // ── Payroll channel ──
   const payrollObligation = round2(payrollOwn + businessFundedThroughPayroll);
@@ -474,7 +525,15 @@ export function buildFederalFundingPlan(input: FederalFundingPlanInput): Federal
       plannedFutureRemittances: round2(businessAllocated - estBusiness),
       reserveNeed,
       unfunded: businessUnfunded,
-      fundedThroughPayroll: elected,
+      payrollElected: elected,
+      assignedToPayroll,
+      achievableThroughPayroll: businessFundedThroughPayroll,
+      // Withholding at current settings beyond payroll's own obligation.
+      coveredByPlannedWithholding: Math.min(
+        businessFundedThroughPayroll,
+        Math.max(0, round2(payrollDirect + estPayroll + payrollReserveCredit + step4c - payrollOwn)),
+      ),
+      fundedThroughPayroll: elected && assignedUnfunded <= 0.005,
     },
     actualPayments,
     actualPaymentBalance,

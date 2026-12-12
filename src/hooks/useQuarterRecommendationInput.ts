@@ -35,7 +35,7 @@ import {
   fsaConfigsByStream,
 } from "@/hooks/useProjectedIncome";
 import type { QuarterRecommendationInput } from "@/lib/quarterRecommendation";
-import { excludeIncomeEntriesLinkedToTransaction } from "@/lib/taxRecommendationContext";
+import { excludeIncomeEntriesLinkedToTransaction, projectWithReplacementScope } from "@/lib/taxRecommendationContext";
 import { computeFutureOccurrenceOrdinaryCoverage } from "@/lib/canonicalEventRecommendation";
 import { createSettledHold, type InputReadiness } from "@/lib/inputReadiness";
 import { buildPaymentsByJurisdiction } from "@/lib/federalCoverage";
@@ -146,20 +146,31 @@ export function useQuarterRecommendationInput(
   const companies = companyContext?.companies;
   const projectedPaychecks = useMemo(
     () =>
-      generateProjectedPaychecks(
-        streams || [],
-        bonuses || [],
-        incomeEntries,
-        overrides || [],
-        plannerConversions || [],
-        businessTxsForMatching,
-        undefined,
-        closureLookup,
-        undefined,
-        fsaConfigsByStream(streams || [], companies || []),
-        taxYear,
+      // Same replacement scope as the estimate: the record being edited does
+      // not hold its planned occurrence out of the quarter context.
+      projectWithReplacementScope(
+        {
+          incomeEntries: incomeEntries || [],
+          transactions: businessTxsForMatching,
+          plannerConversions: plannerConversions || [],
+        },
+        excludeTransactionId,
+        (matching) =>
+          generateProjectedPaychecks(
+            streams || [],
+            bonuses || [],
+            matching.incomeEntries,
+            overrides || [],
+            matching.plannerConversions,
+            matching.transactions,
+            undefined,
+            closureLookup,
+            undefined,
+            fsaConfigsByStream(streams || [], companies || []),
+            taxYear,
+          ),
       ),
-    [streams, bonuses, incomeEntries, overrides, plannerConversions, businessTxsForMatching, closureLookup, companies, taxYear],
+    [streams, bonuses, incomeEntries, overrides, plannerConversions, businessTxsForMatching, closureLookup, companies, taxYear, excludeTransactionId],
   );
 
   const manualSavings = useMemo(

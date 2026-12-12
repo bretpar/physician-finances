@@ -1126,7 +1126,7 @@ export default function W4PaycheckAdjustmentCard() {
                 </Label>
                 <p className="text-xs text-muted-foreground mt-0.5">
                   {fundBusinessTaxThroughPayroll
-                    ? "On: your W-4 amounts also cover federal tax on business income. Business reserve suggestions then cover only state business tax, so the same tax is never requested twice."
+                    ? "On: federal tax on business income is assigned to your W-4 amounts, as far as your remaining paychecks can carry it. Business reserve suggestions then cover only state business tax, so the same tax is never requested twice."
                     : "Off: your W-4 covers tax on wages and other income only. Federal tax on business income is funded by your business reserves and estimated payments."}
                 </p>
               </div>
@@ -1143,6 +1143,17 @@ export default function W4PaycheckAdjustmentCard() {
             <p className="text-xs text-foreground rounded-md border border-warning/40 bg-warning/10 p-2" data-testid="w4-business-unfunded">
               {fmtCents(federalFunding.business.unfunded)} of federal tax on business income is not yet
               covered by payments, cash reserved or planned reserves. It is not included in your W-4 amounts.
+            </p>
+          )}
+          {fundBusinessTaxThroughPayroll && federalFunding.business.unfunded > 0.005 && (
+            <p className="text-xs text-foreground rounded-md border border-warning/40 bg-warning/10 p-2" data-testid="w4-business-unfunded-payroll">
+              {fmtCents(federalFunding.business.unfunded)} of federal tax on business income is assigned to
+              your W-4 withholding but is not funded:{" "}
+              {federalFunding.business.achievableThroughPayroll > 0.005
+                ? "your remaining paychecks can't realistically withhold that much."
+                : "there are no remaining paychecks to withhold it from."}{" "}
+              It is not included in your W-4 amounts or in your business reserve suggestions, so plan an
+              estimated payment or savings for it.
             </p>
           )}
 
@@ -1233,7 +1244,13 @@ export default function W4PaycheckAdjustmentCard() {
                   {fundBusinessTaxThroughPayroll && federalFunding.business.obligation > 0 && (
                     <Row
                       label="Business share already paid or reserved"
-                      value={`− ${fmtCents(federalFunding.business.obligation - federalFunding.payroll.businessFundedThroughPayroll)}`}
+                      value={`− ${fmtCents(federalFunding.business.obligation - federalFunding.business.assignedToPayroll)}`}
+                    />
+                  )}
+                  {fundBusinessTaxThroughPayroll && federalFunding.business.unfunded > 0.005 && (
+                    <Row
+                      label="Business share payroll can't cover (not funded)"
+                      value={`− ${fmtCents(federalFunding.business.unfunded)}`}
                     />
                   )}
                   <div className="my-1 border-t border-border" />
@@ -1267,7 +1284,15 @@ export default function W4PaycheckAdjustmentCard() {
                     <RowSmall label="Federal estimated payments made" value={`− ${fmtCents(federalFunding.business.estimatedPaymentCredit)}`} />
                     <RowSmall label="Cash reserved (not yet paid)" value={`− ${fmtCents(federalFunding.business.cashReserved)}`} />
                     {fundBusinessTaxThroughPayroll ? (
-                      <RowSmall label="Funded through W-4 withholding" value={`− ${fmtCents(federalFunding.payroll.businessFundedThroughPayroll)}`} />
+                      <>
+                        <RowSmall label="Assigned to W-4 withholding" value={fmtCents(federalFunding.business.assignedToPayroll)} />
+                        <RowSmall label="Covered by withholding already planned" value={`− ${fmtCents(federalFunding.business.coveredByPlannedWithholding)}`} />
+                        <RowSmall
+                          label="Needs the W-4 change above"
+                          value={`− ${fmtCents(Math.max(0, federalFunding.business.achievableThroughPayroll - federalFunding.business.coveredByPlannedWithholding))}`}
+                        />
+                        <RowSmall label="Not funded (paychecks can't cover it)" value={fmtCents(federalFunding.business.unfunded)} />
+                      </>
                     ) : (
                       <>
                         <RowSmall label="Planned reserves from future business income" value={`− ${fmtCents(federalFunding.business.anticipatedFutureReserves)}`} />

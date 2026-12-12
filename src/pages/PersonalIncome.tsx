@@ -223,8 +223,8 @@ function applyCompanyRoleOverride(
 }
 const isStockType = (t: string) => t === "short_term_gain" || t === "long_term_gain";
 
-const STATUS_ICON = { ahead: TrendingUp, on_track: Minus, behind: TrendingDown };
-const STATUS_LABEL = { ahead: "Ahead", on_track: "On Track", behind: "Behind" };
+const STATUS_ICON = { ahead: TrendingUp, on_track: Minus, behind: TrendingDown, unavailable: Minus };
+const STATUS_LABEL = { ahead: "Ahead", on_track: "On Track", behind: "Behind", unavailable: "Not calculated" };
 
 const fsaFormTotal = (f: Pick<FormState, "fsa_health" | "fsa_dependent_care" | "fsa_limited_purpose">) =>
   fsaTotal({ health: Number(f.fsa_health) || 0, dependent_care: Number(f.fsa_dependent_care) || 0, limited_purpose: Number(f.fsa_limited_purpose) || 0 });
@@ -690,6 +690,10 @@ export default function PersonalIncome() {
    * liability: annual W-4 Step 4(c) extra withholding, or per-paycheck savings.
    * Never both — that would fund the same tax twice.
    */
+  const selectedEmployerName = useMemo(() => {
+    const c = form.source_id ? companies.find((x) => x.id === form.source_id) : undefined;
+    return c ? (c.nickname?.trim() || c.name?.trim() || "") : "";
+  }, [form.source_id, companies]);
   const w2Guide = useMemo(() => resolveW2PaycheckGuide({
     method: taxSettings?.w2PaycheckRecMethod ?? "annual_w4",
     isW2: isW2Type(form.income_type),
@@ -697,10 +701,13 @@ export default function PersonalIncome() {
     signedAnnualGap: w4.signedAnnualGap ?? 0,
     excludedUnclassifiedPayments: w4.excludedUnclassifiedPayments,
     employerName: form.source_name || "",
+    // A saved employer is identified by its linked id (the name field is empty then).
+    employerCompanyId: form.source_id || null,
+    employerCompanyName: selectedEmployerName,
     allocations: (w4.allocations ?? []) as any[],
     rows: (w4.effectiveRows ?? []) as any[],
     normalize: normalizeEmployerName,
-  }), [form.income_type, form.source_name, taxSettings?.w2PaycheckRecMethod, w4.status, w4.allocations, w4.effectiveRows, w4.signedAnnualGap, w4.excludedUnclassifiedPayments]);
+  }), [form.income_type, form.source_name, form.source_id, selectedEmployerName, taxSettings?.w2PaycheckRecMethod, w4.status, w4.allocations, w4.effectiveRows, w4.signedAnnualGap, w4.excludedUnclassifiedPayments]);
   // Guidance is withheld until every saved input has loaded successfully.
   const guidanceBlocked = estimateLoading || estimateUnavailable;
 
@@ -834,7 +841,7 @@ export default function PersonalIncome() {
         status: "received",
         additional_tax_reserve: num(form.additional_tax_reserve),
         // Records that failed to load never overwrite a saved recommendation with zeros.
-        ...recommendationSnapshotFields(rec, { keepSaved: !!editingId && saveRec.status !== "ready" }),
+        ...recommendationSnapshotFields(rec, { keepSaved: !!editingId && saveRec.status !== "ready", unavailable: saveRec.status !== "ready" }),
       },
       recommendation: rec,
     };

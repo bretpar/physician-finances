@@ -71,6 +71,8 @@ export interface IncomeRecommendation {
   creditedStateWithholding: number;
   /** Federal income-tax withholding credited (FICA excluded). */
   creditedFederalWithholding: number;
+  /** Federal part of this event assigned to paycheck withholding (payroll election); 0 otherwise. */
+  fundedThroughPayroll: number;
 }
 
 interface RecommendationInput {
@@ -247,6 +249,7 @@ export function useIncomeRecommendation(options: IncomeRecommendationOptions = {
         fundedByAnnualW4: canonical.fundedByAnnualW4,
         creditedStateWithholding: canonical.creditedStateWithholding,
         creditedFederalWithholding: canonical.creditedFederalWithholding,
+        fundedThroughPayroll: canonical.fundedThroughPayroll,
         projectedEventsBeforeDeadline: catchUpContext.remainingOpportunities,
         confidence: "high",
         spreadExplanation,
@@ -267,23 +270,45 @@ export function useIncomeRecommendation(options: IncomeRecommendationOptions = {
   };
 }
 
+/** Stored when no recommendation could be calculated at save time. */
+export const RECOMMENDATION_STATUS_UNAVAILABLE = "unavailable" as const;
+export type RecommendationSnapshotStatus = RecommendationStatus | typeof RECOMMENDATION_STATUS_UNAVAILABLE;
+
+/** True for a saved row whose recommendation was never calculated. */
+export function isUnavailableRecommendationSnapshot(
+  row: { recommendation_status?: string | null } | null | undefined,
+): boolean {
+  return row?.recommendation_status === RECOMMENDATION_STATUS_UNAVAILABLE;
+}
+
 /**
  * Recommendation fields stored with a saved income entry.
  *
- * When no recommendation could be calculated because saved records were still
- * loading or failed to load, an EDIT keeps the values already saved on the
- * record (nothing is written) instead of overwriting them with zeros.
+ * The record itself can always be saved. When no recommendation could be
+ * calculated because saved records were still loading or failed to load:
+ *  - an EDIT keeps the values already saved on the record (nothing is written);
+ *  - a NEW record stores the explicit `unavailable` status — never a
+ *    calculated $0 / on_track, which would read as "nothing to set aside".
+ * A calculated recommendation, including a genuine $0, is stored as is.
  */
 export function recommendationSnapshotFields(
   rec: IncomeRecommendation | null,
-  opts: { keepSaved: boolean },
+  opts: { keepSaved: boolean; unavailable?: boolean },
 ): {
   base_tax_estimate?: number;
   dynamic_tax_recommendation?: number;
   quarterly_adjustment_amount?: number;
-  recommendation_status?: RecommendationStatus;
+  recommendation_status?: RecommendationSnapshotStatus;
 } {
   if (!rec && opts.keepSaved) return {};
+  if (!rec && opts.unavailable) {
+    return {
+      base_tax_estimate: 0,
+      dynamic_tax_recommendation: 0,
+      quarterly_adjustment_amount: 0,
+      recommendation_status: RECOMMENDATION_STATUS_UNAVAILABLE,
+    };
+  }
   return {
     base_tax_estimate: rec?.baseTaxEstimate || 0,
     dynamic_tax_recommendation: rec?.dynamicTaxRecommendation || 0,

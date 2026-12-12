@@ -35,6 +35,7 @@ import { getFederalIncomeTaxWithheld } from "@/lib/federalWithholding";
 import { getCanonicalBucketRatePct, buildAllocationFromEstimate } from "@/lib/canonicalEventRecommendation";
 import {
   buildFederalFundingPlan,
+  payrollWithholdingCapacity,
   type FederalFundingPlan,
 } from "@/lib/sourceFundingPlan";
 import {
@@ -49,6 +50,7 @@ import {
   allocateStableW4Targets,
   summarizeW4Allocation,
   resolveCurrentExtraW4,
+  W4_PRACTICAL_WITHHOLDING_SHARE,
   type W4AllocationSummary,
   type EmployerW4Recommendation,
 } from "@/lib/w4CurrentWithholding";
@@ -665,6 +667,8 @@ export function useW4Calculation(): W4CalculationResult {
     personalStateTaxGross: Number(selectedEstimate?.personalStateTaxGross ?? 0),
     businessStateTaxGross: Number(selectedEstimate?.businessStateTaxGross ?? 0),
     fundBusinessThroughPayroll: fundBusinessTaxThroughPayroll,
+    // Room the remaining eligible paychecks have for extra withholding; 0 when none is left.
+    payrollAdditionalCapacity: payrollWithholdingCapacity(effectiveRows as any[], W4_PRACTICAL_WITHHOLDING_SHARE),
   });
 
   const projectedTotalTax = federalFunding.liability.total;

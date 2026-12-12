@@ -219,6 +219,11 @@ export interface QuarterRecommendation {
    * classification instead of falling back to generic catch-up copy.
    */
   baselineQuarterTarget: number;
+  /**
+   * In-quarter income rows saved while records were unavailable. They carry no
+   * recommendation and are left out of compliance — not counted as followed.
+   */
+  unavailableRecommendationCount: number;
 
   // ── Legacy duplicate fields kept for older callers ────────────────────────
   /** @deprecated split into paidFromWithholding. */
@@ -616,12 +621,19 @@ export function buildQuarterRecommendation(
   // every prior recommendation reads "estimate increased" instead of "behind".
   const complianceRows: Array<{ id?: string | null; recommended: number; satisfied: number }> = [];
   const seenComplianceIds = new Set<string>();
+  let unavailableRecommendationCount = 0;
   for (const e of [...incomeEntries, ...personalEntries] as any[]) {
     if (e?.id) {
       if (seenComplianceIds.has(e.id)) continue;
       seenComplianceIds.add(e.id);
     }
     if (!inWin(e?.income_date)) continue;
+    // Saved while records were unavailable: no recommendation was ever
+    // calculated, so the row is neither followed nor missed — it is left out.
+    if (e?.recommendation_status === "unavailable") {
+      unavailableRecommendationCount += 1;
+      continue;
+    }
     const recommended = Math.max(0, Number(e?.dynamic_tax_recommendation || 0));
     if (recommended <= 0) continue;
     const tx = e?.linked_transaction_id ? liveTxById.get(e.linked_transaction_id) : undefined;
@@ -751,6 +763,7 @@ export function buildQuarterRecommendation(
     statusHeadline: catchUp.statusHeadline,
     statusDetail: catchUp.statusDetail,
     baselineQuarterTarget: round2(baselineQuarterTarget),
+    unavailableRecommendationCount,
     expectedOrdinaryCoverage,
     estimatedPaymentsThisQuarter: estimatedPaymentsMade,
   };

@@ -114,12 +114,20 @@ export function resolveW2PaycheckGuide(input: {
   status: W4GuideStatus;
   signedAnnualGap: number;
   excludedUnclassifiedPayments?: number;
-  /** Employer chosen on the paycheck form ("" when none). */
+  /** Employer name typed on the paycheck form ("" when none or when a saved employer is selected). */
   employerName: string;
+  /**
+   * Saved employer selected on the form (its company record id). This is the
+   * employer's identity: when set, the guide shows that employer only,
+   * whatever the free-text name holds.
+   */
+  employerCompanyId?: string | null;
+  /** Name of the selected saved employer — used only when no calculation row carries its id. */
+  employerCompanyName?: string | null;
   /** Employers with at least one eligible paycheck left. */
-  allocations: ReadonlyArray<{ company?: string | null; employerName?: string | null; step4cPerPaycheck?: number; remainingPaychecks?: number }>;
+  allocations: ReadonlyArray<{ company?: string | null; employerName?: string | null; companyId?: string | null; step4cPerPaycheck?: number; remainingPaychecks?: number }>;
   /** Every W-2 employer the calculation knows, including ones with no paychecks left. */
-  rows: ReadonlyArray<{ company?: string | null; remainingPaychecks?: number; awaitingRecordPaychecks?: number }>;
+  rows: ReadonlyArray<{ company?: string | null; companyId?: string | null; remainingPaychecks?: number; awaitingRecordPaychecks?: number }>;
   normalize: (name: string) => string;
 }): W2PaycheckGuide | null {
   if (!input.isW2 || input.method === "paycheck_target") return null;
@@ -133,21 +141,33 @@ export function resolveW2PaycheckGuide(input: {
     return { kind: "single", display: decideW2PaycheckRecDisplay({ ...base, extraPerPaycheck: 0 })! };
   }
   const nameOf = (a: { company?: string | null; employerName?: string | null }) => String(a.employerName ?? a.company ?? "");
-  const key = input.normalize(input.employerName || "");
+  const single = (a: { step4cPerPaycheck?: number }): W2PaycheckGuide => ({
+    kind: "single",
+    display: decideW2PaycheckRecDisplay({ ...base, extraPerPaycheck: Number(a.step4cPerPaycheck) || 0 })!,
+  });
+  const noPaychecks = (r: { company?: string | null; awaitingRecordPaychecks?: number }, fallbackName: string): W2PaycheckGuide => ({
+    kind: "no_paychecks",
+    employer: String(r.company ?? fallbackName),
+    // Planned paychecks whose date passed unrecorded: not "nothing left".
+    awaitingRecordPaychecks: Math.max(0, Math.floor(Number(r.awaitingRecordPaychecks) || 0)),
+  });
+
+  // 1) Linked employer id — the selected employer's own recommendation only.
+  const companyId = input.employerCompanyId || null;
+  if (companyId) {
+    const match = input.allocations.find((a) => a.companyId === companyId);
+    if (match) return single(match);
+    const row = input.rows.find((r) => r.companyId === companyId);
+    if (row) return noPaychecks(row, input.employerCompanyName || input.employerName);
+  }
+  // 2) Name: the typed name, or the selected employer's name when no row carries its id.
+  const selectedName = (companyId ? input.employerCompanyName : null) || input.employerName || "";
+  const key = input.normalize(selectedName);
   if (key) {
     const match = input.allocations.find((a) => input.normalize(nameOf(a)) === key);
-    if (match) {
-      return { kind: "single", display: decideW2PaycheckRecDisplay({ ...base, extraPerPaycheck: Number(match.step4cPerPaycheck) || 0 })! };
-    }
+    if (match) return single(match);
     const row = input.rows.find((r) => input.normalize(String(r.company ?? "")) === key);
-    if (row) {
-      return {
-        kind: "no_paychecks",
-        employer: String(row.company ?? input.employerName),
-        // Planned paychecks whose date passed unrecorded: not "nothing left".
-        awaitingRecordPaychecks: Math.max(0, Math.floor(Number(row.awaitingRecordPaychecks) || 0)),
-      };
-    }
+    if (row) return noPaychecks(row, selectedName);
   }
   const employers = input.allocations
     .filter((a) => (Number(a.remainingPaychecks) || 0) > 0)

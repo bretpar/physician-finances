@@ -47,3 +47,107 @@ export function excludeIncomeEntriesLinkedToTransaction<E extends object>(
   });
 }
 
+
+/**
+ * Planner matching inputs for an edit (replacement) context.
+ *
+ * The saved paycheck being edited is removed from the tax aggregate while its
+ * draft is priced. Unless the SAME record is also removed from the Planner
+ * matching inputs, it keeps the planned occurrence it was recorded from marked
+ * as matched/converted, so that occurrence drops out of the forecast too: the
+ * paycheck's income vanishes from its own pricing and reopening a saved
+ * paycheck prices lower than the preview did. Releasing the record here puts
+ * the forecast back in the state the Add preview priced from — the income is
+ * counted once, as the planned occurrence.
+ *
+ * Only the edited record's own links are released; every other entry,
+ * transaction and conversion keeps its matching relationship. Nothing saved
+ * is changed — these are in-memory inputs.
+ */
+export function scopePlannerMatchingForReplacement<
+  E extends object,
+  T extends { id: string },
+  C extends object,
+>(
+  inputs: {
+    incomeEntries: readonly E[];
+    transactions: readonly T[];
+    plannerConversions: readonly C[];
+  },
+  transactionId?: string | null,
+): { incomeEntries: E[]; transactions: T[]; plannerConversions: C[] } {
+  if (!transactionId) {
+    return {
+      incomeEntries: [...inputs.incomeEntries],
+      transactions: [...inputs.transactions],
+      plannerConversions: [...inputs.plannerConversions],
+    };
+  }
+  const releasedIds = new Set<string>([transactionId]);
+  const releasedConversionIds = new Set<string>();
+  const note = (row: object) => {
+    const r = row as { id?: string | null; origin_planner_conversion_id?: string | null };
+    if (r.id) releasedIds.add(r.id);
+    if (r.origin_planner_conversion_id) releasedConversionIds.add(r.origin_planner_conversion_id);
+  };
+  const incomeEntries = inputs.incomeEntries.filter((entry) => {
+    const e = entry as { id?: string | null; linked_transaction_id?: string | null };
+    const edited = e.id === transactionId || e.linked_transaction_id === transactionId;
+    if (edited) note(entry);
+    return !edited;
+  });
+  const transactions = inputs.transactions.filter((tx) => {
+    const edited = tx.id === transactionId;
+    if (edited) note(tx);
+    return !edited;
+  });
+  const plannerConversions = inputs.plannerConversions.filter((conversion) => {
+    const c = conversion as { id?: string | null; income_entry_id?: string | null; transaction_id?: string | null };
+    return !(
+      (c.id && releasedConversionIds.has(c.id)) ||
+      (c.income_entry_id && releasedIds.has(c.income_entry_id)) ||
+      (c.transaction_id && releasedIds.has(c.transaction_id))
+    );
+  });
+  return { incomeEntries, transactions, plannerConversions };
+}
+
+const RELEASABLE_STATUSES = new Set(["matched", "suggested", "converted"]);
+
+/**
+ * Planned occurrences for an edit (replacement) context.
+ *
+ * `generate` builds the occurrences from a set of matching inputs. With no
+ * record being edited it runs once, unchanged. In an edit it runs on the
+ * scoped inputs (see `scopePlannerMatchingForReplacement`), and an occurrence
+ * that only the edited record was holding — matched, suggested or converted
+ * with the full inputs, unowned once the record is released — stays an active
+ * forecast occurrence whatever its date. Otherwise a paycheck reopened the day
+ * after it was saved would find its occurrence overdue and lose its own
+ * income from the forecast again.
+ */
+export function projectWithReplacementScope<
+  E extends object,
+  T extends { id: string },
+  C extends object,
+  P extends { date: string; streamId?: string | null; bonusEventId?: string | null; matchStatus: string },
+>(
+  inputs: { incomeEntries: readonly E[]; transactions: readonly T[]; plannerConversions: readonly C[] },
+  transactionId: string | null | undefined,
+  generate: (scoped: { incomeEntries: E[]; transactions: T[]; plannerConversions: C[] }) => P[],
+): P[] {
+  const scoped = generate(scopePlannerMatchingForReplacement(inputs, transactionId));
+  if (!transactionId) return scoped;
+  const keyOf = (p: P) => `${p.streamId ?? ""}|${p.bonusEventId ?? ""}|${p.date}`;
+  const heldByKey = new Map<string, number>();
+  for (const p of generate(scopePlannerMatchingForReplacement(inputs, null))) {
+    if (RELEASABLE_STATUSES.has(p.matchStatus)) heldByKey.set(keyOf(p), (heldByKey.get(keyOf(p)) ?? 0) + 1);
+  }
+  return scoped.map((p) => {
+    if (p.matchStatus !== "past_due") return p;
+    const held = heldByKey.get(keyOf(p)) ?? 0;
+    if (held <= 0) return p;
+    heldByKey.set(keyOf(p), held - 1);
+    return { ...p, matchStatus: "active" };
+  });
+}
