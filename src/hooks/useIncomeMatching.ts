@@ -705,8 +705,8 @@ export function useConfirmDepositAllocation() {
         })),
       });
       if (error) {
-        if (error.code === "PGRST202" || /could not find the function/i.test(String(error.message || ""))) {
-          throw new Error("Combined payments need a pending database update before they can be saved. Nothing was changed.");
+        if (error.code === "PGRST202" || error.code === "42883" || /could not find the function|does not exist/i.test(String(error.message || ""))) {
+          throw new Error("Combined payments are temporarily unavailable while an update is being completed. Nothing was changed — please try again later.");
         }
         throw friendlyLinkError(error);
       }

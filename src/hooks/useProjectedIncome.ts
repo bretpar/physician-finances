@@ -1268,6 +1268,8 @@ export function useManualPlannerConvert() {
             include_in_tax_estimate: true,
             include_in_cash_flow: false,
             status: "received",
+            // Planner estimate: provisional until Confirm Payroll Details.
+            needs_review: true,
             notes: `From planner${input.isBonus ? " (bonus)" : ""}`,
             origin_type: "planner_converted",
             origin_planner_conversion_id: conversionId,
@@ -1394,6 +1396,8 @@ export function useManualPlannerConvert() {
       qc.invalidateQueries({ queryKey: ["transactions"] });
       qc.invalidateQueries({ queryKey: ["match-groups"] });
       qc.invalidateQueries({ queryKey: ["transaction-links"] });
+      qc.invalidateQueries({ queryKey: ["tax_estimate"] });
+      qc.invalidateQueries({ queryKey: ["dashboard_summary"] });
       if (res?.alreadyExisted) toast.info("This planned income is already recorded in your ledger.");
       else toast.success("Converted to ledger");
     },

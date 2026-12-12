@@ -5,7 +5,7 @@
 -- ── 0. Inspect existing records before enforcing anything ──────────────────
 DO $$
 DECLARE
-  v_owner int; v_nonpos int; v_dupe int; v_over int; v_tl_owner int;
+  v_owner int; v_nonpos int; v_dupe int; v_over int; v_tl_owner int; v_raw_over int;
 BEGIN
   SELECT count(*) INTO v_owner
     FROM public.income_entry_links l
@@ -36,9 +36,22 @@ BEGIN
    WHERE l.status = 'linked'
      AND ((a.id IS NOT NULL AND NOT (a.user_id = l.user_id OR (l.organization_id IS NOT NULL AND a.organization_id = l.organization_id)))
        OR (b.id IS NOT NULL AND NOT (b.user_id = l.user_id OR (l.organization_id IS NOT NULL AND b.organization_id = l.organization_id))));
-  IF v_owner + v_nonpos + v_dupe + v_over + v_tl_owner > 0 THEN
-    RAISE EXCEPTION 'Existing link records conflict with the new rules (ownership %, non-positive allocations %, duplicate pairs %, over-allocated deposits %, payment-link ownership %). Nothing was changed; review them first.',
-      v_owner, v_nonpos, v_dupe, v_over, v_tl_owner;
+  -- The same limit measured against the raw bank transaction: every ledger
+  -- row made from one bank deposit shares that deposit's amount.
+  SELECT count(*) INTO v_raw_over FROM (
+    SELECT p.id
+      FROM public.income_entry_links l
+      JOIN public.income_entries m ON m.id = l.merged_entry_id
+      JOIN public.plaid_transactions p ON p.id = public.raw_plaid_identity(m.linked_transaction_id)
+     WHERE l.status = 'linked'
+       AND m.linked_transaction_id IS NOT NULL
+       AND EXISTS (SELECT 1 FROM public.income_entries c WHERE c.id = l.canonical_entry_id)
+     GROUP BY p.id, p.amount
+    HAVING abs(p.amount) > 0
+       AND round(sum(COALESCE(l.allocated_amount, abs(p.amount))) * 100) > round(abs(p.amount) * 100)) r;
+  IF v_owner + v_nonpos + v_dupe + v_over + v_tl_owner + v_raw_over > 0 THEN
+    RAISE EXCEPTION 'Existing link records conflict with the new rules (ownership %, non-positive allocations %, duplicate pairs %, over-allocated deposits %, payment-link ownership %, over-allocated bank transactions %). Nothing was changed; review them first.',
+      v_owner, v_nonpos, v_dupe, v_over, v_tl_owner, v_raw_over;
   END IF;
 END $$;
 
@@ -263,6 +276,9 @@ AS $$
 DECLARE
   v_deposit numeric;
   v_other numeric;
+  v_link uuid;
+  v_raw uuid;
+  v_raw_amount numeric;
 BEGIN
   IF NEW.status <> 'linked' THEN
     RETURN NEW;
@@ -276,8 +292,9 @@ BEGIN
   END IF;
 
   -- Row lock on the deposit serializes concurrent claims on it.
-  SELECT abs(COALESCE(NULLIF(e.deposited_amount, 0), NULLIF(e.gross_amount, 0), e.paycheck_amount, 0))
-    INTO v_deposit
+  SELECT abs(COALESCE(NULLIF(e.deposited_amount, 0), NULLIF(e.gross_amount, 0), e.paycheck_amount, 0)),
+         e.linked_transaction_id
+    INTO v_deposit, v_link
     FROM public.income_entries e
    WHERE e.id = NEW.merged_entry_id
    FOR UPDATE;
@@ -286,15 +303,36 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  -- The limit belongs to the underlying bank transaction, not to one ledger
+  -- row: every ledger row made from the same raw deposit shares its amount.
+  IF v_link IS NOT NULL THEN
+    v_raw := public.raw_plaid_identity(v_link);
+  END IF;
+  IF v_raw IS NOT NULL THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended(v_raw::text, 0));
+    SELECT abs(p.amount) INTO v_raw_amount FROM public.plaid_transactions p WHERE p.id = v_raw;
+    IF v_raw_amount IS NOT NULL AND v_raw_amount > 0 THEN
+      v_deposit := v_raw_amount;
+    END IF;
+  END IF;
+
   IF NEW.allocated_amount IS NOT NULL AND v_deposit <= 0 THEN
     RAISE EXCEPTION 'allocations exceed the deposit amount' USING ERRCODE = '23514';
   END IF;
 
   SELECT COALESCE(SUM(COALESCE(l.allocated_amount, v_deposit)), 0) INTO v_other
     FROM public.income_entry_links l
+    JOIN public.income_entries m ON m.id = l.merged_entry_id
    WHERE l.status = 'linked'
-     AND l.merged_entry_id = NEW.merged_entry_id
      AND l.id IS DISTINCT FROM NEW.id
+     AND (
+       l.merged_entry_id = NEW.merged_entry_id
+       OR (v_raw IS NOT NULL
+           -- Only the owner's own claims count: another account can never block.
+           AND public.link_record_owned(NEW.user_id, NEW.organization_id, m.user_id, m.organization_id)
+           AND (m.linked_transaction_id = v_raw
+                OR m.linked_transaction_id IN (SELECT t.id FROM public.transactions t WHERE t.plaid_transaction_ref = v_raw)))
+     )
      -- A link whose paycheck was deleted is stale and never blocks.
      AND EXISTS (SELECT 1 FROM public.income_entries c WHERE c.id = l.canonical_entry_id);
 
@@ -335,6 +373,7 @@ DECLARE
   v_conv public.planner_conversions%ROWTYPE;
   v_has_conv boolean;
   v_dep_cents bigint;
+  v_raw_cents bigint;
   v_total bigint := 0;
   v_item jsonb;
   v_planned jsonb;
@@ -375,6 +414,17 @@ BEGIN
     RAISE EXCEPTION 'This deposit is linked as a record of its own. Unlink it first.' USING ERRCODE = '23505';
   END IF;
   v_dep_cents := round(abs(COALESCE(NULLIF(v_dep.deposited_amount, 0), NULLIF(v_dep.gross_amount, 0), v_dep.paycheck_amount, 0)) * 100);
+  -- When the deposit came from the bank, the raw bank transaction sets the limit.
+  IF v_dep.linked_transaction_id IS NOT NULL THEN
+    SELECT round(abs(p.amount) * 100) INTO v_raw_cents
+      FROM public.plaid_transactions p
+     WHERE p.id = COALESCE(
+       (SELECT t.plaid_transaction_ref FROM public.transactions t WHERE t.id = v_dep.linked_transaction_id),
+       v_dep.linked_transaction_id);
+    IF v_raw_cents IS NOT NULL AND v_raw_cents > 0 THEN
+      v_dep_cents := v_raw_cents;
+    END IF;
+  END IF;
 
   FOR v_item IN SELECT * FROM jsonb_array_elements(_allocations) LOOP
     v_cents := (v_item->>'cents')::bigint;

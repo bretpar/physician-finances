@@ -1013,8 +1013,24 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       const personalLosses = buckets.loss;
       // Federal INCOME TAX withheld only — W-2 SS/Medicare are settled through
       // payroll and must never reduce income-tax liability / projected shortage.
-      const personalFederalWithheld = personal.reduce((s, e) => s + getFederalIncomeTaxWithheld(e as any), 0);
-      const personalStateWithheld = personal.reduce((s, e) => s + Number((e as any).state_withholding || 0), 0);
+      // Unconfirmed Planner estimates saved to a ledger are ANTICIPATED
+      // withholding, never taxes actually paid: their gross stays in income
+      // exactly once, their withholding moves to the projected credit.
+      const confirmedPersonal = personal.filter((e) => !isProvisionalPayroll(e as any));
+      const provisionalPersonal = personal.filter((e) => isProvisionalPayroll(e as any));
+      const provisionalBusinessEntries = selectLinkedEnrichmentEntries(
+        scope.incomeEntries || [],
+        scope.transactions.filter((t) => isProvisionalPayroll(t as any)) as any,
+      );
+      const provisionalFederalWithheld =
+        provisionalPersonal.reduce((s, e) => s + getFederalIncomeTaxWithheld(e as any), 0) +
+        provisionalBusinessEntries.reduce((s, e) => s + getFederalIncomeTaxWithheld(e as any), 0);
+      const provisionalBusinessStateWithheld = provisionalBusinessEntries.reduce((s, e) => s + Number((e as any).state_withholding || 0), 0);
+      const provisionalBusinessFederalWithheld = provisionalBusinessEntries.reduce((s, e) => s + getFederalIncomeTaxWithheld(e as any), 0);
+      const provisionalStateWithheld =
+        provisionalPersonal.reduce((s, e) => s + Number((e as any).state_withholding || 0), 0) + provisionalBusinessStateWithheld;
+      const personalFederalWithheld = confirmedPersonal.reduce((s, e) => s + getFederalIncomeTaxWithheld(e as any), 0);
+      const personalStateWithheld = confirmedPersonal.reduce((s, e) => s + Number((e as any).state_withholding || 0), 0);
       const scopedHsaRows = (hsaRows || []).filter((r) =>
         r.source_type === "individual" && (incomeScope === "actualPlusPlanned" || r.contribution_date <= todayStr),
       );
@@ -1206,8 +1222,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       const businessIncome = canonicalBusiness.grossSE + canonicalBusiness.grossOtherBusiness;
       const seEligibleBusinessIncome = canonicalBusiness.grossSE;
       const businessW2 = canonicalBusiness.grossW2Business;
-      const businessFederalWithheld = canonicalBusiness.businessFederalWithheld;
-      const businessStateWithheld = canonicalBusiness.businessStateWithheld;
+      const businessFederalWithheld = Math.max(0, canonicalBusiness.businessFederalWithheld - provisionalBusinessFederalWithheld);
+      const businessStateWithheld = Math.max(0, canonicalBusiness.businessStateWithheld - provisionalBusinessStateWithheld);
       const businessPreTax = canonicalBusiness.businessPreTax;
       const businessNonW2HsaAboveLine = canonicalBusiness.businessNonW2HsaAboveLine;
       const businessRetirement = canonicalBusiness.businessRetirement;
@@ -1378,6 +1394,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         if (classifyPersonalIncome(e) !== "w2") continue;
         const wages = Math.max(0, Number(e.paycheck_amount || 0) - paycheckSection125(e, isHealthcarePretax(e)));
         const row = medicareEmployer(employerKey(e.source_id, e.company));
+        // Unconfirmed estimate: projected wages, no recorded Medicare credit.
+        if (isProvisionalPayroll(e)) { row.projectedWages += wages; continue; }
         row.actualWages += wages;
         const medicare = Number(e.medicare_withholding || 0);
         if (medicare > 0) { row.actualWagesWithMedicareRecorded += wages; row.actualMedicareWithheld += medicare; }
@@ -1489,8 +1507,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         projectedW2Income: projTotals.w2Income + savedW2Addon.futureGross + onboardingW2Gross,
         projectedSEIncome,
         projectedOtherIncome: projTotals.otherIncome + Math.max(0, projTotals.seIncome - projectedSEIncome),
-        projectedFederalWithheld: projTotals.federalWithheld + savedW2Addon.futureFederalWithheld,
-        projectedStateWithheld: projTotals.stateWithheld,
+        projectedFederalWithheld: projTotals.federalWithheld + savedW2Addon.futureFederalWithheld + provisionalFederalWithheld,
+        projectedStateWithheld: projTotals.stateWithheld + provisionalStateWithheld,
         projectedPreTax: projTotals.preTaxDeductions,
         projectedRetirement: projTotals.retirement401k,
         projectedSeRetirement: (projTotals as any).retirement401kSe ?? 0,
@@ -1513,7 +1531,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           hasFeatureAccess: itemizedDeductionsAllowed,
           stateWithheldEstimate:
             personalStateWithheld + cu.w2.stateWithheld + cu.other.stateWithheld
-            + businessStateWithheld + cu.business.stateWithheld
+            + businessStateWithheld + cu.business.stateWithheld + provisionalStateWithheld
             + (incomeScope === "actualPlusPlanned" ? projTotals.stateWithheld : 0),
         }),
 
