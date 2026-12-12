@@ -8,12 +8,27 @@ import {
   excludeLinkedTransactionForIncomeEntry,
   restoreLinkedTransactionForIncomeEntry,
 } from "@/lib/plaidTransactionExclusion";
+import { expectedNetFromRecord, fromCents, toCents } from "@/lib/depositReconciliation";
 
 export interface IncomeMatchGroupItem {
   itemId: string;
   entry: PersonalIncomeEntry;
-  /** True for the one accounting record the group keeps for this paycheck. */
+  /** True for an accounting record the group keeps (a paycheck, never a bank deposit). */
   isCanonical?: boolean;
+  /**
+   * For a linked bank deposit: each paycheck it pays. `allocated` is the part
+   * of the deposit the user allocated to that paycheck (null = the whole
+   * deposit, the ordinary one-paycheck link).
+   */
+  claims?: IncomeDepositClaim[];
+}
+
+export interface IncomeDepositClaim {
+  linkId: string;
+  canonicalId: string;
+  allocated: number | null;
+  /** Expected net of the paycheck when the allocation was confirmed. */
+  expectedAtAllocation: number | null;
 }
 
 /**
@@ -26,7 +41,7 @@ export function useIncomeMatchGroups() {
     queryFn: async () => {
       const { data: links, error } = await supabase
         .from("income_entry_links")
-        .select("id, linked_group_id, canonical_entry_id, merged_entry_id")
+        .select("*")
         .eq("status", "linked")
         .eq("created_by_user", true);
       if (error) throw error;
@@ -59,6 +74,15 @@ export function useIncomeMatchGroups() {
           seen.add(entry.id);
         }
         map.set(groupId, arr);
+        const depositItem = arr.find((it) => it.entry.id === link.merged_entry_id);
+        if (depositItem && link.canonical_entry_id) {
+          (depositItem.claims ||= []).push({
+            linkId: link.id as string,
+            canonicalId: link.canonical_entry_id as string,
+            allocated: link.allocated_amount == null ? null : Number(link.allocated_amount),
+            expectedAtAllocation: link.allocation_expected_net == null ? null : Number(link.allocation_expected_net),
+          });
+        }
       }
       return map;
     },
@@ -191,6 +215,7 @@ function friendlyLinkError(err: any): Error {
   if (/claimed by a (Personal Income paycheck|Business Activity payment)/i.test(msg)) {
     return new Error("That deposit is already linked to a Business Activity payment. A deposit can be matched on one income page only — unlink it there first.");
   }
+  if (/allocations exceed the deposit amount/i.test(msg)) return new Error("The allocations add up to more than the bank deposit.");
   if (err?.code === "23505" || /already (belongs|claimed|linked)/i.test(msg)) return new Error(DEPOSIT_CLAIMED_MESSAGE);
   return err instanceof Error ? err : new Error(msg || "Could not link entries");
 }
@@ -365,7 +390,9 @@ export function useUnlinkIncomeMatchGroupItem() {
           .eq("linked_group_id", groupId)
           .eq("created_by_user", true);
       } else {
-        removedIds = [itemId];
+        // The entry itself, plus anything only it was holding in the group
+        // (e.g. a deposit linked solely to a paycheck that is leaving).
+        removedIds = Array.from(new Set([itemId, ...participantIds.filter((id) => !remainingIds.includes(id))]));
       }
 
       if (removedIds.length === 0) return;
@@ -604,4 +631,179 @@ export function isReleasedIncomeDeposit(e: PersonalIncomeEntry): boolean {
     !!(e as any).needs_review &&
     isImportedCashIncomeRow(e)
   );
+}
+
+/**
+ * Confirm how ONE bank deposit is split across several paychecks (for example
+ * a regular paycheck and a bonus paid together), or correct a split confirmed
+ * earlier. Reuses the ordinary link rows: the deposit is linked to every
+ * selected paycheck inside one group and each link carries its allocated part.
+ *
+ * Paychecks are never merged, recreated or edited: gross pay, Net Received,
+ * withholding, deductions, retirement and reserves stay exactly as saved. A
+ * paycheck whose allocated cash differs from its expected net is only flagged
+ * for review of its payroll breakdown.
+ */
+export function useConfirmDepositAllocation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ depositEntryId, allocations }: {
+      depositEntryId: string;
+      allocations: Array<{ entryId: string; cents: number }>;
+    }) => {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) throw new Error("Not authenticated");
+      const orgId = await getUserOrgId();
+
+      const targetIds = allocations.map((a) => a.entryId);
+      if (targetIds.length === 0) throw new Error("Select at least one paycheck.");
+      if (new Set(targetIds).size !== targetIds.length) throw new Error("A paycheck can only be listed once.");
+      if (allocations.some((a) => !Number.isInteger(a.cents) || a.cents <= 0)) {
+        throw new Error("Each allocation must be more than $0.");
+      }
+
+      const { data: rows, error } = await supabase
+        .from("income_entries")
+        .select("*")
+        .in("id", [depositEntryId, ...targetIds]);
+      if (error) throw error;
+      const byId = new Map<string, PersonalIncomeEntry>(((rows || []) as any[]).map((r) => [r.id as string, r as PersonalIncomeEntry]));
+      const deposit = byId.get(depositEntryId);
+      if (!deposit || !isImportedCashIncomeRow(deposit)) throw new Error("That bank deposit is no longer available. Please refresh.");
+      const depositCents = toCents(Math.abs(
+        Number((deposit as any).deposited_amount) || Number(deposit.gross_amount) || Number((deposit as any).paycheck_amount) || 0,
+      ));
+      const totalCents = allocations.reduce((s, a) => s + a.cents, 0);
+      if (totalCents > depositCents) throw new Error("The allocations add up to more than the bank deposit.");
+      for (const id of targetIds) {
+        const t = byId.get(id);
+        if (!t) throw new Error("A selected paycheck no longer exists. Please refresh.");
+        if (isImportedCashIncomeRow(t) || (t as any).status === "merged") {
+          throw new Error("A deposit can only be allocated to recorded paychecks.");
+        }
+      }
+
+      // Every active user link touching the deposit or a selected paycheck.
+      const allIds = [depositEntryId, ...targetIds];
+      const { data: existing, error: exErr } = await supabase
+        .from("income_entry_links")
+        .select("*")
+        .eq("status", "linked")
+        .eq("created_by_user", true)
+        .or(`canonical_entry_id.in.(${allIds.join(",")}),merged_entry_id.in.(${allIds.join(",")})`);
+      if (exErr) throw exErr;
+      const existingLinks = (existing || []) as any[];
+      if (existingLinks.some((l) => l.canonical_entry_id === depositEntryId)) {
+        throw new Error("This deposit is linked as a record of its own. Unlink it first.");
+      }
+      const depositLinks = existingLinks.filter((l) => l.merged_entry_id === depositEntryId);
+      // Paychecks being removed from this deposit do not constrain the group.
+      const keptLinks = existingLinks.filter(
+        (l) => !(l.merged_entry_id === depositEntryId && !targetIds.includes(l.canonical_entry_id)),
+      );
+      const touchedGroups = Array.from(new Set(keptLinks.map((l) => l.linked_group_id as string)));
+      if (touchedGroups.length > 1) {
+        throw new Error("These paychecks are linked to different deposits. Unlink one of them first, then allocate this deposit.");
+      }
+      const groupId = touchedGroups[0] ?? (depositLinks[0]?.linked_group_id as string | undefined) ?? crypto.randomUUID();
+
+      const expectedOf = (id: string) => expectedNetFromRecord(byId.get(id) as any);
+      const linkByCanonical = new Map<string, any>(depositLinks.map((l) => [l.canonical_entry_id as string, l]));
+
+      // 1) Paychecks removed from the split.
+      const removed = depositLinks.filter((l) => !targetIds.includes(l.canonical_entry_id));
+      if (removed.length > 0) {
+        const { error: rErr } = await supabase
+          .from("income_entry_links")
+          .update({ status: "unlinked" } as any)
+          .in("id", removed.map((l) => l.id));
+        if (rErr) throw rErr;
+      }
+
+      // 2) Existing shares: decreases before increases so the total never
+      //    passes the deposit amount part-way through.
+      const updates = allocations
+        .filter((a) => linkByCanonical.has(a.entryId))
+        .map((a) => {
+          const link = linkByCanonical.get(a.entryId);
+          const before = link.allocated_amount == null ? depositCents : toCents(link.allocated_amount);
+          return { link, a, delta: a.cents - before };
+        })
+        .sort((x, y) => x.delta - y.delta);
+      for (const u of updates) {
+        const { error: uErr } = await supabase
+          .from("income_entry_links")
+          .update({
+            allocated_amount: fromCents(u.a.cents),
+            // The first confirmed expectation is kept for estimate-vs-actual history.
+            allocation_expected_net: u.link.allocation_expected_net ?? expectedOf(u.a.entryId),
+            linked_group_id: groupId,
+          } as any)
+          .eq("id", u.link.id);
+        if (uErr) throw friendlyLinkError(uErr);
+      }
+
+      // 3) New paychecks for this deposit.
+      const inserts = allocations
+        .filter((a) => !linkByCanonical.has(a.entryId))
+        .map((a) => ({
+          user_id: user.id,
+          organization_id: orgId,
+          linked_group_id: groupId,
+          canonical_entry_id: a.entryId,
+          merged_entry_id: depositEntryId,
+          status: "linked",
+          created_by_user: true,
+          allocated_amount: fromCents(a.cents),
+          allocation_expected_net: expectedOf(a.entryId),
+        }));
+      if (inserts.length > 0) {
+        const { error: iErr } = await supabase.from("income_entry_links").insert(inserts as any);
+        if (iErr) throw friendlyLinkError(iErr);
+      }
+
+      // 4) The deposit confirms cash only — it is never counted as income itself.
+      const { error: dErr } = await supabase
+        .from("income_entries")
+        .update({ status: "merged", include_in_tax_estimate: true, needs_review: false } as any)
+        .eq("id", depositEntryId);
+      if (dErr) throw dErr;
+      const linkedTxId = (deposit as any).linked_transaction_id as string | null | undefined;
+      if (linkedTxId) {
+        try {
+          await excludeLinkedTransactionForIncomeEntry(linkedTxId);
+        } catch (err) {
+          console.warn("[AllocateDeposit] tx exclusion skipped:", err);
+        }
+      }
+
+      // 5) Cash differs from the expected net → the payroll breakdown (gross,
+      //    withholding) is unverified. Flag it; change nothing else.
+      const reviewIds = allocations.filter((a) => a.cents !== toCents(expectedOf(a.entryId))).map((a) => a.entryId);
+      if (reviewIds.length > 0) {
+        await supabase
+          .from("income_entries")
+          .update({ needs_review: true, reviewed_at: null } as any)
+          .in("id", reviewIds);
+      }
+      return { groupId, unallocatedCents: depositCents - totalCents, reviewCount: reviewIds.length };
+    },
+    onSuccess: async (res) => {
+      await Promise.all([
+        qc.refetchQueries({ queryKey: ["personal_income_entries"] }),
+        qc.refetchQueries({ queryKey: ["transactions"] }),
+        qc.invalidateQueries({ queryKey: ["income_entries"] }),
+        qc.invalidateQueries({ queryKey: ["income-match-groups"] }),
+        qc.invalidateQueries({ queryKey: ["income-entry-links"] }),
+        qc.invalidateQueries({ queryKey: ["tax_estimate"] }),
+        qc.invalidateQueries({ queryKey: ["dashboard_summary"] }),
+      ]);
+      toast.success(
+        res.unallocatedCents > 0
+          ? "Allocation saved. The remaining balance stays open for review."
+          : "Deposit allocated. Each paycheck is counted once.",
+      );
+    },
+    onError: (e: any) => toast.error(e.message || "Could not save the allocation"),
+  });
 }

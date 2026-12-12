@@ -493,6 +493,8 @@ export type Database = {
       }
       income_entry_links: {
         Row: {
+          allocated_amount: number | null
+          allocation_expected_net: number | null
           canonical_entry_id: string
           created_at: string
           created_by_user: boolean
@@ -506,6 +508,8 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          allocated_amount?: number | null
+          allocation_expected_net?: number | null
           canonical_entry_id: string
           created_at?: string
           created_by_user?: boolean
@@ -518,6 +522,8 @@ export type Database = {
           user_id: string
         }
         Update: {
+          allocated_amount?: number | null
+          allocation_expected_net?: number | null
           canonical_entry_id?: string
           created_at?: string
           created_by_user?: boolean

@@ -36,6 +36,7 @@ import { usePersonalReconciliations, useRawDepositMeta, buildPersonalReconciliat
 import DepositReconciliationCard, { DepositDiscrepancyAlert, ReleasedDepositNotice } from "@/components/DepositReconciliationCard";
 import { fromCents, RECONCILIATION_STATUS_LABEL } from "@/lib/depositReconciliation";
 import { IncomeLinkModal } from "@/components/IncomeLinkModal";
+import { DepositAllocationModal, OpenAllocationAlert } from "@/components/DepositAllocationModal";
 import { PlannerPlaidMatchSuggestions } from "@/components/PlannerPlaidMatchSuggestions";
 import { CheckCircle2, Unlink } from "lucide-react";
 import { useAttachmentCounts, useUploadAttachments } from "@/hooks/useAttachments";
@@ -355,7 +356,13 @@ export default function PersonalIncome() {
   const [linkModalEntry, setLinkModalEntry] = useState<PersonalIncomeEntry | null>(null);
   // Bank reconciliation of linked paychecks (expected net vs. linked deposits).
   const classifyReleasedDeposit = useClassifyReleasedIncomeDeposit();
-  const { byCanonical: depositReconByEntry, acceptances: depositAcceptances } = usePersonalReconciliations();
+  const { byCanonical: depositReconByEntry, acceptances: depositAcceptances, allocations: depositAllocations } = usePersonalReconciliations();
+  // Combined payment: one bank deposit split across several paychecks.
+  const [allocationDeposit, setAllocationDeposit] = useState<PersonalIncomeEntry | null>(null);
+  const openAllocationFor = (depositEntryId: string) => {
+    const found = depositAllocations.find((a) => a.depositEntry.id === depositEntryId);
+    if (found) { setDetailEntry(null); setTimeout(() => setAllocationDeposit(found.depositEntry as PersonalIncomeEntry), 0); }
+  };
   const depositDiscrepancies = useMemo(() => unresolvedDiscrepancies(depositReconByEntry), [depositReconByEntry]);
   const detailOwnDepositIds = useMemo(
     () => ((detailEntry as any)?.linked_transaction_id ? [(detailEntry as any).linked_transaction_id as string] : []),
@@ -1139,6 +1146,11 @@ export default function PersonalIncome() {
           const target = rawEntries.find((x) => x.id === rec.canonicalId);
           if (target) setDetailEntry(target as PersonalIncomeEntry);
         }}
+      />
+
+      <OpenAllocationAlert
+        allocations={depositAllocations}
+        onOpen={(a) => setAllocationDeposit(a.depositEntry as PersonalIncomeEntry)}
       />
 
       <PlannerPlaidMatchSuggestions
@@ -2164,6 +2176,14 @@ export default function PersonalIncome() {
         entry={linkModalEntry}
         open={!!linkModalEntry}
         onOpenChange={(open) => { if (!open) setLinkModalEntry(null); }}
+        onAllocate={(d) => setTimeout(() => setAllocationDeposit(d), 0)}
+      />
+
+      {/* Combined payment: one deposit across several paychecks */}
+      <DepositAllocationModal
+        deposit={allocationDeposit}
+        open={!!allocationDeposit}
+        onOpenChange={(open) => { if (!open) setAllocationDeposit(null); }}
       />
 
       {/* Per-transaction tax-savings reminder */}
@@ -2467,6 +2487,7 @@ export default function PersonalIncome() {
                   onAddDeposit={() => { const target = e; setDetailEntry(null); setTimeout(() => setLinkModalEntry(target), 0); }}
                   onUnlinkDeposit={linkedGroupId ? (itemId) => unlinkIncomeMatchItem.mutate({ itemId, groupId: linkedGroupId }) : undefined}
                   onReviewDetails={() => { const target = e; setDetailEntry(null); openEdit(target); }}
+                  onEditAllocation={openAllocationFor}
                 />
               ) : undefined
             }

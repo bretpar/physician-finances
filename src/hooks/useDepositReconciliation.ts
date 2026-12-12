@@ -16,8 +16,10 @@ import {
 import { useMatchGroups, type MatchGroupItem } from "@/hooks/useTransactionMatching";
 import { getCanonicalTotalFederalPayrollTaxes } from "@/lib/federalWithholding";
 import {
+  buildAcceptance,
   computeReconciliation,
   depositDifferenceKey,
+  toCents,
   expectedNetFromRecord,
   parseAcceptance,
   type DifferenceAcceptance,
@@ -28,6 +30,21 @@ import {
 export interface ReconciliationDeposit extends LinkedDeposit {
   /** Linked record to pass to the unlink action; absent for the record's own deposit. */
   itemId?: string;
+  /** Set when this is the paycheck's allocated share of a larger combined deposit. */
+  combinedDepositEntryId?: string;
+  /** Full amount of that combined deposit. */
+  combinedDepositAmount?: number;
+}
+
+/** A combined bank deposit split across several paychecks. */
+export interface DepositAllocationSummary {
+  groupId: string;
+  depositEntry: Record<string, any>;
+  depositCents: number;
+  allocatedCents: number;
+  /** deposit − allocated; above zero means part of the deposit is still open. */
+  unallocatedCents: number;
+  paycheckIds: string[];
 }
 
 export interface RecordReconciliation {
@@ -39,6 +56,8 @@ export interface RecordReconciliation {
   date: string | null;
   reconciliation: Reconciliation;
   deposits: ReconciliationDeposit[];
+  /** Combined deposit this paycheck is a share of (opens the allocation review). */
+  combinedDepositEntryId?: string;
 }
 
 /** Bank facts for a raw deposit, shared by the personal and business routes. */
@@ -171,10 +190,18 @@ export function buildPersonalReconciliation(
 ): RecordReconciliation | null {
   if (isImportedCashIncomeRow(entry as any)) return null;
   const members = (items || []).filter((it) => it.entry.id !== entry.id);
-  // Every accounting record in the group is paid by the same deposits.
-  const accounting = [entry, ...members.filter((it) => !isImportedCashIncomeRow(it.entry)).map((it) => it.entry)];
+  // A group holding an allocated (combined) deposit keeps each paycheck
+  // separate: every paycheck is reconciled against its own share only.
+  const perPaycheck = hasDepositAllocation(items);
+  // Otherwise every accounting record in the group is paid by the same deposits.
+  const accounting = perPaycheck
+    ? [entry]
+    : [entry, ...members.filter((it) => !isImportedCashIncomeRow(it.entry)).map((it) => it.entry)];
   const expectedNet = accounting.reduce((s, r) => s + expectedNetFromRecord(r), 0);
   const deposits: ReconciliationDeposit[] = [];
+  let allocatedShares = 0;
+  let expectedAtAllocation: number | null = null;
+  let combinedDepositEntryId: string | undefined;
   // The record's own bank deposit (a paycheck confirmed onto an imported row).
   const ownRaw = entry.linked_transaction_id ? meta?.get(entry.linked_transaction_id) : undefined;
   if (ownRaw) {
@@ -184,10 +211,35 @@ export function buildPersonalReconciliation(
     const d: any = it.entry;
     if (!isImportedCashIncomeRow(d)) continue;
     const raw = d.linked_transaction_id ? meta?.get(d.linked_transaction_id) : undefined;
+    const fullAmount = Math.abs(Number(d.deposited_amount) || Number(d.gross_amount) || Number(d.paycheck_amount) || 0);
+    if (perPaycheck) {
+      // Only the deposits that pay THIS paycheck, at its allocated share.
+      const claim = (it.claims || []).find((c) => c.canonicalId === entry.id);
+      if (!claim) continue;
+      if (claim.allocated != null) {
+        allocatedShares++;
+        expectedAtAllocation = claim.expectedAtAllocation;
+        combinedDepositEntryId = d.id;
+        deposits.push({
+          id: raw?.rawId ?? d.id,
+          // Unlinking removes this paycheck from the combined deposit only.
+          itemId: entry.id,
+          amount: Math.abs(claim.allocated),
+          date: d.income_date ?? raw?.date ?? null,
+          account: raw?.account ?? importAccountFromNotes(d.notes),
+          label: `${d.name || d.company || "Bank deposit"} — share of combined deposit`,
+          pending: raw?.pending ?? false,
+          active: d.status === "merged",
+          combinedDepositEntryId: d.id,
+          combinedDepositAmount: fullAmount,
+        });
+        continue;
+      }
+    }
     deposits.push({
       id: raw?.rawId ?? d.id,
       itemId: d.id,
-      amount: Math.abs(Number(d.deposited_amount) || Number(d.gross_amount) || Number(d.paycheck_amount) || 0),
+      amount: fullAmount,
       date: d.income_date ?? raw?.date ?? null,
       account: raw?.account ?? importAccountFromNotes(d.notes),
       label: d.name || d.company || "Bank deposit",
@@ -196,10 +248,21 @@ export function buildPersonalReconciliation(
     });
   }
   const acceptanceKey = depositDifferenceKey("personal", entry.id);
-  const reconciliation = computeReconciliation({ expectedNet, deposits, acceptance: acceptances?.get(acceptanceKey) });
+  let acceptance = acceptances?.get(acceptanceKey);
+  // Confirming an allocation IS the explicit acceptance of that share, for as
+  // long as the paycheck's expected net is what it was when the user confirmed.
+  // A later change to the paycheck reopens the review.
+  if (perPaycheck && allocatedShares > 0 && allocatedShares === deposits.length && expectedAtAllocation != null) {
+    const current = buildAcceptance(expectedNet, deposits);
+    const unchanged = toCents(expectedAtAllocation) === current.expectedCents;
+    if (unchanged) acceptance = current;
+    else if (!acceptance) acceptance = { expectedCents: toCents(expectedAtAllocation), deposits: current.deposits };
+  }
+  const reconciliation = computeReconciliation({ expectedNet, deposits, acceptance });
   const counted = new Set(reconciliation.deposits.map((d) => d.id));
   return {
     kind: "personal",
+    combinedDepositEntryId,
     canonicalId: entry.id,
     groupId,
     acceptanceKey,
@@ -275,6 +338,36 @@ export function buildBusinessReconciliation(
   };
 }
 
+/** True when a group holds a bank deposit the user split across paychecks. */
+export function hasDepositAllocation(items: ReadonlyArray<IncomeMatchGroupItem> | undefined): boolean {
+  return (items || []).some((it) => (it.claims || []).some((c) => c.allocated != null));
+}
+
+/** Every combined deposit the user has allocated, with what is still open. */
+export function listDepositAllocations(
+  groups: Map<string, IncomeMatchGroupItem[]> | undefined,
+): DepositAllocationSummary[] {
+  const out: DepositAllocationSummary[] = [];
+  for (const [groupId, items] of groups?.entries() || []) {
+    for (const it of items) {
+      const claims = (it.claims || []).filter((c) => c.allocated != null);
+      if (claims.length === 0 || !isImportedCashIncomeRow(it.entry)) continue;
+      const d: any = it.entry;
+      const depositCents = toCents(Math.abs(Number(d.deposited_amount) || Number(d.gross_amount) || Number(d.paycheck_amount) || 0));
+      const allocatedCents = claims.reduce((s, c) => s + toCents(Math.abs(c.allocated || 0)), 0);
+      out.push({
+        groupId,
+        depositEntry: d,
+        depositCents,
+        allocatedCents,
+        unallocatedCents: depositCents - allocatedCents,
+        paycheckIds: claims.map((c) => c.canonicalId),
+      });
+    }
+  }
+  return out.sort((a, b) => String(b.depositEntry.income_date || "").localeCompare(String(a.depositEntry.income_date || "")));
+}
+
 function dedupeForDisplay(deposits: ReconciliationDeposit[], counted: Set<string>): ReconciliationDeposit[] {
   const seen = new Set<string>();
   const out: ReconciliationDeposit[] = [];
@@ -303,14 +396,20 @@ export function usePersonalReconciliations() {
   const byCanonical = useMemo(() => {
     const map = new Map<string, RecordReconciliation>();
     for (const [groupId, items] of groups?.entries() || []) {
-      const canonical = items.find((it) => it.isCanonical) ?? items.find((it) => !isImportedCashIncomeRow(it.entry));
-      if (!canonical) continue;
-      const r = buildPersonalReconciliation(canonical.entry as any, groupId, items, acceptances, meta);
-      if (r) map.set(canonical.entry.id, r);
+      // A combined deposit pays several paychecks: each one is its own record.
+      const targets = hasDepositAllocation(items)
+        ? items.filter((it) => !isImportedCashIncomeRow(it.entry) && (it.entry as any).status !== "merged")
+        : [items.find((it) => it.isCanonical) ?? items.find((it) => !isImportedCashIncomeRow(it.entry))];
+      for (const target of targets) {
+        if (!target) continue;
+        const r = buildPersonalReconciliation(target.entry as any, groupId, items, acceptances, meta);
+        if (r) map.set(target.entry.id, r);
+      }
     }
     return map;
   }, [groups, acceptances, meta]);
-  return { byCanonical, groups, acceptances, meta };
+  const allocations = useMemo(() => listDepositAllocations(groups), [groups]);
+  return { byCanonical, groups, acceptances, meta, allocations };
 }
 
 /** Every linked Business Activity payment, keyed by its canonical transaction id. */

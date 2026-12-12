@@ -64,6 +64,13 @@
       "when": 1797097471628,
       "tag": "0008_deposit_claim_safety",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797097823241,
+      "tag": "0009_deposit_allocations",
+      "breakpoints": true
     }
   ]
 }

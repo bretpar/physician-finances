@@ -25,9 +25,11 @@ interface Props {
   entry: PersonalIncomeEntry | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Offered for a bank deposit: split it across several paychecks instead. */
+  onAllocate?: (deposit: PersonalIncomeEntry) => void;
 }
 
-export function IncomeLinkModal({ entry, open, onOpenChange }: Props) {
+export function IncomeLinkModal({ entry, open, onOpenChange, onAllocate }: Props) {
   const { data: allEntries = [] } = usePersonalIncomeEntries();
   const { data: matchGroups } = useIncomeMatchGroups();
   const createLink = useCreateIncomeMatchGroup();
@@ -170,6 +172,15 @@ export function IncomeLinkModal({ entry, open, onOpenChange }: Props) {
         )}
 
         <DialogFooter>
+          {onAllocate && entry && isImportedCashIncomeRow(entry) && (
+            <Button
+              variant="outline"
+              className="sm:mr-auto"
+              onClick={() => { const d = entry; handleClose(false); onAllocate(d); }}
+            >
+              Deposit covers several paychecks
+            </Button>
+          )}
           <Button variant="ghost" onClick={() => handleClose(false)}>
             Cancel
           </Button>

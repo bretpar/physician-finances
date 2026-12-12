@@ -45,8 +45,12 @@ function DepositList({ record, onUnlinkDeposit, unlinkPending }: {
           <div className="min-w-0">
             <p className="truncate font-medium text-foreground">{d.label}</p>
             <p className="text-muted-foreground">
-              {[d.account || "Bank account", d.date ? formatDateShort(d.date) : null, d.pending ? "Pending — not counted yet" : null]
-                .filter(Boolean).join(" · ")}
+              {[
+                d.account || "Bank account",
+                d.date ? formatDateShort(d.date) : null,
+                d.combinedDepositAmount != null ? `of ${usd(d.combinedDepositAmount)} deposited` : null,
+                d.pending ? "Pending — not counted yet" : null,
+              ].filter(Boolean).join(" · ")}
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-1">
@@ -87,9 +91,11 @@ function Totals({ record }: { record: RecordReconciliation }) {
  * chooses to finish. Nothing here edits gross pay, withholding or deductions.
  */
 export default function DepositReconciliationCard({
-  record, onAddDeposit, onUnlinkDeposit, onReviewDetails, unlinkPending, className,
+  record, onAddDeposit, onUnlinkDeposit, onReviewDetails, onEditAllocation, unlinkPending, className,
 }: {
   record: RecordReconciliation;
+  /** Opens the combined-payment review for the deposit this paycheck is a share of. */
+  onEditAllocation?: (depositEntryId: string) => void;
   onAddDeposit?: () => void;
   onUnlinkDeposit?: (itemId: string) => void;
   onReviewDetails?: () => void;
@@ -117,6 +123,11 @@ export default function DepositReconciliationCard({
         {onAddDeposit && isOpenForDeposits(r) && (
           <Button size="sm" variant="outline" className="h-7 text-xs" onClick={onAddDeposit}>
             {r.deposits.length === 0 ? "Link a deposit" : "Add another deposit"}
+          </Button>
+        )}
+        {onEditAllocation && record.combinedDepositEntryId && (
+          <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onEditAllocation(record.combinedDepositEntryId!)}>
+            Edit combined payment
           </Button>
         )}
         {mismatch && r.status !== "confirmed_difference" && (
