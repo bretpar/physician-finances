@@ -250,6 +250,8 @@ export interface CanonicalEventRecommendation {
   signedRecommendation: number;
   /** True when a W-2 deficit is delivered through the annual W-4 instead. */
   fundedByAnnualW4: boolean;
+  /** Federal business tax on this event carried by W-4 withholding (election on); else 0. */
+  fundedThroughPayroll: number;
   // ── Historical vs future eligibility (single centralized rule) ──────────
   /** False for events already received/completed. */
   isFutureOpportunity: boolean;
@@ -465,9 +467,19 @@ export function computeCanonicalEventRecommendation(
   const totalSuggestedReserve = round2(eventTaxTarget + catchUpApplied);
   // Annual-W-4 method: the W-4 card funds this source's deficit through Step
   // 4(c) withholding, so the paycheck surface must NOT also ask for savings.
+  // Election "fund business taxes through W-4 withholding": the federal part
+  // of a business event (income tax share + SE tax) is carried by the payroll
+  // target, so the reserve ask must not request it again. State business tax
+  // stays with the reserve. A user-chosen flat rate cannot be split and is
+  // left unchanged.
+  const fundedThroughPayroll =
+    (settings as SavingsRateSettingsLike).fundBusinessTaxThroughPayroll === true &&
+    !isW2 && sourceType !== "investment" && basis === "canonical_allocation"
+      ? Math.max(0, round2(num(target.federalIncomeTax) + num(target.selfEmploymentTax) - creditedFederalWithholding))
+      : 0;
   const signedRecommendation = fundedByAnnualW4
     ? 0
-    : round2(totalSuggestedReserve - creditedWithholding);
+    : round2(totalSuggestedReserve - creditedWithholding - fundedThroughPayroll);
 
   // Historical events are history: they keep their target/coverage for
   // display but NEVER receive an actionable future funding ask.
@@ -490,6 +502,7 @@ export function computeCanonicalEventRecommendation(
     recommendedWithholding: recommendedFutureFunding,
     signedRecommendation,
     fundedByAnnualW4,
+    fundedThroughPayroll,
     isFutureOpportunity: isFuture,
     historicalTarget: eventTaxTarget,
     historicalCoverage: creditedWithholding,

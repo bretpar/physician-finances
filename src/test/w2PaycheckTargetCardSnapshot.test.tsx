@@ -49,7 +49,9 @@ vi.mock("@/hooks/useIncomeSources", async () => {
 });
 
 // Flat manual rate keeps the paycheck target deterministic: 17.2%.
+vi.mock("@/hooks/useTaxPayments", () => ({ useTaxPayments: () => ({ data: [] }) }));
 vi.mock("@/hooks/useTaxSettings", () => ({
+  useUpdateTaxSettings: () => ({ mutate: vi.fn() }),
   useTaxSettings: () => ({
     data: {
       stateIncomeTaxEnabled: false,

@@ -40,6 +40,7 @@ export const SE_TAX_RATE = 0.153; // 12.4% SS + 2.9% Medicare
 export const SE_INCOME_FACTOR = ACTIVE_SE_INCOME_FACTOR; // 92.35% of net SE income
 export const SS_WAGE_CAP_DEFAULT = SS_WAGE_BASE;
 export const MEDICARE_ADDITIONAL_THRESHOLD = ADDITIONAL_MEDICARE_THRESHOLD;
+import { computeAdditionalMedicareTax } from "./additionalMedicare";
 export const MEDICARE_ADDITIONAL_RATE = 0.009; // 0.9%
 
 export function calculateProgressiveTax(taxableIncome: number, brackets: TaxBracket[]): number {
@@ -140,6 +141,8 @@ export function calculateSETax(
    * W-2 wages are assumed to belong to the SE earner (legacy behaviour).
    */
   ssCapW2Wages?: number,
+  /** Tax year whose Additional Medicare threshold applies. Omitted = legacy default year. */
+  taxYear?: number,
 ): SelfEmploymentTax {
   const hasSplit =
     typeof actualW2FicaWages === "number" || typeof plannedW2FicaWages === "number";
@@ -176,11 +179,11 @@ export function calculateSETax(
   const medicareTax = seBase * 0.029;
 
   // Additional Medicare: 0.9% over threshold (based on FICA-taxable earnings).
-  const threshold = MEDICARE_ADDITIONAL_THRESHOLD[filingStatus];
-  const totalEarnings = effectiveW2 + seBase;
-  const additionalMedicare = totalEarnings > threshold
-    ? Math.min(seBase, totalEarnings - threshold) * MEDICARE_ADDITIONAL_RATE
-    : 0;
+  // Form 8959 Part II: the threshold is reduced by household Medicare wages,
+  // so the wage-side tax (Part I) and this one never overlap.
+  const additionalMedicare = computeAdditionalMedicareTax({
+    filingStatus, taxYear, medicareWages: effectiveW2, selfEmploymentBase: seBase,
+  }).selfEmploymentTax;
 
   const total = ssTax + medicareTax + additionalMedicare;
   // IRC §164(f): only the employer-equivalent portion (12.4% SS + 2.9%
@@ -399,6 +402,10 @@ export interface TaxEstimate {
   qbiComputation: QbiComputation;
   /** §1411 Net Investment Income Tax (3.8%), included in totalTaxLiability. */
   niit: number;
+  /** Form 8959 Part I: 0.9% on Medicare wages over the threshold; in totalTaxLiability. */
+  additionalMedicareWageTax?: number;
+  /** Form 8959 Part V credit: Additional Medicare Tax withheld by employers. */
+  additionalMedicareWithheld?: number;
   niitComputation: { netInvestmentIncome: number; magi: number; threshold: number; base: number };
   /**
    * Ordered pipeline of every discrete adjustment/credit/surtax applied to
@@ -588,6 +595,8 @@ export function calculateFullEstimate(params: {
   seEarnerW2FicaWages?: number;
   /** Net investment income for §1411 (gains, dividends, interest, rents), after losses. */
   netInvestmentIncome?: number;
+  /** Additional Medicare Tax withheld by employers (Form 8959 Part V credit). */
+  additionalMedicareWithheld?: number;
   /**
    * Tax year whose federal rules apply (brackets, capital-gain rates, standard
    * deduction, Social Security wage base, QBI, credits, student-loan and SALT
@@ -655,7 +664,14 @@ export function calculateFullEstimate(params: {
     actualW2FicaWages,
     plannedW2FicaWages,
     seEarnerW2FicaWages,
+    yearConfig.year,
   );
+  // Form 8959 Part I: 0.9% on household Medicare wages above the threshold.
+  // (Part II, on self-employment income, is inside seTax.)
+  const additionalMedicareWageTax = computeAdditionalMedicareTax({
+    filingStatus, taxYear: yearConfig.year, medicareWages: w2FicaWages, selfEmploymentBase: seTax.seBase,
+  }).wageTax;
+  const additionalMedicareWithheld = Math.max(0, params.additionalMedicareWithheld || 0);
 
   // Net business profit (display) — uses gross business income (all biz) minus
   // expenses & mileage. May differ from netSEIncome when SE-ineligible business
@@ -761,10 +777,12 @@ export function calculateFullEstimate(params: {
   const niit = niitBase * NIIT_RATE;
 
   // Total liability includes state tax due (already net of state withholding)
-  const totalTaxLiability = federalTax + seTax.total + stateTax + niit;
+  const totalTaxLiability = federalTax + seTax.total + stateTax + niit + additionalMedicareWageTax;
   // taxesWithheld passed in is FEDERAL-side withholding only (state isolated)
   const federalWithheld = Math.max(0, taxesWithheld);
-  const totalPaid = federalWithheld + additionalTaxPaid;
+  // Additional Medicare Tax withheld is a federal credit of its own (Form 8959
+  // Part V) — never mixed into ordinary Medicare or income-tax withholding.
+  const totalPaid = federalWithheld + additionalMedicareWithheld + additionalTaxPaid;
   const remainingLiability = Math.max(0, totalTaxLiability - totalPaid);
 
   // Quarterly — IRS estimated-tax periods (Q1: Jan–Mar, Q2: Apr–May,
@@ -864,6 +882,8 @@ export function calculateFullEstimate(params: {
     tracking,
     qbiDeduction, qbiComputation,
     niit,
+    additionalMedicareWageTax,
+    additionalMedicareWithheld,
     niitComputation: { netInvestmentIncome: Math.max(0, netInvestmentIncome), magi: agi, threshold: niitThreshold, base: niitBase },
     adjustments: [],
   };

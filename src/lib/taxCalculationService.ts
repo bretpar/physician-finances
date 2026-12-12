@@ -84,6 +84,10 @@ export interface UnifiedTaxInput {
   actualEstimatedPaymentsMade: number;
   /** Money set aside in a savings bucket (informational — NOT a submitted tax payment). */
   taxSavingsSetAside: number;
+  /** Additional Medicare Tax already withheld by employers (Form 8959 Part V). */
+  actualAdditionalMedicareWithheld?: number;
+  /** Additional Medicare Tax employers are expected to withhold on planned wages. */
+  projectedAdditionalMedicareWithheld?: number;
   remainingPayPeriods: number;
 
   // ── Projected future numbers (only used when includeProjectedIncome=true) ──
@@ -216,6 +220,11 @@ export interface TaxDebugBreakdown {
   seAdditionalMedicareTax: number;
   /** SE base after the statutory 92.35% factor — surfaced for parity displays. */
   seTaxableBase: number;
+  /** Form 8959 Part I tax on wages (already inside totalEstimatedTax). */
+  additionalMedicareWageTax?: number;
+  /** Form 8959 Part V credits, counted in countedCreditsTotal. */
+  actualAdditionalMedicareWithheld?: number;
+  projectedAdditionalMedicareWithheld?: number;
   stateTax: number;
   totalEstimatedTax: number;
   canonicalEffectiveTaxRate: number;
@@ -405,6 +414,10 @@ export function computeUnifiedTaxEstimate(input: UnifiedTaxInput): UnifiedTaxRes
   const combinedFederalWithheld = actualFederalWithheld + projFedWH;
   const combinedStateWithheld = actualStateWithheld + projStateWH;
 
+  const actualAdditionalMedicareWithheld = Math.max(0, input.actualAdditionalMedicareWithheld || 0);
+  const projAdditionalMedicareWithheld = includeProjectedIncome ? Math.max(0, input.projectedAdditionalMedicareWithheld || 0) : 0;
+  const combinedAdditionalMedicareWithheld = actualAdditionalMedicareWithheld + projAdditionalMedicareWithheld;
+
   // additionalTaxPaid = ONLY actual estimated payments. Savings are NOT counted.
   const additionalTaxPaid = actualEstimatedPaymentsMade;
 
@@ -472,6 +485,7 @@ export function computeUnifiedTaxEstimate(input: UnifiedTaxInput): UnifiedTaxRes
       (includeProjectedIncome ? (projectedSeRetirement ?? projectedRetirement) : 0),
     seEarnerW2FicaWages,
     netInvestmentIncome,
+    additionalMedicareWithheld: combinedAdditionalMedicareWithheld,
   });
 
   const totalDeductions =
@@ -485,7 +499,7 @@ export function computeUnifiedTaxEstimate(input: UnifiedTaxInput): UnifiedTaxRes
   // net of state withholding (floored at $0), so adding it again would
   // double-count it and let excess state withholding offset federal tax.
   const countedCreditsTotal =
-    combinedFederalWithheld + actualEstimatedPaymentsMade;
+    combinedFederalWithheld + combinedAdditionalMedicareWithheld + actualEstimatedPaymentsMade;
   const nonCountedSavingsTotal = taxSavingsSetAside + txActualWithholding;
   // Remaining = totalEstimatedTax − countedCreditsTotal. We compute this here
   // (instead of using estimate.remainingLiability) so the identity always
@@ -534,6 +548,9 @@ export function computeUnifiedTaxEstimate(input: UnifiedTaxInput): UnifiedTaxRes
     seMedicareTax: estimate.seTax.medicareTax,
     seAdditionalMedicareTax: estimate.seTax.additionalMedicare,
     seTaxableBase: estimate.seTax.seBase,
+    additionalMedicareWageTax: estimate.additionalMedicareWageTax ?? 0,
+    actualAdditionalMedicareWithheld,
+    projectedAdditionalMedicareWithheld: projAdditionalMedicareWithheld,
     stateTax: estimate.stateTax,
     totalEstimatedTax: estimate.totalTaxLiability,
     canonicalEffectiveTaxRate: estimate.effectiveRate,

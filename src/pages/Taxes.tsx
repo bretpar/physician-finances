@@ -270,7 +270,8 @@ export default function Taxes() {
   const federalCoverage = useMemo(() => {
     const today = localToday();
     return buildFederalCoverage({
-      actualFederalWithheld: Number(actualDebug?.actualFederalWithheld || 0),
+      // Additional Medicare Tax withheld is a federal withholding credit (Form 8959 Part V).
+      actualFederalWithheld: Number(actualDebug?.actualFederalWithheld || 0) + Number(actualDebug?.actualAdditionalMedicareWithheld || 0),
       unreviewedDraftFederalWithheld: unreviewedDraftFederalWithholding([...(incomeEntries || []), ...(personalEntries || [])] as any[], selectedYear, today),
       payments: buildPaymentsByJurisdiction(payments, selectedYear, today),
       projectedFederalWithheld: yearPosition === "past" ? 0 : Number(forecastDebug?.projectedFederalWithheld || 0),
@@ -578,7 +579,7 @@ export default function Taxes() {
       {e && debug && financialYear.rulesSupported && (
         <SafeHarborCard
           taxYear={selectedYear}
-          currentYearFederalTax={Math.max(0, (e.federalTax || 0) + (e.seTax?.total || 0) + (e.niit || 0))}
+          currentYearFederalTax={Math.max(0, (e.federalTax || 0) + (e.seTax?.total || 0) + (e.niit || 0) + (e.additionalMedicareWageTax || 0))}
           coverage={federalCoverage}
           currentYearIsFinished={yearPosition === "past"}
         />

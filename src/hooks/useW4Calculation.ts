@@ -14,9 +14,12 @@ import { currentTaxYear } from "@/lib/taxYearContext";
  */
 import { closureWindowForYear } from "@/lib/companyClosure";
 import { getTodayLocalDateString } from "@/lib/localDate";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useTaxEstimate } from "@/hooks/useTaxEstimate";
-import { useTaxSettings } from "@/hooks/useTaxSettings";
+import { useTaxSettings, useUpdateTaxSettings } from "@/hooks/useTaxSettings";
+import { useTaxPayments } from "@/hooks/useTaxPayments";
+import { buildPaymentsByJurisdiction } from "@/lib/federalCoverage";
+import { isRemainingPlannerOccurrence, resolveRemainingPaychecks } from "@/lib/w4PlannerScope";
 import { useCompanies } from "@/contexts/CompanyContext";
 import {
   useProjectedStreams,
@@ -31,12 +34,11 @@ import { useTransactions } from "@/hooks/useTransactions";
 import { getFederalIncomeTaxWithheld } from "@/lib/federalWithholding";
 import { getCanonicalBucketRatePct, buildAllocationFromEstimate } from "@/lib/canonicalEventRecommendation";
 import {
-  buildSourceFundingPlan,
-  type SourceFundingPlan,
+  buildFederalFundingPlan,
+  type FederalFundingPlan,
 } from "@/lib/sourceFundingPlan";
 import {
   buildW4Reconciliation,
-  computeEligibleFutureBusinessReserves,
   type W4Reconciliation,
 } from "@/lib/w4Reconciliation";
 
@@ -45,7 +47,9 @@ import { normalizeFilingType, isW2FilingType } from "@/lib/filingTypes";
 import {
   buildEmployerW4Recommendations,
   allocateStableW4Targets,
+  summarizeW4Allocation,
   resolveCurrentExtraW4,
+  type W4AllocationSummary,
   type EmployerW4Recommendation,
 } from "@/lib/w4CurrentWithholding";
 import {
@@ -85,19 +89,27 @@ export interface W4CalculationResult {
   annualTaxSurplus: number;
   /** Canonical annual allocation the W-4 gap is derived from. */
   allocation: ReturnType<typeof buildAllocationFromEstimate>;
-  /** Source-specific funding plan. `w2.remainingNeed` === `remainingW4Gap`. */
-  sourceFunding: SourceFundingPlan;
-  /** Business/1099 remaining canonical responsibility (funded by reserves). */
+  /** Federal-only funding plan. `payroll.remainingGap` === `remainingW4Gap`. */
+  federalFunding: FederalFundingPlan;
+  /** Explicit election: fund federal business tax through W-2 withholding. */
+  fundBusinessTaxThroughPayroll: boolean;
+  setFundBusinessTaxThroughPayroll: (v: boolean) => void;
+  /** Per-employer targets reconciled to the household payroll funding target. */
+  allocationSummary: W4AllocationSummary;
+  /** Recorded estimated payments that are NOT federal credits (shown, never counted). */
+  excludedStatePayments: number;
+  excludedUnclassifiedPayments: number;
+  /** Federal business tax that business reserves must still fund (0 when funded through payroll). */
   businessRemainingNeed: number;
   /** Display-only: remaining business gross × canonical bucket rate. */
   projectedPlannedFutureBusinessReserves: number;
   /** Per-employer recommendation net of that employer's current W-4 extra. */
   employerW4Recommendations: EmployerW4Recommendation<any>[];
-  /** Canonical annual liability shown in Calculation details. */
+  /** Projected FEDERAL liability for the year (income tax, SE tax, NIIT, Additional Medicare). */
   projectedTotalTax: number;
   /** Canonical reconciliation — the exact rows the card must render. */
   reconciliation: W4Reconciliation;
-  /** Actual YTD W-2 federal + state withholding. */
+  /** Federal income tax withheld to date. Never state, never FICA. */
   taxesAlreadyWithheld: number;
   actualTaxSavedOrPaid: number;
   estimatedPaymentsMade: number;
@@ -116,7 +128,10 @@ export interface W4CalculationResult {
 
 export function useW4Calculation(): W4CalculationResult {
   const { actualEstimate, currentPaceEstimate, forecastEstimate, forecastDebug, actualDebug, currentPaceDebug } = useTaxEstimate({ taxYear: currentTaxYear() });
+  const taxYear = currentTaxYear();
   const { data: settings } = useTaxSettings();
+  const updateSettings = useUpdateTaxSettings();
+  const { data: taxPayments } = useTaxPayments();
   const { data: streams } = useProjectedStreams();
   const { data: bonuses } = useProjectedBonuses();
   const { data: overrides } = useStreamOverrides();
@@ -153,7 +168,8 @@ export function useW4Calculation(): W4CalculationResult {
     incomeType: "1099",
   });
 
-  const todayStr = new Date().toISOString().split("T")[0];
+  // Local calendar day — a UTC date would roll over hours early in the evening.
+  const todayStr = getTodayLocalDateString();
 
   // Whether the household has non-W-2 income (drives the business-reserve
   // toggle visibility on the card).
@@ -190,8 +206,18 @@ export function useW4Calculation(): W4CalculationResult {
         })),
         undefined,
         closureLookup,
+        undefined,
+        undefined,
+        taxYear,
       ),
-    [streams, bonuses, incomeEntries, overrides, plannerConversions, transactions, closureLookup],
+    [streams, bonuses, incomeEntries, overrides, plannerConversions, transactions, closureLookup, taxYear],
+  );
+
+  // ONE year-scoped occurrence set for remaining wages, withholding and
+  // paycheck counts (same "active" rule as the tax forecast).
+  const remainingOccurrences = useMemo(
+    () => allProjected.filter((p) => isRemainingPlannerOccurrence(p, taxYear)),
+    [allProjected, taxYear],
   );
 
   const detectionBySourceId = useMemo(() => {
@@ -215,10 +241,7 @@ export function useW4Calculation(): W4CalculationResult {
   const employerRows = useMemo(() => {
     const w2Streams = (streams || []).filter((s) => s.is_active && isW2Stream(s));
     const futureDatesByStream = new Map<string, Set<string>>();
-    for (const p of allProjected) {
-      if (p.isSkipped) continue;
-      if (p.date <= todayStr) continue;
-      if (p.matchStatus === "matched" || p.matchStatus === "converted") continue;
+    for (const p of remainingOccurrences) {
       if (p.type !== "paycheck") continue;
       if (!futureDatesByStream.has(p.streamId)) futureDatesByStream.set(p.streamId, new Set());
       futureDatesByStream.get(p.streamId)!.add(p.date);
@@ -238,11 +261,8 @@ export function useW4Calculation(): W4CalculationResult {
       let expectedNormalWithholding = 0;
       const includedSet = new Set(g.includedStreamIds);
       const seenPaycheckDates = new Set<string>();
-      for (const p of allProjected) {
+      for (const p of remainingOccurrences) {
         if (!includedSet.has(p.streamId)) continue;
-        if (p.isSkipped) continue;
-        if (p.date <= todayStr) continue;
-        if (p.matchStatus === "matched" || p.matchStatus === "converted") continue;
         if (p.type === "paycheck") {
           if (seenPaycheckDates.has(p.date)) continue;
           seenPaycheckDates.add(p.date);
@@ -277,7 +297,7 @@ export function useW4Calculation(): W4CalculationResult {
         overlapDateCount: g.overlapDateCount,
       };
     });
-  }, [streams, allProjected, todayStr, detectionBySourceId]);
+  }, [streams, remainingOccurrences, detectionBySourceId]);
 
   const ytdFallbackRows = useMemo(() => {
     if (employerRows.length > 0) return [];
@@ -302,19 +322,17 @@ export function useW4Calculation(): W4CalculationResult {
     ...companyOnlyRows,
   ];
 
-  const TOGGLE_KEY = "w4.countPlannedNonW2Reserves";
-  const [countPlannedNonW2Reserves, setCountPlannedNonW2Reserves] = useState<boolean>(true);
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(TOGGLE_KEY);
-      if (raw === "false") setCountPlannedNonW2Reserves(false);
-      else if (raw === "true") setCountPlannedNonW2Reserves(true);
-    } catch { /* ignore */ }
-  }, []);
-  const handleToggleChange = (next: boolean) => {
-    setCountPlannedNonW2Reserves(next);
-    try { localStorage.setItem(TOGGLE_KEY, next ? "true" : "false"); } catch { /* ignore */ }
+  // Explicit, saved election (default off). Business tax is funded by business
+  // reserves unless the user chooses to fund it through payroll withholding.
+  const fundBusinessTaxThroughPayroll = settings?.fundBusinessTaxThroughPayroll === true;
+  const setFundBusinessTaxThroughPayroll = (next: boolean) => {
+    if (!settings?.id) return;
+    updateSettings.mutate({ id: settings.id, fundBusinessTaxThroughPayroll: next } as any);
   };
+  // Legacy name kept for existing consumers: "count business reserves" is the
+  // inverse of the election.
+  const countPlannedNonW2Reserves = !fundBusinessTaxThroughPayroll;
+  const handleToggleChange = (next: boolean) => setFundBusinessTaxThroughPayroll(!next);
 
   // Genuinely FUTURE, still-unconverted Planner non-W-2 gross. Derived from the
   // Planner occurrence ledger (not forecast-minus-actual) so an occurrence that
@@ -328,15 +346,12 @@ export function useW4Calculation(): W4CalculationResult {
         .map((s) => s.id),
     );
     let total = 0;
-    for (const p of allProjected) {
-      if (p.isSkipped) continue;
-      if (p.date <= todayStr) continue;
-      if (p.matchStatus === "matched" || p.matchStatus === "converted") continue;
+    for (const p of remainingOccurrences) {
       if (!nonW2StreamIds.has(p.streamId)) continue;
       total += Number(p.grossAmount || 0);
     }
     return Math.max(0, total);
-  }, [allProjected, streams, todayStr]);
+  }, [remainingOccurrences, streams]);
   const projectedPlannedFutureBusinessReserves =
     futureBusinessGross * (businessReserveRate / 100);
 
@@ -410,26 +425,28 @@ export function useW4Calculation(): W4CalculationResult {
       const detectedPaychecks = r.remainingPaychecks;
       const isYtdFallback = Boolean((r as any).__isYtdFallback);
 
-      // Recurring W-2 planner stream (multiple scheduled future paychecks) is
-      // the primary source; saved Settings estimates are fallbacks only.
-      const hasRecurringPlannerStream =
-        !isYtdFallback && detectedPaychecks >= 2 && r.remainingGross > 0;
-
-      let autoPaychecks: number;
-      if (hasRecurringPlannerStream) autoPaychecks = detectedPaychecks;
-      else if (r.lastPaycheckDate) autoPaychecks = paychecksFromLastDate(frequency, r.lastPaycheckDate);
-      else if (detectedPaychecks > 0 && !settings?.payFrequency) autoPaychecks = detectedPaychecks;
-      else autoPaychecks = defaultRemainingPaychecks(frequency);
+      // A Planner stream with at least ONE scheduled paycheck left this year
+      // is authoritative; saved Settings estimates and frequency-derived counts
+      // are fallbacks only. The user's explicit override still wins.
+      const paycheckCount = resolveRemainingPaychecks({
+        override: settings?.remainingOverride,
+        plannerPaychecks: detectedPaychecks,
+        plannerGross: r.remainingGross,
+        hasPlannerStream: !isYtdFallback,
+        lastPaycheckDate: r.lastPaycheckDate,
+        hasSavedFrequency: !!settings?.payFrequency,
+        fromLastPaycheckDate: () => paychecksFromLastDate(frequency, r.lastPaycheckDate as string),
+        fromFrequency: () => defaultRemainingPaychecks(frequency, new Date(), taxYear),
+      });
+      const hasRecurringPlannerStream = paycheckCount.plannerAuthoritative;
 
       // Company closure: saved-target / YTD-average projections only cover the
       // company's open days left this year (stream-based ones are already
       // closure-filtered by the generator).
       const closureWin = settings?.id && !hasRecurringPlannerStream
-        ? closureWindowForYear(closureLookup.periods, settings.id, getTodayLocalDateString(), currentTaxYear())
+        ? closureWindowForYear(closureLookup.periods, settings.id, getTodayLocalDateString(), taxYear)
         : null;
-      const baseRemainingPaychecks = settings?.remainingOverride != null
-        ? Math.max(0, Math.floor(settings.remainingOverride))
-        : autoPaychecks;
+      const baseRemainingPaychecks = paycheckCount.value;
       const remainingPaychecks = closureWin
         ? (closureWin.remainingDays > 0 ? Math.floor((baseRemainingPaychecks * closureWin.openRemainingDays) / closureWin.remainingDays) : 0)
         : baseRemainingPaychecks;
@@ -507,6 +524,10 @@ export function useW4Calculation(): W4CalculationResult {
         hasStreamProjection,
         settingsOnlyFuture: hasSavedFutureSettings && !hasStreamProjection,
         hasRecurringPlannerStream,
+        // Explicit user override vs calculated count (display only).
+        remainingPaychecksOverridden: paycheckCount.overridden,
+        calculatedRemainingPaychecks: paycheckCount.calculated,
+        remainingPaychecksSource: paycheckCount.calculatedSource,
         // Which existing source drives this employer's future paycheck data.
         projectionSource: (hasRecurringPlannerStream
           ? "planner"
@@ -526,7 +547,7 @@ export function useW4Calculation(): W4CalculationResult {
           ytd.paycheckCount > 0 && ytd.gross > 0 ? ytd.gross / ytd.paycheckCount : null,
       };
     });
-  }, [sourceRows, companyByEmployerKey, ytdByEmployerKey, closureLookup]);
+  }, [sourceRows, companyByEmployerKey, ytdByEmployerKey, closureLookup, taxYear]);
 
   const totalRemainingW2Gross = effectiveRows.reduce((s, r) => s + r.remainingGross, 0);
 
@@ -542,22 +563,23 @@ export function useW4Calculation(): W4CalculationResult {
       ? actualDebug
       : (currentPaceDebug ?? actualDebug));
 
-  const projectedTotalTax = Number(selectedDebug?.totalEstimatedTax ?? 0);
-  const taxesAlreadyWithheld =
-    Number(selectedDebug?.actualFederalWithheld ?? 0) +
-    Number(selectedDebug?.actualStateWithheld ?? 0);
-  // CANONICAL "actual saved": the same total Tax Overview treats as money set
-  // aside but not paid — manual tax-savings entries + per-entry additional tax
-  // reserves + explicitly saved amounts on business (1099/K-1) and YTD
-  // catch-up income rows (`transactions.actual_withholding`, the Business
-  // Activity "Amount you're saving for taxes" field). Recommendations are
-  // never included here.
-  const actualTaxSavedOrPaid = Number(
-    (selectedDebug as any)?.nonCountedSavingsTotal ??
-      selectedDebug?.taxSavingsSetAside ??
-      0,
+  // FEDERAL withholding only. State withholding is already netted against
+  // state tax inside the engine and is never a federal credit.
+  const taxesAlreadyWithheld = Number(selectedDebug?.actualFederalWithheld ?? 0);
+  // Cash set aside but NOT paid: manual tax-savings entries + per-entry
+  // additional reserves, and amounts saved on business income records.
+  const householdCashReserved = Number(selectedDebug?.taxSavingsSetAside ?? 0);
+  const businessCashReserved = Number((selectedDebug as any)?.taxReserves ?? 0);
+  const actualTaxSavedOrPaid = householdCashReserved + businessCashReserved;
+
+  // Estimated payments: only those recorded as FEDERAL, applied to this tax
+  // year and already paid. State and unclassified payments are shown as
+  // excluded, never inferred to be federal.
+  const paymentsByJurisdiction = useMemo(
+    () => buildPaymentsByJurisdiction((taxPayments || []) as any[], taxYear, todayStr),
+    [taxPayments, taxYear, todayStr],
   );
-  const estPaymentsAlreadyMade = Number(selectedDebug?.estimatedPaymentsMade ?? 0);
+  const estPaymentsAlreadyMade = paymentsByJurisdiction.federal;
 
   // Baseline future W-2 withholding — payroll only, excludes any extra the user
   // already has on their W-4 (that is applied once, below).
@@ -573,62 +595,68 @@ export function useW4Calculation(): W4CalculationResult {
     0,
   );
 
-  // ── SOURCE-SPECIFIC funding (the W-4 fix) ───────────────────────────────
-  // The W-4 ask must close ONLY the W-2 source's deficit:
-  //   W-2 allocated responsibility
-  //     − W-2 actual income-tax withholding (never FICA)
-  //     − expected baseline future W-2 withholding
-  //     − W-2's share of household estimated payments / savings
-  // Uncovered BUSINESS responsibility stays with the business source; it can
-  // no longer spill into W-2 withholding as a household residual.
-  const sourceFunding: SourceFundingPlan = buildSourceFundingPlan({
+  // ── FEDERAL funding plan (single source for the W-4 ask) ────────────────
+  // Progressive household tax is computed on combined income by the shared
+  // engine; the plan only splits that liability between the payroll channel
+  // (W-2 + other income) and the business channel, and never moves unfunded
+  // business tax into Step 4(c) unless the user elected it.
+  const federalFunding: FederalFundingPlan = buildFederalFundingPlan({
     allocation,
-    w2ActualWithheldYtd: taxesAlreadyWithheld,
-    w2ExpectedFutureBaselineWithholding: expectedFutureNormalW2Withholding,
-    estimatedPaymentsMade: estPaymentsAlreadyMade,
-    householdSavingsSetAside: actualTaxSavedOrPaid,
-  });
-
-  // Business/1099 funds its own canonical allocated responsibility minus its
-  // own coverage — not `future gross × rate`.
-  const businessRemainingNeed = sourceFunding.nonW2.remainingNeed;
-
-  // ONLY genuinely future Planner business income can produce a reserve credit.
-  // Recommendations attached to already-earned YTD 1099/K-1 income are guidance,
-  // not money, and never reduce the W-4 gap (audit finding #2).
-  const eligibleFutureBusinessReserves = computeEligibleFutureBusinessReserves({
-    enabled: countPlannedNonW2Reserves,
-    futureBusinessGross,
-    reserveRatePct: businessReserveRate,
-    nonW2RemainingNeed: businessRemainingNeed,
-  });
-  const plannedFutureBusinessReservesCounted = eligibleFutureBusinessReserves;
-
-  // ── Canonical reconciliation (single formula, no plug values) ────────────
-  const reconciliation = buildW4Reconciliation({
-    projectedTotalTax,
-    actualW2WithholdingYtd: taxesAlreadyWithheld,
+    federalIncomeTax: Number(selectedEstimate?.federalTax ?? 0),
+    selfEmploymentTax: Number(selectedEstimate?.seTax?.total ?? 0),
+    netInvestmentIncomeTax: Number(selectedEstimate?.niit ?? 0),
+    additionalMedicareWageTax: Number(selectedEstimate?.additionalMedicareWageTax ?? 0),
+    actualFederalWithheld: taxesAlreadyWithheld,
+    actualAdditionalMedicareWithheld: Number(selectedDebug?.actualAdditionalMedicareWithheld ?? 0),
+    projectedAdditionalMedicareWithheld: Number(selectedDebug?.projectedAdditionalMedicareWithheld ?? 0),
     futureBaselineW2Withholding: expectedFutureNormalW2Withholding,
     futureCurrentStep4c: currentExtraW4FutureWithholding,
-    actualSavedReserves: actualTaxSavedOrPaid,
-    estimatedPaymentsMade: estPaymentsAlreadyMade,
-    eligibleFutureBusinessReserves,
+    federalEstimatedPayments: estPaymentsAlreadyMade,
+    businessCashReserved,
+    householdCashReserved,
+    anticipatedFutureBusinessReserves: projectedPlannedFutureBusinessReserves,
+    personalStateTaxGross: Number(selectedEstimate?.personalStateTaxGross ?? 0),
+    businessStateTaxGross: Number(selectedEstimate?.businessStateTaxGross ?? 0),
+    fundBusinessThroughPayroll: fundBusinessTaxThroughPayroll,
+  });
+
+  const projectedTotalTax = federalFunding.liability.total;
+  const businessRemainingNeed = federalFunding.business.reserveNeed;
+  const plannedFutureBusinessReservesCounted = federalFunding.business.anticipatedFutureReserves;
+
+  // ── Canonical reconciliation (single formula, no plug values) ────────────
+  // Every row is a FEDERAL credit against the payroll-funded obligation.
+  const reconciliation = buildW4Reconciliation({
+    projectedTotalTax: federalFunding.payroll.obligation,
+    actualW2WithholdingYtd: federalFunding.payroll.actualFederalWithheld,
+    futureBaselineW2Withholding: federalFunding.payroll.futureBaselineW2Withholding,
+    futureCurrentStep4c: federalFunding.payroll.futureCurrentStep4c,
+    actualSavedReserves: federalFunding.payroll.cashReservedCredit,
+    estimatedPaymentsMade: federalFunding.payroll.estimatedPaymentCredit,
+    eligibleFutureBusinessReserves: 0,
+    otherCredits: federalFunding.payroll.additionalMedicareWithheld > 0
+      ? [{
+          key: "additionalMedicareWithheld",
+          label: "Additional Medicare Tax withheld by employers",
+          amount: federalFunding.payroll.additionalMedicareWithheld,
+        }]
+      : [],
   });
 
   const signedAnnualGap = reconciliation.signedRemainingGap;
   const remainingW4Gap = reconciliation.remainingGap;
 
-  // Kept for the card's reconciliation display and existing unit tests. The
-  // business term mirrors the toggle so the displayed lines reconcile with the
-  // gap in BOTH states.
+  // Terms of the same formula, kept for existing consumers and unit tests:
+  // computeSignedW4Gap(w4GapInputs) === signedAnnualGap.
   const w4GapInputs: W4GapInputs = {
-    projectedAnnualFederalTax: projectedTotalTax,
-    actualWithheldYtd: taxesAlreadyWithheld,
+    projectedAnnualFederalTax: federalFunding.payroll.obligation,
+    actualWithheldYtd:
+      federalFunding.payroll.actualFederalWithheld + federalFunding.payroll.additionalMedicareWithheld,
     projectedFutureFederalW2Withholding:
       expectedFutureNormalW2Withholding + currentExtraW4FutureWithholding,
-    actualTaxSavedOrPaid,
-    estimatedPaymentsMade: estPaymentsAlreadyMade,
-    plannedFutureNonW2ReservesCounted: plannedFutureBusinessReservesCounted,
+    actualTaxSavedOrPaid: federalFunding.payroll.cashReservedCredit,
+    estimatedPaymentsMade: federalFunding.payroll.estimatedPaymentCredit,
+    plannedFutureNonW2ReservesCounted: 0,
   };
 
 
@@ -642,19 +670,24 @@ export function useW4Calculation(): W4CalculationResult {
 
 
   // Total federal income tax the W-2 source must still withhold this year.
-  // Step-4(c)-invariant by construction (see w4Reconciliation), so employer
+  // Step-4(c)-invariant by construction (see buildFederalFundingPlan), so employer
   // targets cannot be re-weighted by what any employer currently has on file.
   const requiredFutureW2Withholding = reconciliation.requiredFutureW2Withholding;
 
 
   // Each employer takes a gross-weighted share of the shared requirement and
   // subtracts only ITS OWN baseline payroll withholding → stable targets.
+  const stableTargets = useMemo(
+    () => allocateStableW4Targets(effectiveRows as any[], requiredFutureW2Withholding),
+    [effectiveRows, requiredFutureW2Withholding],
+  );
+  const allocationSummary = useMemo(
+    () => summarizeW4Allocation(effectiveRows as any[], stableTargets, requiredFutureW2Withholding),
+    [effectiveRows, stableTargets, requiredFutureW2Withholding],
+  );
   const allocations = useMemo(
     () => {
-      const stable = allocateStableW4Targets(
-        effectiveRows as any[],
-        requiredFutureW2Withholding,
-      );
+      const stable = stableTargets;
       return effectiveRows
         .filter((r: any) => Math.max(0, Number(r.remainingPaychecks) || 0) > 0)
         .map((r: any) => {
@@ -666,11 +699,13 @@ export function useW4Calculation(): W4CalculationResult {
             exactEmployerGap:
               (t?.exactPerPaycheck ?? 0) * Math.max(0, Number(r.remainingPaychecks) || 0),
             step4cPerPaycheck,
+            capacityFlag: t?.capacityFlag ?? "ok",
+            baselineOverwithholding: t?.baselineOverwithholding ?? 0,
             employerGap: step4cPerPaycheck * Math.max(0, Number(r.remainingPaychecks) || 0),
           };
         }) as Allocation[];
     },
-    [effectiveRows, requiredFutureW2Withholding],
+    [effectiveRows, stableTargets],
   );
 
   const totalExtraThroughYearEnd = allocations.reduce(
@@ -701,7 +736,12 @@ export function useW4Calculation(): W4CalculationResult {
     annualTaxGap,
     annualTaxSurplus,
     allocation,
-    sourceFunding,
+    federalFunding,
+    fundBusinessTaxThroughPayroll,
+    setFundBusinessTaxThroughPayroll,
+    allocationSummary,
+    excludedStatePayments: paymentsByJurisdiction.state,
+    excludedUnclassifiedPayments: paymentsByJurisdiction.unknown,
     businessRemainingNeed,
     projectedPlannedFutureBusinessReserves,
     // ── Canonical reconciliation values (single source for the card's

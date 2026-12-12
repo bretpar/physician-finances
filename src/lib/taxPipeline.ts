@@ -417,6 +417,16 @@ export function buildTaxAdjustmentPipeline(estimate: TaxEstimate): TaxAdjustment
     sourceData: { additionalMedicare: n(estimate.seTax.additionalMedicare) },
   });
   out.push({
+    id: "wage_additional_medicare",
+    displayName: "Additional Medicare Tax on wages (0.9%)",
+    stage: TaxStage.Surtaxes,
+    enabled: true,
+    amount: n(estimate.additionalMedicareWageTax),
+    sign: "add",
+    explanation: "0.9% on household Medicare wages over the filing-status threshold (Form 8959 Part I).",
+    sourceData: { additionalMedicareWageTax: n(estimate.additionalMedicareWageTax) },
+  });
+  out.push({
     id: "niit",
     displayName: "Net Investment Income Tax (3.8%)",
     stage: TaxStage.Surtaxes,

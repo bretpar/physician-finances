@@ -27,6 +27,8 @@ export type IncomeBucket = "personal" | "business";
 
 export interface SavingsRateSettingsLike {
   withholdingMethod?: string | null;
+  /** Election: federal business tax is funded through W-2 payroll withholding. */
+  fundBusinessTaxThroughPayroll?: boolean | null;
   manualEffectiveTaxRate?: number | null;
   stateIncomeTaxEnabled?: boolean | null;
   /** Backwards-compatible alias for personal state income tax only. */

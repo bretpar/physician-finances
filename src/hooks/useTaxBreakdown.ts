@@ -213,6 +213,8 @@ export interface TaxBreakdownResult {
   qualifyingChildrenCount: number;
   otherDependentsCount: number;
   totalEstimatedTax: number;
+  /** Form 8959 Part I tax on wages (inside totalEstimatedTax). */
+  additionalMedicareWageTax?: number;
   personalStateTax: number;
   businessStateTax: number;
   stateTax: number;
@@ -996,6 +998,7 @@ export function useTaxBreakdown(
       qualifyingChildrenCount: Number(settings?.qualifyingChildrenCount) || 0,
       otherDependentsCount: Number(settings?.otherDependentsCount) || 0,
       totalEstimatedTax,
+      additionalMedicareWageTax: Number(debug.additionalMedicareWageTax ?? 0),
       personalStateTax, businessStateTax, stateTax,
       federalWithheldPaid: debug.federalWithheld,
       stateWithheldPaid: debug.stateWithheld,

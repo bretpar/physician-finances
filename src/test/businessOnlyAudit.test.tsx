@@ -183,7 +183,9 @@ vi.mock("@/hooks/useTaxEstimate", () => ({
     debug: { recommendedSetAside: 0, totalEstimatedTax: 0, remainingTaxDue: 0 },
   }),
 }));
+vi.mock("@/hooks/useTaxPayments", () => ({ useTaxPayments: () => ({ data: [] }) }));
 vi.mock("@/hooks/useTaxSettings", () => ({
+  useUpdateTaxSettings: () => ({ mutate: vi.fn() }),
   useTaxSettings: () => ({
     data: {
       incomeProfileType: "business_only",

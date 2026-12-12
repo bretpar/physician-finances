@@ -313,12 +313,13 @@ export default function Reports() {
         ? {
             // Gross liabilities only: the engine's personalStateTax / businessStateTax /
             // totalTaxLiability are already net of state withholding.
-            federalGross: est.federalTax || 0,
+            // Includes the Additional Medicare Tax on wages (Form 8959 Part I).
+            federalGross: (est.federalTax || 0) + (est.additionalMedicareWageTax || 0),
             selfEmployment: est.seTax?.total || 0,
             niit: est.niit || 0,
             stateGross: (est.personalStateTaxGross ?? ((est.personalStateTax || 0) + (est.personalStateWithheldCredited || 0)))
               + (est.businessStateTaxGross ?? ((est.businessStateTax || 0) + (est.businessStateWithheldCredited || 0))),
-            federalWithheld: est.federalWithheld || 0,
+            federalWithheld: (est.federalWithheld || 0) + (est.additionalMedicareWithheld || 0),
             stateWithheld: est.stateWithheld || 0,
           }
         : null,

@@ -50,6 +50,13 @@
       "when": 1797041277415,
       "tag": "0006_tax_payments_jurisdiction",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797047202876,
+      "tag": "0007_tax_settings_fund_business_tax_through_payroll",
+      "breakpoints": true
     }
   ]
 }

@@ -672,7 +672,6 @@ export default function W4PaycheckAdjustmentCard() {
     employerW4Recommendations,
     remainingW4Gap,
     countPlannedNonW2Reserves,
-    setCountPlannedNonW2Reserves,
     projectedHouseholdGross,
     projectedFederalWithholding,
     annualTaxGap,
@@ -681,12 +680,21 @@ export default function W4PaycheckAdjustmentCard() {
     projectedTotalTax,
     reconciliation,
     hasNonW2Income,
+    federalFunding,
+    fundBusinessTaxThroughPayroll,
+    setFundBusinessTaxThroughPayroll,
+    allocationSummary,
+    allocations,
+    excludedStatePayments,
+    excludedUnclassifiedPayments,
   } = useW4Calculation();
   const { updateCompany } = useCompanies();
 
   const [showHow, setShowHow] = useState(false);
 
-  const handleToggleChange = setCountPlannedNonW2Reserves;
+  const capacityByEmployer = new Map(
+    (allocations as any[]).map((a) => [a.streamId, a.capacityFlag as string] as const),
+  );
 
 
   // Data-completeness signals used to warn users when the W-4 recommendation
@@ -816,6 +824,11 @@ export default function W4PaycheckAdjustmentCard() {
                       <p className="text-xs text-muted-foreground mt-0.5">
                         {r.remainingPaychecks} paycheck
                         {r.remainingPaychecks === 1 ? "" : "s"} remaining
+                        {(r as any).remainingPaychecksOverridden && (
+                          <span data-testid={`w4-paychecks-override-${slug}`}>
+                            {" "}· your override (calculated: {(r as any).calculatedRemainingPaychecks})
+                          </span>
+                        )}
                       </p>
                       <ProjectionSourceLabel row={r as any} slug={slug} />
                     </div>
@@ -920,7 +933,7 @@ export default function W4PaycheckAdjustmentCard() {
                             {hasNonW2Income && (
                               <p className="text-[11px] text-muted-foreground/80 leading-snug mt-1.5">
                                 {!countPlannedNonW2Reserves && change.direction === "increase"
-                                  ? "If you prefer to cover your remaining tax gap through W-4 withholding."
+                                  ? "Includes your business taxes, as you chose below."
                                   : countPlannedNonW2Reserves && change.direction === "decrease"
                                     ? "Assumes you continue making your planned business tax reserves."
                                     : null}
@@ -935,6 +948,16 @@ export default function W4PaycheckAdjustmentCard() {
                       Enter the recommended amount in Form W-4 Step 4(c) · about{" "}
                       {fmt(annualForEmployer)} extra this year.
                     </p>
+                    {capacityByEmployer.get(r.streamId) && capacityByEmployer.get(r.streamId) !== "ok" && (
+                      <p
+                        className="text-xs text-foreground rounded-md border border-warning/40 bg-warning/10 p-2"
+                        data-testid={`w4-capacity-warning-${slug}`}
+                      >
+                        {capacityByEmployer.get(r.streamId) === "exceeds_net_pay"
+                          ? "This amount is more than the take-home pay left in each paycheck, so it cannot be withheld in full. The rest will need another payment, such as an estimated tax payment."
+                          : "This would take more than half of each paycheck in federal withholding. Consider covering part of it with an estimated tax payment instead."}
+                      </p>
+                    )}
                   </CardContent>
                 </Card>
               );
@@ -963,9 +986,9 @@ export default function W4PaycheckAdjustmentCard() {
                 </TooltipTrigger>
                 <TooltipContent className="max-w-xs">
                   <p className="text-xs">
-                    The remaining federal income tax gap after W-2 withholding,
-                    estimated payments, saved tax entries, and optional planned
-                    non-W-2 reserves.
+                    Federal tax funded through payroll, minus federal withholding,
+                    federal estimated payments and cash you have reserved. State
+                    tax and state payments are not part of a federal W-4.
                   </p>
                 </TooltipContent>
               </Tooltip>
@@ -975,43 +998,36 @@ export default function W4PaycheckAdjustmentCard() {
             </span>
           </div>
 
-          {/* Compact non-W-2 reserves toggle — hidden for W-2-only users */}
+          {/* Explicit election — hidden for W-2-only users. Default off. */}
           {hasNonW2Income && (
             <div className="rounded-md border border-border p-3 flex items-start justify-between gap-3">
               <div className="flex-1 min-w-0">
                 <Label
-                  htmlFor="w4-count-nonw2"
+                  htmlFor="w4-fund-business"
                   className="text-sm font-medium text-foreground"
                 >
-                  Include business tax reserves
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        aria-label="About including business tax reserves"
-                        className="text-muted-foreground hover:text-foreground transition-colors ml-1 align-middle"
-                      >
-                        <Info className="h-3.5 w-3.5 inline" />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent className="max-w-xs">
-                      <p className="text-xs">
-                        ON: assume you will continue saving separately for 1099/K-1/business taxes.
-                        OFF: do not assume those future savings; show how much of the remaining tax gap could be covered through your W-4s.
-                      </p>
-                    </TooltipContent>
-                  </Tooltip>
+                  Fund business taxes through W-4 withholding
                 </Label>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Count your planned 1099/K-1/business tax savings toward your tax needs, which may reduce how much extra W-4 withholding you need.
+                  {fundBusinessTaxThroughPayroll
+                    ? "On: your W-4 amounts also cover federal tax on business income. Business reserve suggestions then cover only state business tax, so the same tax is never requested twice."
+                    : "Off: your W-4 covers tax on wages and other income only. Federal tax on business income is funded by your business reserves and estimated payments."}
                 </p>
               </div>
               <Switch
-                id="w4-count-nonw2"
-                checked={countPlannedNonW2Reserves}
-                onCheckedChange={handleToggleChange}
+                id="w4-fund-business"
+                data-testid="w4-fund-business-switch"
+                checked={fundBusinessTaxThroughPayroll}
+                onCheckedChange={setFundBusinessTaxThroughPayroll}
               />
             </div>
+          )}
+
+          {!fundBusinessTaxThroughPayroll && federalFunding.business.unfunded > 0.005 && (
+            <p className="text-xs text-foreground rounded-md border border-warning/40 bg-warning/10 p-2" data-testid="w4-business-unfunded">
+              {fmtCents(federalFunding.business.unfunded)} of federal tax on business income is not yet
+              covered by payments, cash reserved or planned reserves. It is not included in your W-4 amounts.
+            </p>
           )}
 
           {/* Compact data-completeness warning (single line, links to Settings) */}
@@ -1084,18 +1100,33 @@ export default function W4PaycheckAdjustmentCard() {
             <CollapsibleContent>
               <div className="mt-2 space-y-3 rounded-md border border-border p-3">
                 <div className="space-y-1" data-testid="w4-calculation-details">
-                  <Row label="Estimated annual tax liability" value={fmtCents(projectedTotalTax)} />
-                  {reconciliation.credits.map((c) => (
+                  <Row label="Projected federal tax for the year" value={fmtCents(projectedTotalTax)} />
+                  <RowSmall label="Federal income tax" value={fmtCents(federalFunding.liability.federalIncomeTax)} />
+                  {federalFunding.liability.selfEmploymentTax > 0 && (
+                    <RowSmall label="Self-employment tax" value={fmtCents(federalFunding.liability.selfEmploymentTax)} />
+                  )}
+                  {federalFunding.liability.additionalMedicareWageTax > 0 && (
+                    <RowSmall label="Additional Medicare Tax on wages" value={fmtCents(federalFunding.liability.additionalMedicareWageTax)} />
+                  )}
+                  {federalFunding.liability.netInvestmentIncomeTax > 0 && (
+                    <RowSmall label="Net investment income tax" value={fmtCents(federalFunding.liability.netInvestmentIncomeTax)} />
+                  )}
+                  {federalFunding.business.obligation > 0 && !fundBusinessTaxThroughPayroll && (
+                    <Row label="Business share (funded separately)" value={`− ${fmtCents(federalFunding.business.obligation)}`} />
+                  )}
+                  {fundBusinessTaxThroughPayroll && federalFunding.business.obligation > 0 && (
                     <Row
-                      key={c.key}
-                      label={
-                        c.key === "eligibleFutureBusinessReserves" && !countPlannedNonW2Reserves
-                          ? `${c.label} (not counted)`
-                          : c.label
-                      }
-                      value={fmtCents(c.amount)}
+                      label="Business share already paid or reserved"
+                      value={`− ${fmtCents(federalFunding.business.obligation - federalFunding.payroll.businessFundedThroughPayroll)}`}
                     />
-                  ))}
+                  )}
+                  <div className="my-1 border-t border-border" />
+                  <Row label="Federal tax to fund through payroll" value={fmtCents(reconciliation.projectedTotalTax)} bold />
+                  {reconciliation.credits
+                    .filter((c) => c.key !== "eligibleFutureBusinessReserves" || c.amount > 0)
+                    .map((c) => (
+                      <Row key={c.key} label={c.label} value={`− ${fmtCents(c.amount)}`} />
+                    ))}
                   <div className="my-1 border-t border-border" />
                   <Row label="Remaining annual W-4 gap" value={fmtCents(remainingW4Gap)} bold />
                   {reconciliation.signedRemainingGap < 0 && (
@@ -1103,6 +1134,49 @@ export default function W4PaycheckAdjustmentCard() {
                       label="Projected over-withholding"
                       value={fmtCents(Math.abs(reconciliation.signedRemainingGap))}
                     />
+                  )}
+                  {allocationSummary.unavoidableBaselineOverwithholding > 0.005 && (
+                    <p className="text-xs text-muted-foreground" data-testid="w4-baseline-overwithholding">
+                      Regular payroll withholding alone is projected to exceed this need by{" "}
+                      {fmtCents(allocationSummary.unavoidableBaselineOverwithholding)}. Step 4(c) cannot
+                      go below $0, so no extra withholding is recommended.
+                    </p>
+                  )}
+                </div>
+
+                {federalFunding.business.obligation > 0 && (
+                  <div className="space-y-1" data-testid="w4-business-funding">
+                    <p className="text-xs font-medium text-foreground">Federal tax on business income</p>
+                    <RowSmall label="Income tax share + self-employment tax" value={fmtCents(federalFunding.business.obligation)} />
+                    <RowSmall label="Federal estimated payments made" value={`− ${fmtCents(federalFunding.business.estimatedPaymentCredit)}`} />
+                    <RowSmall label="Cash reserved (not yet paid)" value={`− ${fmtCents(federalFunding.business.cashReserved)}`} />
+                    {fundBusinessTaxThroughPayroll ? (
+                      <RowSmall label="Funded through W-4 withholding" value={`− ${fmtCents(federalFunding.payroll.businessFundedThroughPayroll)}`} />
+                    ) : (
+                      <>
+                        <RowSmall label="Planned reserves from future business income" value={`− ${fmtCents(federalFunding.business.anticipatedFutureReserves)}`} />
+                        <RowSmall label="Not yet funded" value={fmtCents(federalFunding.business.unfunded)} />
+                      </>
+                    )}
+                    <RowSmall label="Still to be sent to the IRS" value={fmtCents(federalFunding.business.plannedFutureRemittances)} />
+                  </div>
+                )}
+
+                <div className="space-y-1" data-testid="w4-payment-balances">
+                  <p className="text-xs font-medium text-foreground">Paid vs. planned</p>
+                  <RowSmall label="Federal tax actually paid so far" value={fmtCents(federalFunding.actualPayments)} />
+                  <RowSmall label="Left to pay" value={fmtCents(Math.max(0, federalFunding.actualPaymentBalance))} />
+                  <RowSmall label="Planned funding (future withholding, cash reserved, planned reserves)" value={fmtCents(federalFunding.projectedFunding)} />
+                  {(excludedStatePayments > 0 || excludedUnclassifiedPayments > 0) && (
+                    <p className="text-xs text-muted-foreground" data-testid="w4-excluded-payments">
+                      Not counted here:
+                      {excludedStatePayments > 0 ? ` ${fmtCents(excludedStatePayments)} in state payments` : ""}
+                      {excludedStatePayments > 0 && excludedUnclassifiedPayments > 0 ? " and" : ""}
+                      {excludedUnclassifiedPayments > 0
+                        ? ` ${fmtCents(excludedUnclassifiedPayments)} in payments not yet marked Federal or State (edit them on Tax Overview)`
+                        : ""}
+                      .
+                    </p>
                   )}
                 </div>
 

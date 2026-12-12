@@ -231,3 +231,257 @@ export function w2AdditionalWithholdingPerPaycheck(
   if (n <= 0) return 0;
   return round2(plan.w2.remainingNeed / n);
 }
+
+// ──────────────────────────────────────────────────────────────────────────
+// FEDERAL funding plan — the only supported input for a W-4 recommendation.
+// ──────────────────────────────────────────────────────────────────────────
+//
+// The household plan above mixes federal and state money. A Form W-4 only
+// moves FEDERAL income-tax withholding, so the W-4 ask is built from federal
+// liabilities and federal credits alone, split into two funding channels:
+//
+//   payroll  — W-2 wages + income with no funding mechanism of its own
+//              (investments / other income; Form W-4 Step 4(a) territory)
+//   business — business profit: its share of federal income tax + all
+//              self-employment tax, funded by business reserves and
+//              estimated payments
+//
+// Rules (enforced by tests):
+//   F1. payroll + business obligations = total federal liability.
+//   F2. Unfunded business tax NEVER moves into the payroll target unless the
+//       user elected `fundBusinessThroughPayroll`.
+//   F3. With the election on, the business reserve need is 0 — the same
+//       obligation is never requested twice.
+//   F4. Cash reserves and anticipated reserves are projected FUNDING. They
+//       are never part of actual payments.
+//   F5. State liability, state withholding and non-federal estimated
+//       payments never enter this plan.
+
+export interface FederalFundingPlanInput {
+  /** Canonical allocation built from the same annual estimate as the figures below. */
+  allocation: AnnualTaxAllocation;
+  federalIncomeTax: number;
+  selfEmploymentTax: number;
+  netInvestmentIncomeTax?: number;
+  /** Form 8959 Part I tax on wages. */
+  additionalMedicareWageTax?: number;
+
+  /** Federal INCOME tax withheld to date (never FICA, never state). */
+  actualFederalWithheld: number;
+  /** Additional Medicare Tax withheld to date (Form 8959 Part V). */
+  actualAdditionalMedicareWithheld?: number;
+  /** Additional Medicare Tax employers are expected to withhold on planned wages. */
+  projectedAdditionalMedicareWithheld?: number;
+  /** Future W-2 federal withholding at current payroll settings, excluding Step 4(c). */
+  futureBaselineW2Withholding: number;
+  /** Step 4(c) already on file × remaining paychecks. */
+  futureCurrentStep4c: number;
+
+  /** Estimated payments recorded as FEDERAL and applied to this tax year. */
+  federalEstimatedPayments: number;
+
+  /** Cash set aside on business income records (covers federal and state). */
+  businessCashReserved?: number;
+  /** Household tax savings not tied to one source (covers federal and state). */
+  householdCashReserved?: number;
+  /** Reserves expected from future, unconverted Planner business income (all taxes). */
+  anticipatedFutureBusinessReserves?: number;
+
+  /** Gross state liabilities, used only to size the federal share of cash reserves. */
+  personalStateTaxGross?: number;
+  businessStateTaxGross?: number;
+
+  /** Explicit user election. Default false. */
+  fundBusinessThroughPayroll?: boolean;
+}
+
+export interface FederalFundingPlan {
+  liability: {
+    federalIncomeTax: number;
+    selfEmploymentTax: number;
+    netInvestmentIncomeTax: number;
+    additionalMedicareWageTax: number;
+    total: number;
+  };
+  /** Allocated federal obligation by source. Sums to liability.total. */
+  allocated: { w2: number; otherIncome: number; business: number };
+
+  payroll: {
+    /** W-2 + other-income obligation, plus the business transfer when elected. */
+    obligation: number;
+    /** Business obligation moved here by the election (0 otherwise). */
+    businessFundedThroughPayroll: number;
+    actualFederalWithheld: number;
+    additionalMedicareWithheld: number;
+    futureBaselineW2Withholding: number;
+    futureCurrentStep4c: number;
+    estimatedPaymentCredit: number;
+    cashReservedCredit: number;
+    /** Obligation − every credit except the Step 4(c) on file. Step-4(c)-invariant. */
+    gapBeforeStep4c: number;
+    /** Signed: positive = under-withheld. */
+    signedGap: number;
+    remainingGap: number;
+    /** Total future W-2 withholding required (baseline + target Step 4(c)). */
+    requiredFutureW2Withholding: number;
+    /** Baseline payroll withholding alone exceeds the need; Step 4(c) cannot go below $0. */
+    unavoidableBaselineOverwithholding: number;
+  };
+
+  business: {
+    obligation: number;
+    estimatedPaymentCredit: number;
+    cashReserved: number;
+    anticipatedFutureReserves: number;
+    /** Still to be sent to the IRS for business tax (obligation − payments). */
+    plannedFutureRemittances: number;
+    /** What business reserves must still fund. 0 when funded through payroll. */
+    reserveNeed: number;
+    /** Not covered by payments, cash reserved or anticipated reserves. */
+    unfunded: number;
+    fundedThroughPayroll: boolean;
+  };
+
+  /** Taxes actually paid: withholding to date + federal estimated payments. */
+  actualPayments: number;
+  /** liability.total − actualPayments. */
+  actualPaymentBalance: number;
+  /** Future withholding + cash reserved + anticipated reserves. Not payments. */
+  projectedFunding: number;
+  /** actualPaymentBalance − projectedFunding (before any new recommendation). Signed. */
+  projectedFundingBalance: number;
+  /** Federal liability nobody is yet funding once the W-4 recommendation is followed. */
+  unfundedHouseholdLiability: number;
+  /** Federal estimated payments / reserves beyond what either channel needed. */
+  estimatedPaymentsUnapplied: number;
+  cashReservedUnapplied: number;
+}
+
+function sourceOf(allocation: AnnualTaxAllocation, id: string) {
+  return (allocation?.sources ?? []).find((s) => s.sourceId === id);
+}
+
+export function buildFederalFundingPlan(input: FederalFundingPlanInput): FederalFundingPlan {
+  const federalIncomeTax = round2(pos(input.federalIncomeTax));
+  const selfEmploymentTax = round2(pos(input.selfEmploymentTax));
+  const netInvestmentIncomeTax = round2(pos(input.netInvestmentIncomeTax));
+  const additionalMedicareWageTax = round2(pos(input.additionalMedicareWageTax));
+  const total = round2(federalIncomeTax + selfEmploymentTax + netInvestmentIncomeTax + additionalMedicareWageTax);
+
+  // ── Allocation: progressive tax is computed on combined income upstream;
+  // here it is only split by each source's share of the taxable base. ──
+  const w2Src = sourceOf(input.allocation, ALLOCATION_BUCKETS.w2);
+  const bizSrc = sourceOf(input.allocation, ALLOCATION_BUCKETS.business);
+  const w2Allocated = round2(pos(w2Src?.allocatedFederalIncomeTax) + additionalMedicareWageTax);
+  // Self-employment tax belongs to the business in full, whatever the weights.
+  const businessAllocated = round2(
+    Math.min(total - w2Allocated, pos(bizSrc?.allocatedFederalIncomeTax) + selfEmploymentTax),
+  );
+  // Investments, other income, NIIT and any rounding residual.
+  const otherAllocated = round2(total - w2Allocated - businessAllocated);
+
+  const elected = input.fundBusinessThroughPayroll === true;
+
+  // ── Federal share of mixed (federal + state) cash reserves ──
+  const businessState = pos(input.businessStateTaxGross);
+  const personalState = pos(input.personalStateTaxGross);
+  const businessFederalShare =
+    businessAllocated + businessState > 0 ? businessAllocated / (businessAllocated + businessState) : 1;
+  const householdFederalShare =
+    total + businessState + personalState > 0 ? total / (total + businessState + personalState) : 1;
+
+  // ── Payroll direct coverage (Step 4(c) on file is applied last) ──
+  const actualFederalWithheld = round2(pos(input.actualFederalWithheld));
+  const actualAmt = round2(pos(input.actualAdditionalMedicareWithheld));
+  const projectedAmt = round2(pos(input.projectedAdditionalMedicareWithheld));
+  const additionalMedicareWithheld = round2(actualAmt + projectedAmt);
+  const futureBaseline = round2(pos(input.futureBaselineW2Withholding));
+  const step4c = round2(pos(input.futureCurrentStep4c));
+  const payrollOwn = round2(w2Allocated + otherAllocated);
+  const payrollDirect = round2(actualFederalWithheld + additionalMedicareWithheld + futureBaseline);
+
+  // ── Federal estimated payments: the business channel first (they are how
+  // business tax is remitted), any excess to the payroll channel. ──
+  const estPaid = round2(pos(input.federalEstimatedPayments));
+  const estBusiness = Math.min(estPaid, businessAllocated);
+  const payrollUncoveredAfterDirect = Math.max(0, payrollOwn - payrollDirect);
+  const estPayroll = Math.min(round2(estPaid - estBusiness), payrollUncoveredAfterDirect);
+  const estimatedPaymentsUnapplied = round2(estPaid - estBusiness - estPayroll);
+
+  // ── Cash reserved (never a payment) ──
+  const businessReservedFederal = round2(pos(input.businessCashReserved) * businessFederalShare);
+  const businessUncoveredAfterEst = round2(businessAllocated - estBusiness);
+  const businessReserveCredit = Math.min(businessReservedFederal, businessUncoveredAfterEst);
+  const householdReservedFederal = round2(pos(input.householdCashReserved) * householdFederalShare);
+  const hh = creditProRata(householdReservedFederal, [
+    Math.max(0, payrollUncoveredAfterDirect - estPayroll),
+    Math.max(0, businessUncoveredAfterEst - businessReserveCredit),
+  ]);
+  const payrollReserveCredit = hh.parts[0];
+  const businessCashReserved = round2(businessReserveCredit + hh.parts[1]);
+  const cashReservedUnapplied = round2(
+    businessReservedFederal - businessReserveCredit + householdReservedFederal - hh.used,
+  );
+
+  // ── Business channel ──
+  const businessRemainingAfterCash = Math.max(0, round2(businessUncoveredAfterEst - businessCashReserved));
+  const businessFundedThroughPayroll = elected ? businessRemainingAfterCash : 0;
+  const anticipatedFutureReserves = elected
+    ? 0
+    : Math.min(
+        round2(pos(input.anticipatedFutureBusinessReserves) * businessFederalShare),
+        businessRemainingAfterCash,
+      );
+  const reserveNeed = elected ? 0 : businessRemainingAfterCash;
+  const businessUnfunded = elected ? 0 : round2(businessRemainingAfterCash - anticipatedFutureReserves);
+
+  // ── Payroll channel ──
+  const payrollObligation = round2(payrollOwn + businessFundedThroughPayroll);
+  const gapBeforeStep4c = round2(payrollObligation - payrollDirect - estPayroll - payrollReserveCredit);
+  const signedGap = round2(gapBeforeStep4c - step4c);
+  const requiredFutureW2Withholding = round2(Math.max(0, gapBeforeStep4c) + futureBaseline);
+
+  // ── Actual payments vs projected funding — two separate balances ──
+  const actualPayments = round2(actualFederalWithheld + actualAmt + estPaid);
+  const actualPaymentBalance = round2(total - actualPayments);
+  const projectedFunding = round2(
+    futureBaseline + step4c + projectedAmt + payrollReserveCredit + businessCashReserved + anticipatedFutureReserves,
+  );
+
+  return {
+    liability: { federalIncomeTax, selfEmploymentTax, netInvestmentIncomeTax, additionalMedicareWageTax, total },
+    allocated: { w2: w2Allocated, otherIncome: otherAllocated, business: businessAllocated },
+    payroll: {
+      obligation: payrollObligation,
+      businessFundedThroughPayroll,
+      actualFederalWithheld,
+      additionalMedicareWithheld,
+      futureBaselineW2Withholding: futureBaseline,
+      futureCurrentStep4c: step4c,
+      estimatedPaymentCredit: round2(estPayroll),
+      cashReservedCredit: payrollReserveCredit,
+      gapBeforeStep4c,
+      signedGap,
+      remainingGap: Math.max(0, signedGap),
+      requiredFutureW2Withholding,
+      unavoidableBaselineOverwithholding: Math.max(0, round2(-gapBeforeStep4c)),
+    },
+    business: {
+      obligation: businessAllocated,
+      estimatedPaymentCredit: round2(estBusiness),
+      cashReserved: businessCashReserved,
+      anticipatedFutureReserves,
+      plannedFutureRemittances: round2(businessAllocated - estBusiness),
+      reserveNeed,
+      unfunded: businessUnfunded,
+      fundedThroughPayroll: elected,
+    },
+    actualPayments,
+    actualPaymentBalance,
+    projectedFunding,
+    projectedFundingBalance: round2(actualPaymentBalance - projectedFunding),
+    unfundedHouseholdLiability: businessUnfunded,
+    estimatedPaymentsUnapplied,
+    cashReservedUnapplied,
+  };
+}

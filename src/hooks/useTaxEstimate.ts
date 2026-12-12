@@ -1,6 +1,7 @@
 import { readBusinessRelationship } from "@/lib/businessRelationships";
 import { applySameYearRefunds } from "@/lib/signedExpense";
 import { paycheckSection125 } from "@/lib/w2PayrollTax";
+import { computeAdditionalMedicareWithholding, type EmployerMedicareWages } from "@/lib/additionalMedicare";
 import { fsaConfigsByStream } from "@/hooks/useProjectedIncome";
 import { employerMatchFormulaByStream } from "@/lib/employerMatchPaycheck";
 import { readEmployerContributionFormula } from "@/lib/employerContributionFormula";
@@ -1289,6 +1290,41 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         if (earner !== "spouse") continue;
         projectedSpouseW2FicaWages += Math.max(0, p.grossAmount - getProjectedTotals([p], streams || [], companies).section125Deductions);
       }
+      // ── Additional Medicare Tax withholding (Form 8959 Part V) ───────────
+      // Per employer, because employers withhold the 0.9% on their own wages
+      // above $200,000. Kept apart from ordinary Medicare and income tax.
+      const medicareEmployers = new Map<string, EmployerMedicareWages>();
+      const medicareEmployer = (key: string) => {
+        let row = medicareEmployers.get(key);
+        if (!row) { row = { key, actualWages: 0, actualWagesWithMedicareRecorded: 0, actualMedicareWithheld: 0, projectedWages: 0 }; medicareEmployers.set(key, row); }
+        return row;
+      };
+      // Name first (resolved from the saved company) so a paycheck without a
+      // company id still joins the same employer as its Planner stream.
+      const employerKey = (sourceId: unknown, name: unknown) =>
+        String((sourceId ? companyById.get(String(sourceId))?.name : "") || name || sourceId || "unknown").trim().toLowerCase();
+      for (const e of personal as any[]) {
+        if (classifyPersonalIncome(e) !== "w2") continue;
+        const wages = Math.max(0, Number(e.paycheck_amount || 0) - paycheckSection125(e, isHealthcarePretax(e)));
+        const row = medicareEmployer(employerKey(e.source_id, e.company));
+        row.actualWages += wages;
+        const medicare = Number(e.medicare_withholding || 0);
+        if (medicare > 0) { row.actualWagesWithMedicareRecorded += wages; row.actualMedicareWithheld += medicare; }
+      }
+      for (const c of (ytdCatchups || []) as any[]) {
+        if (c.tax_year !== currentYear || c.source_type !== "w2") continue;
+        const section125 = Number(c.healthcare_premiums || 0) + Number(c.dental_vision || 0) + Number(c.hsa_contribution || 0);
+        medicareEmployer(employerKey(c.company_id, c.company_name)).actualWages += Math.max(0, Number(c.gross_income || 0) - section125);
+      }
+      for (const p of projectedPaychecks) {
+        if (p.matchStatus !== "active") continue;
+        const stream = streamById.get(p.streamId);
+        if (normalizeFilingType(stream?.company_type || p.streamCompanyType) !== "w2") continue;
+        medicareEmployer(employerKey(stream?.source_id, stream?.company)).projectedWages +=
+          Math.max(0, p.grossAmount - getProjectedTotals([p], streams || [], companies).section125Deductions);
+      }
+      const additionalMedicareWithholding = computeAdditionalMedicareWithholding([...medicareEmployers.values()]);
+
       // Personal Income dividends and taxable interest are already in ordinary
       // income (personalOrdinary); here they only join the §1411 base.
       const netInvestmentIncome = Math.max(0, investmentPosition.netInvestmentIncome + personalCapGains + personalRental + personalNetInvestmentIncome(personal));
@@ -1362,6 +1398,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           standaloneRetirementRouting[incomeScope].employeePreTaxDeduction +
           standaloneRetirementRouting[incomeScope].traditionalIraDeduction,
         txActualWithholding,
+        actualAdditionalMedicareWithheld: additionalMedicareWithholding.actual,
+        projectedAdditionalMedicareWithheld: additionalMedicareWithholding.projected,
         actualEstimatedPaymentsMade: quarterlyPaid,
         taxSavingsSetAside: savingsTotal,
         remainingPayPeriods,

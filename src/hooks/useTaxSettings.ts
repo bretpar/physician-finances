@@ -85,6 +85,8 @@ export interface TaxRates {
   lastYearTax: number;
   /** Year-specific prior-year tax and AGI for the safe-harbor test (see safeHarbor.ts). */
   priorYearTaxInputs: PriorYearTaxInputsByYear;
+  /** Explicit election: fund federal business tax through W-2 withholding (default off). */
+  fundBusinessTaxThroughPayroll: boolean;
   standardDeductionOverride: number | null;
   ssWageCap: number;
   /**
@@ -186,6 +188,7 @@ const DEFAULT_RATES: TaxRates = {
   dateOfBirth: null,
   lastYearTax: 0,
   priorYearTaxInputs: {},
+  fundBusinessTaxThroughPayroll: false,
   standardDeductionOverride: null,
   ssWageCap: SS_WAGE_BASE,
   customSsWageCapEnabled: false,
@@ -342,6 +345,7 @@ function mapTaxSettingsRow(data: any): TaxRates {
     dateOfBirth: d.date_of_birth ? String(d.date_of_birth).slice(0, 10) : null,
     lastYearTax: Number(data.last_year_tax) || 0,
     priorYearTaxInputs: (d.prior_year_tax_inputs && typeof d.prior_year_tax_inputs === "object" ? d.prior_year_tax_inputs : {}) as PriorYearTaxInputsByYear,
+    fundBusinessTaxThroughPayroll: d.fund_business_tax_through_payroll === true,
     standardDeductionOverride: data.standard_deduction_override != null ? Number(data.standard_deduction_override) : null,
     ssWageCap: resolveEffectiveSsWageCap(data.ss_wage_cap, data.custom_ss_wage_cap_enabled),
     customSsWageCapEnabled: !!data.custom_ss_wage_cap_enabled,
@@ -440,6 +444,7 @@ export function useUpdateTaxSettings() {
       if (rest.dateOfBirth !== undefined) payload.date_of_birth = rest.dateOfBirth || null;
       if (rest.lastYearTax !== undefined) payload.last_year_tax = rest.lastYearTax;
       if (rest.priorYearTaxInputs !== undefined) payload.prior_year_tax_inputs = rest.priorYearTaxInputs;
+      if (rest.fundBusinessTaxThroughPayroll !== undefined) payload.fund_business_tax_through_payroll = rest.fundBusinessTaxThroughPayroll;
       if (rest.standardDeductionOverride !== undefined) payload.standard_deduction_override = rest.standardDeductionOverride;
       if (rest.ssWageCap !== undefined) payload.ss_wage_cap = rest.ssWageCap;
       if ((rest as any).customSsWageCapEnabled !== undefined) payload.custom_ss_wage_cap_enabled = (rest as any).customSsWageCapEnabled;

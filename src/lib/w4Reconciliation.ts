@@ -43,17 +43,20 @@ export interface W4Credit {
 }
 
 export interface W4ReconciliationInput {
-  /** Canonical total projected annual tax liability (same value Tax Overview shows). */
+  /**
+   * FEDERAL obligation funded through payroll (see buildFederalFundingPlan).
+   * Never includes state tax.
+   */
   projectedTotalTax: number;
-  /** Actual YTD W-2 federal + state INCOME tax withheld. */
+  /** Federal INCOME tax withheld to date. Never state, never FICA. */
   actualW2WithholdingYtd: number;
   /** Future W-2 withholding at current payroll settings, EXCLUDING Step 4(c). */
   futureBaselineW2Withholding: number;
   /** Step 4(c) already on file × remaining paychecks. Counted exactly once. */
   futureCurrentStep4c: number;
-  /** Reserves the user recorded as actually saved. */
+  /** Cash reserved (not paid) credited to the payroll-funded obligation. */
   actualSavedReserves: number;
-  /** Estimated tax payments actually made. */
+  /** FEDERAL estimated payments credited to the payroll-funded obligation. */
   estimatedPaymentsMade: number;
   /** Reserves from genuinely future Planner business income, already gated by the option. */
   eligibleFutureBusinessReserves: number;
@@ -87,15 +90,15 @@ export function buildW4Reconciliation(input: W4ReconciliationInput): W4Reconcili
   const step4c = cents(pos(input.futureCurrentStep4c));
 
   const creditsBeforeFutureReserves: W4Credit[] = [
-    { key: "actualW2Withholding", label: "Actual W-2 withholding YTD", amount: cents(pos(input.actualW2WithholdingYtd)) },
+    { key: "actualW2Withholding", label: "Federal income tax withheld to date", amount: cents(pos(input.actualW2WithholdingYtd)) },
     {
       key: "futureBaselineW2Withholding",
       label: "Projected future W-2 withholding",
       amount: cents(pos(input.futureBaselineW2Withholding)),
     },
     { key: "futureCurrentStep4c", label: "Current extra W-4 withholding on remaining paychecks", amount: step4c },
-    { key: "actualSavedReserves", label: "Actual tax saved YTD", amount: cents(pos(input.actualSavedReserves)) },
-    { key: "estimatedPaymentsMade", label: "Estimated payments already made", amount: cents(pos(input.estimatedPaymentsMade)) },
+    { key: "actualSavedReserves", label: "Cash reserved for taxes (not yet paid)", amount: cents(pos(input.actualSavedReserves)) },
+    { key: "estimatedPaymentsMade", label: "Federal estimated payments made", amount: cents(pos(input.estimatedPaymentsMade)) },
     ...(input.otherCredits ?? [])
       .filter((c) => c && c.label)
       .map((c) => ({ key: c.key, label: c.label, amount: cents(num(c.amount)) })),

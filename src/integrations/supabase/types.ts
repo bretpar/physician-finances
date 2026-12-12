@@ -1800,6 +1800,7 @@ export type Database = {
           filing_status: string
           flat_federal_rate: number | null
           flat_state_rate: number | null
+          fund_business_tax_through_payroll: boolean
           household_additional_w2_job_enabled: boolean
           household_business_1099_income_enabled: boolean
           household_investment_income_enabled: boolean
@@ -1889,6 +1890,7 @@ export type Database = {
           filing_status?: string
           flat_federal_rate?: number | null
           flat_state_rate?: number | null
+          fund_business_tax_through_payroll?: boolean
           household_additional_w2_job_enabled?: boolean
           household_business_1099_income_enabled?: boolean
           household_investment_income_enabled?: boolean
@@ -1977,6 +1979,7 @@ export type Database = {
           filing_status?: string
           flat_federal_rate?: number | null
           flat_state_rate?: number | null
+          fund_business_tax_through_payroll?: boolean
           household_additional_w2_job_enabled?: boolean
           household_business_1099_income_enabled?: boolean
           household_investment_income_enabled?: boolean

@@ -177,6 +177,9 @@ export default function TaxBreakdown({ filterCompanyName }: Props) {
           <div className="h-2" />
           <SummaryRow label="Federal tax after credits" value={fmt(data.federalTaxAfterCredits)} />
           {hasSE && <SummaryRow label="Self-employment tax" value={fmt(data.seTax.total)} />}
+          {(data.additionalMedicareWageTax ?? 0) > 0 && (
+            <SummaryRow label="Additional Medicare Tax on wages" value={fmt(data.additionalMedicareWageTax ?? 0)} />
+          )}
           {hasState && <SummaryRow label="State tax" value={fmt(data.stateTax)} />}
           <div className="border-t border-border my-1" />
           <SummaryRow
