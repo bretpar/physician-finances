@@ -687,6 +687,8 @@ export default function W4PaycheckAdjustmentCard() {
     allocations,
     excludedStatePayments,
     excludedUnclassifiedPayments,
+    isCalculating,
+    provisional,
   } = useW4Calculation();
   const { updateCompany } = useCompanies();
 
@@ -731,6 +733,19 @@ export default function W4PaycheckAdjustmentCard() {
         !anyPartialEmployer,
     };
   }, [effectiveRows]);
+
+  // Never show an amount built from a partial set of saved inputs.
+  if (isCalculating) {
+    return (
+      <Card>
+        <CardContent className="p-4">
+          <p className="text-sm text-muted-foreground" role="status" data-testid="w4-calculating">
+            Calculating your W-4 recommendation…
+          </p>
+        </CardContent>
+      </Card>
+    );
+  }
 
   // Hide card entirely if user has no W-2 employers at all.
   if (effectiveRows.length === 0) return null;
@@ -792,6 +807,32 @@ export default function W4PaycheckAdjustmentCard() {
             W-4 extra withholding only applies to federal income tax. Social Security and Medicare are handled through payroll.
           </span>
         </div>
+
+        {provisional && (
+          <div
+            className="rounded-lg border border-warning/40 bg-warning/10 p-3 space-y-2"
+            role="alert"
+            data-testid="w4-unclassified-payments"
+            data-value={excludedUnclassifiedPayments}
+          >
+            <p className="text-sm font-medium text-foreground flex items-start gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-warning" />
+              <span>
+                {fmtCents(excludedUnclassifiedPayments)} in estimated tax payments is not marked
+                Federal or State yet, so it is left out of this calculation.
+              </span>
+            </p>
+            <p className="text-xs text-muted-foreground">
+              The amounts below are provisional. Mark each payment Federal or State and the
+              recommendation will update — don&apos;t change your W-4 until then.
+            </p>
+            <Button asChild size="sm" variant="outline">
+              <Link to="/taxes#payment-history" data-testid="w4-classify-payments-link">
+                Review payments
+              </Link>
+            </Button>
+          </div>
+        )}
 
         {/* One compact card per active W-2 employer */}
         {employerRecs.length === 0 ? (
@@ -856,7 +897,7 @@ export default function W4PaycheckAdjustmentCard() {
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="rounded-lg border border-border bg-muted/30 p-3">
                         <p className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
-                          PaycheckMD recommendation
+                          {provisional ? "Provisional estimate" : "PaycheckMD recommendation"}
                           <Tooltip>
                             <TooltipTrigger asChild>
                               <button
@@ -882,6 +923,21 @@ export default function W4PaycheckAdjustmentCard() {
                         <p className="text-xs text-muted-foreground">per paycheck</p>
                       </div>
 
+                      {provisional ? (
+                        <div
+                          className="rounded-lg border border-border bg-muted/30 p-3"
+                          data-testid={`w4-change-${slug}`}
+                          data-direction="provisional"
+                        >
+                          <p className="text-xs font-medium text-muted-foreground">Your adjustment</p>
+                          <p className="text-base font-semibold text-foreground leading-tight mt-1">
+                            Not ready yet
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            Waiting on your unmarked payments
+                          </p>
+                        </div>
+                      ) : (
                       <div
                         className={cn(
                           "rounded-lg border p-3",
@@ -942,12 +998,15 @@ export default function W4PaycheckAdjustmentCard() {
                           </>
                         )}
                       </div>
+                      )}
                     </div>
 
-                    <p className="text-xs text-muted-foreground">
-                      Enter the recommended amount in Form W-4 Step 4(c) · about{" "}
-                      {fmt(annualForEmployer)} extra this year.
-                    </p>
+                    {!provisional && (
+                      <p className="text-xs text-muted-foreground">
+                        Enter the recommended amount in Form W-4 Step 4(c) · about{" "}
+                        {fmt(annualForEmployer)} extra this year.
+                      </p>
+                    )}
                     {capacityByEmployer.get(r.streamId) && capacityByEmployer.get(r.streamId) !== "ok" && (
                       <p
                         className="text-xs text-foreground rounded-md border border-warning/40 bg-warning/10 p-2"

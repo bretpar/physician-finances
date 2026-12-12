@@ -1767,6 +1767,38 @@ export function employerRetirementReducesByStream(
   return out;
 }
 
+/**
+ * Planner occurrences for ONE tax year, decided by each occurrence's FINAL
+ * date (after any date override). Shared by the annual liability forecast and
+ * the W-4 calculation so both read the same set:
+ *  - a paycheck moved out of the year (e.g. December → January) is dropped;
+ *  - a paycheck moved INTO the year from an adjacent year is included once;
+ *  - converted/matched occurrences keep their status, so actual paycheck
+ *    history is never duplicated.
+ */
+export function generateYearScopedProjectedPaychecks(
+  ...args: Parameters<typeof generateProjectedPaychecks>
+): ProjectedPaycheck[] {
+  const year = args[10] ?? new Date().getFullYear();
+  const yearOf = (d: unknown) => Number(String(d || "").slice(0, 4));
+  const scoped = generateProjectedPaychecks(...args).filter((p) => yearOf(p.date) === year);
+  // Only adjacent years that actually hold an occurrence moved into this year.
+  const sourceYears = new Set<number>();
+  for (const o of args[3] || []) {
+    if (o.action !== "modify" || !o.new_date) continue;
+    const from = yearOf(o.override_date);
+    if (yearOf(o.new_date) === year && from !== year && Number.isFinite(from)) sourceYears.add(from);
+  }
+  for (const from of sourceYears) {
+    const adjacentArgs = [...args] as Parameters<typeof generateProjectedPaychecks>;
+    adjacentArgs[10] = from;
+    for (const p of generateProjectedPaychecks(...adjacentArgs)) {
+      if (p.type === "paycheck" && p.isModified && !p.isSkipped && yearOf(p.date) === year) scoped.push(p);
+    }
+  }
+  return scoped.sort((a, b) => a.date.localeCompare(b.date));
+}
+
 export function generateProjectedPaychecks(
   streams: ProjectedIncomeStream[],
   bonuses: ProjectedBonusEvent[],

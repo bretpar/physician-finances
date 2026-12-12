@@ -252,6 +252,9 @@ export interface CanonicalEventRecommendation {
   fundedByAnnualW4: boolean;
   /** Federal business tax on this event carried by W-4 withholding (election on); else 0. */
   fundedThroughPayroll: number;
+  /** True when a flat rate that cannot be split into federal/state meets the
+   *  payroll-funding election: no actionable reserve is produced. */
+  manualReserveConflict: boolean;
   // ── Historical vs future eligibility (single centralized rule) ──────────
   /** False for events already received/completed. */
   isFutureOpportunity: boolean;
@@ -470,13 +473,27 @@ export function computeCanonicalEventRecommendation(
   // Election "fund business taxes through W-4 withholding": the federal part
   // of a business event (income tax share + SE tax) is carried by the payroll
   // target, so the reserve ask must not request it again. State business tax
-  // stays with the reserve. A user-chosen flat rate cannot be split and is
-  // left unchanged.
-  const fundedThroughPayroll =
+  // stays with the reserve.
+  // Manual rate: the saved rate is the user's FEDERAL rate; self-employment tax
+  // and business state tax are added to it as separate known components, so
+  // the state part is kept and everything else is the federal part that
+  // payroll already carries. The saved rate itself is never changed. A flat
+  // rate with no component breakdown (`forceFlatRatePct`) cannot be split: it
+  // is reported as a conflict and produces no actionable reserve.
+  const payrollElected =
     (settings as SavingsRateSettingsLike).fundBusinessTaxThroughPayroll === true &&
-    !isW2 && sourceType !== "investment" && basis === "canonical_allocation"
-      ? Math.max(0, round2(num(target.federalIncomeTax) + num(target.selfEmploymentTax) - creditedFederalWithholding))
-      : 0;
+    !isW2 && sourceType !== "investment";
+  let fundedThroughPayroll = 0;
+  let manualReserveConflict = false;
+  if (payrollElected && basis === "canonical_allocation") {
+    fundedThroughPayroll = Math.max(0, round2(num(target.federalIncomeTax) + num(target.selfEmploymentTax) - creditedFederalWithholding));
+  } else if (payrollElected && input.forceFlatRatePct == null) {
+    const statePct = pos(rateBreakdown.components.businessState) + pos(rateBreakdown.components.personalState);
+    const stateDollars = Math.min(eventTaxTarget, round2(netTaxableForEntry * (statePct / 100)));
+    fundedThroughPayroll = Math.max(0, round2(eventTaxTarget - stateDollars - creditedFederalWithholding));
+  } else if (payrollElected) {
+    manualReserveConflict = true;
+  }
   const signedRecommendation = fundedByAnnualW4
     ? 0
     : round2(totalSuggestedReserve - creditedWithholding - fundedThroughPayroll);
@@ -484,7 +501,7 @@ export function computeCanonicalEventRecommendation(
   // Historical events are history: they keep their target/coverage for
   // display but NEVER receive an actionable future funding ask.
   const historicalShortfall = Math.max(0, round2(eventTaxTarget - creditedWithholding));
-  const recommendedFutureFunding = isFuture ? Math.max(0, signedRecommendation) : 0;
+  const recommendedFutureFunding = isFuture && !manualReserveConflict ? Math.max(0, signedRecommendation) : 0;
 
   return {
     allocation,
@@ -503,6 +520,7 @@ export function computeCanonicalEventRecommendation(
     signedRecommendation,
     fundedByAnnualW4,
     fundedThroughPayroll,
+    manualReserveConflict,
     isFutureOpportunity: isFuture,
     historicalTarget: eventTaxTarget,
     historicalCoverage: creditedWithholding,

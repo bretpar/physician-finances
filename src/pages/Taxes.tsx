@@ -247,9 +247,10 @@ export default function Taxes() {
   // Shared input builder — keeps Tax Overview QuarterlyTracker aligned with
   // the Dashboard Q-payment callout. See useQuarterRecommendationInput.
   const sharedQrInput = useQuarterRecommendationInput();
-  const { employerW4Recommendations } = useW4Calculation();
+  const { employerW4Recommendations, actionable: w4Actionable } = useW4Calculation();
   const w4Summary = selectW4SummaryPresentation(
-    taxMode === "forecast" && isCurrentYearView ? employerW4Recommendations : [],
+    // No per-paycheck W-4 change while calculating or while payments are unmarked.
+    taxMode === "forecast" && isCurrentYearView && w4Actionable !== false ? employerW4Recommendations : [],
     remainingTax,
   );
 
@@ -718,7 +719,7 @@ export default function Taxes() {
 
       {/* ── Payment History ── */}
       {payments.length > 0 && (
-        <Card data-testid="payment-history">
+        <Card data-testid="payment-history" id="payment-history" className="scroll-mt-6">
           <CardHeader className="pb-2">
             <CardTitle className="text-base">Payments applied to {selectedYear}</CardTitle>
             {otherYearPaymentCount > 0 && (

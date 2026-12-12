@@ -249,10 +249,10 @@ export default function Dashboard() {
   // and Tax Overview cannot drift on `recommendedPaymentToMake`.
   const sharedQrInput = useQuarterRecommendationInput();
   const duePaymentInput = useQuarterRecommendationInput({ taxYear: activePayment.year });
-  const { employerW4Recommendations } = useW4Calculation();
+  const { employerW4Recommendations, actionable: w4Actionable } = useW4Calculation();
   const w4Summary = selectW4SummaryPresentation(
     // Per-paycheck W-4 changes only exist for the running year.
-    isCurrentYearView ? employerW4Recommendations : [],
+    isCurrentYearView && w4Actionable !== false ? employerW4Recommendations : [],
     forecastDebug?.remainingTaxDue ?? 0,
   );
   const manualSavingsRows = sharedQrInput.manualSavings ?? [];

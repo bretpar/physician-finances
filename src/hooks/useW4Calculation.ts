@@ -26,7 +26,7 @@ import {
   useProjectedBonuses,
   useStreamOverrides,
   usePlannerConversions,
-  generateProjectedPaychecks,
+  generateYearScopedProjectedPaychecks,
   type ProjectedIncomeStream,
 } from "@/hooks/useProjectedIncome";
 import { useIncomeEntries } from "@/hooks/useIncome";
@@ -123,22 +123,32 @@ export interface W4CalculationResult {
   requiredFutureW2Withholding: number;
   /** True when the household has 1099/K-1/business income. */
   hasNonW2Income: boolean;
+  /** True while any saved input is still loading — show "calculating", never an amount. */
+  isCalculating: boolean;
+  /** True when payments applied to this year are not yet marked Federal or State. */
+  provisional: boolean;
+  /** False while calculating or provisional: W-4 instructions must not be shown as final. */
+  actionable: boolean;
 }
 
 
 export function useW4Calculation(): W4CalculationResult {
-  const { actualEstimate, currentPaceEstimate, forecastEstimate, forecastDebug, actualDebug, currentPaceDebug } = useTaxEstimate({ taxYear: currentTaxYear() });
+  const { actualEstimate, currentPaceEstimate, forecastEstimate, forecastDebug, actualDebug, currentPaceDebug, isLoading: estimateLoading } = useTaxEstimate({ taxYear: currentTaxYear() });
   const taxYear = currentTaxYear();
-  const { data: settings } = useTaxSettings();
+  const { data: settings, isLoading: settingsLoading } = useTaxSettings();
   const updateSettings = useUpdateTaxSettings();
-  const { data: taxPayments } = useTaxPayments();
-  const { data: streams } = useProjectedStreams();
-  const { data: bonuses } = useProjectedBonuses();
-  const { data: overrides } = useStreamOverrides();
-  const { data: plannerConversions } = usePlannerConversions();
-  const { data: incomeEntries } = useIncomeEntries();
-  const { data: transactions } = useTransactions();
-  const { companies, closureLookup } = useCompanies();
+  const { data: taxPayments, isLoading: paymentsLoading } = useTaxPayments();
+  const { data: streams, isLoading: streamsLoading } = useProjectedStreams();
+  const { data: bonuses, isLoading: bonusesLoading } = useProjectedBonuses();
+  const { data: overrides, isLoading: overridesLoading } = useStreamOverrides();
+  const { data: plannerConversions, isLoading: conversionsLoading } = usePlannerConversions();
+  const { data: incomeEntries, isLoading: incomeLoading } = useIncomeEntries();
+  const { data: transactions, isLoading: transactionsLoading } = useTransactions();
+  const { companies, closureLookup, loading: companiesLoading } = useCompanies();
+  // No amount is actionable until every saved input has loaded once.
+  const isCalculating = !!(estimateLoading || settingsLoading || paymentsLoading || streamsLoading || bonusesLoading
+    || overridesLoading || conversionsLoading || incomeLoading || transactionsLoading
+    || (companiesLoading && companies.length === 0));
 
   // The annual estimate selected by the user's withholding method. Single
   // source for BOTH the canonical allocation and every rate below.
@@ -189,7 +199,7 @@ export function useW4Calculation(): W4CalculationResult {
 
   const allProjected = useMemo(
     () =>
-      generateProjectedPaychecks(
+      generateYearScopedProjectedPaychecks(
         streams || [],
         bonuses || [],
         incomeEntries || [],
@@ -756,5 +766,8 @@ export function useW4Calculation(): W4CalculationResult {
     plannedFutureBusinessReservesCounted,
     requiredFutureW2Withholding,
     hasNonW2Income,
+    isCalculating,
+    provisional: !isCalculating && paymentsByJurisdiction.unknown > 0.005,
+    actionable: !isCalculating && !(paymentsByJurisdiction.unknown > 0.005),
   };
 }

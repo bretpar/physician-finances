@@ -17,7 +17,7 @@ import { useTransactions, useTransactionHistory } from "@/hooks/useTransactions"
 import { resolveLineageForTaxContext } from "@/lib/lineageContext";
 import { useTaxSettings, resolveEffectiveSsWageCap } from "@/hooks/useTaxSettings";
 import { useMileageYTD, getMileageEntryDeduction } from "@/hooks/useMileage";
-import { useProjectedStreams, useProjectedBonuses, generateProjectedPaychecks, getProjectedTotals, useStreamOverrides, usePlannerConversions } from "@/hooks/useProjectedIncome";
+import { useProjectedStreams, useProjectedBonuses, generateYearScopedProjectedPaychecks, getProjectedTotals, useStreamOverrides, usePlannerConversions } from "@/hooks/useProjectedIncome";
 import { useStockTransactions } from "@/hooks/useStocks";
 import { sumInvestmentActualTaxSaved, useInvestmentIncomeEntries, useInvestmentDuplicateConfirmations } from "@/hooks/useInvestmentIncome";
 import { computeInvestmentPosition, carryforwardForYear, personalNetInvestmentIncome } from "@/lib/investmentCalculation";
@@ -165,8 +165,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   const { data: personalEntries, isLoading: piLoading } = usePersonalIncomeEntries();
   const { data: transactions, isLoading: txLoading } = useTransactions();
   // Read-only lineage inputs: full history incl. merged rows + link tables.
-  const { data: transactionHistory } = useTransactionHistory();
-  const { data: incomeEntryLinks } = useQuery({
+  const { data: transactionHistory, isLoading: histLoading } = useTransactionHistory();
+  const { data: incomeEntryLinks, isLoading: ielLoading } = useQuery({
     queryKey: ["income-entry-links", "history"],
     queryFn: async () => {
       const { data, error } = await supabase.from("income_entry_links").select("*");
@@ -174,7 +174,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       return (data || []) as any[];
     },
   });
-  const { data: transactionLinkRows } = useQuery({
+  const { data: transactionLinkRows, isLoading: tlrLoading } = useQuery({
     queryKey: ["transaction-links", "history"],
     queryFn: async () => {
       const { data, error } = await supabase.from("transaction_links").select("*");
@@ -206,22 +206,22 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   const { data: mileageEntries, isLoading: milLoading } = useMileageYTD(currentYear);
   const { data: streams, isLoading: strLoading } = useProjectedStreams();
   const { data: bonuses, isLoading: bonLoading } = useProjectedBonuses();
-  const { data: overrides } = useStreamOverrides();
-  const { data: plannerConversions } = usePlannerConversions();
+  const { data: overrides, isLoading: ovrLoading } = useStreamOverrides();
+  const { data: plannerConversions, isLoading: convLoading } = usePlannerConversions();
   const { data: stockTxs, isLoading: stkLoading } = useStockTransactions();
   const { data: investmentEntries, isLoading: invLoading } = useInvestmentIncomeEntries();
   const { data: retirementContribs, isLoading: retLoading } = useRetirementContributions();
   const { data: taxPayments = [], isLoading: tpLoading } = useTaxPayments();
   const { data: taxSavings = [], isLoading: tsLoading } = useTaxSavings();
-  const { data: hsaRows = [] } = useHsaContributions(currentYear);
+  const { data: hsaRows = [], isLoading: hsaLoading } = useHsaContributions(currentYear);
   // Single authoritative access decision: the same gate that shows/hides the
   // Itemized Deductions UI also decides whether its saved values may affect
   // the canonical tax calculation.
   const { accessStatus: featureAccessStatus } = useFeatureAccess();
   const itemizedDeductionsAllowed = featureAccessStatus("itemizedDeductions") === "allowed";
   const { data: homeOfficeDeductions = [], isLoading: hoLoading } = useHomeOfficeDeductions(currentYear);
-  const { companies, closureLookup } = useCompanies();
-  const { data: ytdCatchups } = useYtdCatchupEntries();
+  const { companies, closureLookup, loading: companiesLoading } = useCompanies();
+  const { data: ytdCatchups, isLoading: ytdLoading } = useYtdCatchupEntries();
   // Local calendar date (not UTC) so the year does not roll over early.
   const todayStr = taxCtx.today;
 
@@ -758,10 +758,16 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     };
   }, [currentYear, transactions, reconciledIncomeEntries, personalEntries, stockTxs, investmentEntries, companies, rates?.businessStateTaxApplicationMode, rates?.businessStateTaxCompanyIds, todayStr, currentYear, options.excludeTransactionId, options.excludeInvestmentEntryId, lineageConfirmations, transactionHistory, incomeEntries]);
 
-  const isLoading = incLoading || piLoading || txLoading || ratesLoading || milLoading || strLoading || bonLoading || stkLoading || invLoading || retLoading || tpLoading || tsLoading || hoLoading;
+  // Every saved input the calculation reads must have loaded once before any
+  // estimate is produced: a Planner override or conversion arriving late used
+  // to change an already-displayed recommendation. Background refetches do not
+  // set these flags, so unchanged inputs keep a stable result.
+  const isLoading = !!(incLoading || piLoading || txLoading || ratesLoading || milLoading || strLoading || bonLoading || stkLoading || invLoading || retLoading || tpLoading || tsLoading || hoLoading
+    || ovrLoading || convLoading || hsaLoading || ytdLoading || histLoading || ielLoading || tlrLoading
+    || (companiesLoading && companies.length === 0));
 
   const scopedBaseInputs = useMemo(() => {
-    if (!rates || !reconciledIncomeEntries) return null;
+    if (isLoading || !rates || !reconciledIncomeEntries) return null;
 
     // Aggregate YTD catch-up entries for the current tax year, bucketed by
     // source type. SAFEGUARD against double-counting: for each catch-up entry,
@@ -1079,7 +1085,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       // double-counting of converted planner rows alongside their ledger twin.
       const activeBusinessIncomeTransactions = buildMatchableBusinessIncomeTransactions(scope.matchingTransactions as any);
 
-      const projectedPaychecks = generateProjectedPaychecks(
+      // Year-scoped by each occurrence's final date (same set the W-4 uses).
+      const projectedPaychecks = generateYearScopedProjectedPaychecks(
         streams || [],
         bonuses || [],
         incomeEntriesClean,
@@ -1459,7 +1466,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   // generateProjectedPaychecks inside buildInput. Omitting them froze the
   // headline Projected Income / Projected Taxes numbers after an occurrence
   // edit or a planner conversion.
-}, [currentYear, explicitTaxYear, taxCtx.position, priorYearInput, investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup]);
+}, [isLoading, currentYear, explicitTaxYear, taxCtx.position, priorYearInput, investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup]);
 
   const actualResult = useMemo(() => {
     if (!scopedBaseInputs) return null;
