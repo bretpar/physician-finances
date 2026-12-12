@@ -15,14 +15,33 @@
  *  - Standard vs itemized: the greater of the two is always applied.
  */
 
-import { STANDARD_DEDUCTION, type FilingStatus } from "@/lib/taxBrackets";
+import { ACTIVE_TAX_YEAR, getTaxYearConfig, type FilingStatus } from "@/lib/taxBrackets";
 
-export const SALT_CAP_2026 = 40_400;
-export const SALT_CAP_2026_MFS = 20_200;
-export const SALT_FLOOR_2026 = 10_000;
-export const SALT_FLOOR_2026_MFS = 5_000;
-export const SALT_PHASEDOWN_THRESHOLD_2026 = 505_000;
-export const SALT_PHASEDOWN_THRESHOLD_2026_MFS = 252_500;
+export interface SaltYearRules {
+  cap: number; capMfs: number; floor: number; floorMfs: number; threshold: number; thresholdMfs: number;
+}
+/**
+ * IRC §164(b)(7) (P.L. 119-21 §70120): $40,000 cap / $500,000 threshold for
+ * 2025, $40,400 / $505,000 for 2026, then 101% of the prior year's amounts
+ * through 2029 (2027: $40,804 / $510,050). MFS is one half. The $10,000
+ * ($5,000 MFS) floor is fixed. Years from 2030 are not modelled here.
+ */
+export const SALT_RULES_BY_YEAR: Record<number, SaltYearRules> = {
+  2025: { cap: 40_000, capMfs: 20_000, floor: 10_000, floorMfs: 5_000, threshold: 500_000, thresholdMfs: 250_000 },
+  2026: { cap: 40_400, capMfs: 20_200, floor: 10_000, floorMfs: 5_000, threshold: 505_000, thresholdMfs: 252_500 },
+  2027: { cap: 40_804, capMfs: 20_402, floor: 10_000, floorMfs: 5_000, threshold: 510_050, thresholdMfs: 255_025 },
+};
+/** SALT rules for a tax year; omitted/unknown year = the legacy default year. */
+export function getSaltRules(taxYear?: number): SaltYearRules {
+  return SALT_RULES_BY_YEAR[taxYear ?? ACTIVE_TAX_YEAR] ?? SALT_RULES_BY_YEAR[getTaxYearConfig(taxYear).year];
+}
+// Legacy 2026 aliases (display defaults and existing tests).
+export const SALT_CAP_2026 = SALT_RULES_BY_YEAR[2026].cap;
+export const SALT_CAP_2026_MFS = SALT_RULES_BY_YEAR[2026].capMfs;
+export const SALT_FLOOR_2026 = SALT_RULES_BY_YEAR[2026].floor;
+export const SALT_FLOOR_2026_MFS = SALT_RULES_BY_YEAR[2026].floorMfs;
+export const SALT_PHASEDOWN_THRESHOLD_2026 = SALT_RULES_BY_YEAR[2026].threshold;
+export const SALT_PHASEDOWN_THRESHOLD_2026_MFS = SALT_RULES_BY_YEAR[2026].thresholdMfs;
 export const SALT_PHASEDOWN_RATE = 0.3;
 
 /** §163(h)(3) acquisition-debt limits for post-2017 mortgages. */
@@ -39,6 +58,8 @@ const isMfs = (filingStatus: FilingStatus) => filingStatus === "married_filing_s
 export type StateTaxEntryMode = "estimate" | "manual";
 
 export interface ItemizedDeductionInputs {
+  /** Tax year whose SALT cap/threshold apply. Omitted = legacy default year. */
+  taxYear?: number;
   /** Real-estate / property taxes paid. */
   propertyTax: number;
   /** How the state income tax figure is sourced. */
@@ -125,9 +146,10 @@ export function computeItemizedDeductions(input: ItemizedDeductionInputs): Itemi
   const personalPropertyTax = nonNeg(input.personalPropertyTax);
   const saltBeforeCap = propertyTax + electedStateTaxAmount + personalPropertyTax;
 
-  const baseCap = mfs ? SALT_CAP_2026_MFS : SALT_CAP_2026;
-  const floor = mfs ? SALT_FLOOR_2026_MFS : SALT_FLOOR_2026;
-  const threshold = mfs ? SALT_PHASEDOWN_THRESHOLD_2026_MFS : SALT_PHASEDOWN_THRESHOLD_2026;
+  const saltRules = getSaltRules(input.taxYear);
+  const baseCap = mfs ? saltRules.capMfs : saltRules.cap;
+  const floor = mfs ? saltRules.floorMfs : saltRules.floor;
+  const threshold = mfs ? saltRules.thresholdMfs : saltRules.threshold;
 
   const excessMagi = Math.max(0, nonNeg(input.magi) - threshold);
   const rawPhaseDown = excessMagi * SALT_PHASEDOWN_RATE;
@@ -188,11 +210,12 @@ export function selectDeduction(params: {
   filingStatus: FilingStatus;
   itemizedTotal: number;
   standardDeductionOverride?: number | null;
+  taxYear?: number;
 }): DeductionSelection {
   const standardDeduction =
     params.standardDeductionOverride !== null && params.standardDeductionOverride !== undefined
       ? Math.max(0, Number(params.standardDeductionOverride))
-      : STANDARD_DEDUCTION[params.filingStatus];
+      : getTaxYearConfig(params.taxYear).standardDeduction[params.filingStatus];
   const itemizedDeduction = nonNeg(params.itemizedTotal);
   const useItemized = itemizedDeduction > standardDeduction;
 
@@ -365,12 +388,14 @@ export function resolveCanonicalDeduction(params: {
   deductionType?: "standard" | "itemized";
   itemizedDeductionAmount?: number;
   itemizedInputs?: EngineItemizedInputs;
+  taxYear?: number;
 }): DeductionSelection & { itemizedDetail: ItemizedDeductionResult | null } {
   const itemizedDetail = params.itemizedInputs
     ? computeItemizedDeductions({
         ...params.itemizedInputs,
         filingStatus: params.filingStatus,
         magi: params.magi,
+        taxYear: params.taxYear,
       })
     : null;
 
@@ -381,6 +406,7 @@ export function resolveCanonicalDeduction(params: {
     filingStatus: params.filingStatus,
     itemizedTotal,
     standardDeductionOverride: params.standardDeductionOverride ?? null,
+    taxYear: params.taxYear,
   });
 
   return { ...selection, itemizedDetail };

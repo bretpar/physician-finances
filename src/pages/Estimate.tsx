@@ -1,3 +1,4 @@
+import { currentTaxYear } from "@/lib/taxYearContext";
 import { useEffect, useId, useMemo, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { ChevronLeft, Eye, EyeOff, PiggyBank, Check } from "lucide-react";
@@ -116,7 +117,7 @@ export default function Estimate() {
   if (user) return <Navigate to="/onboarding" replace />;
 
   const patch = (u: Partial<QuickEstimateInput>) => setInput((c) => ({ ...c, ...u }));
-  const result = useMemo(() => computeQuickEstimate(input), [input]);
+  const result = useMemo(() => computeQuickEstimate({ ...input, taxYear: currentTaxYear() }), [input]);
   const showW2 = input.incomeKind !== "business_only";
   const showBiz = input.incomeKind !== "w2_only";
 

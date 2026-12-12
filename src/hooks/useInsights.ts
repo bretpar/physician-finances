@@ -1,3 +1,4 @@
+import { currentTaxYear } from "@/lib/taxYearContext";
 /**
  * Aggregates existing hook data into the Insights list.
  *
@@ -92,7 +93,7 @@ export interface AssistantSummary {
 }
 
 export function useInsights(): { insights: Insight[]; isReady: boolean; assistant: AssistantSummary } {
-  const currentYear = new Date().getFullYear();
+  const currentYear = currentTaxYear();
   const { data: taxSettings, isLoading: taxSettingsLoading } = useTaxSettings();
   const { data: retirement, isLoading: retirementLoading } = useRetirementContributions();
   const { data: homeOffice, isLoading: homeOfficeLoading } = useHomeOfficeDeductions(currentYear);

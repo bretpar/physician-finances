@@ -42,6 +42,8 @@ export interface SavingsRateSettingsLike {
 }
 
 export interface SavingsRateInput {
+  /** Tax year for the wage base; defaults to the supplied estimate's year. */
+  taxYear?: number;
   incomeBucket: IncomeBucket;
   /** UI income type ('W2' | '1099' | 'K1' | 'paycheck' | etc.). Optional. */
   incomeType?: string;
@@ -391,7 +393,8 @@ interface SelfEmploymentBreakdown {
 function computeMarginalSelfEmploymentBreakdown(input: SavingsRateInput): SelfEmploymentBreakdown {
   const estimate = input.actualEstimate ?? input.currentPaceEstimate ?? input.forecastEstimate ?? null;
   const filing = (input.filingStatus ?? "single") as FilingStatus;
-  const yearConfig = getTaxYearConfig();
+  // The estimate carries the tax year it was computed for.
+  const yearConfig = getTaxYearConfig(input.taxYear ?? estimate?.taxYear ?? ACTIVE_TAX_YEAR);
   const ssWageBase = yearConfig.ssWageBase;
   const addlThreshold = yearConfig.additionalMedicareThreshold[filing];
 
@@ -422,7 +425,7 @@ function computeMarginalSelfEmploymentBreakdown(input: SavingsRateInput): SelfEm
         medicareDollars: 0,
         additionalMedicareDollars: 0,
         wageBaseDetail: {
-          taxYear: ACTIVE_TAX_YEAR,
+          taxYear: yearConfig.year,
           ssWageBase,
           w2WagesCounted: w2Wages,
           priorSeBaseCounted: currentSEBase,
@@ -454,7 +457,7 @@ function computeMarginalSelfEmploymentBreakdown(input: SavingsRateInput): SelfEm
       medicareDollars: medicareTax,
       additionalMedicareDollars: addlMedicareTax,
       wageBaseDetail: {
-        taxYear: ACTIVE_TAX_YEAR,
+        taxYear: yearConfig.year,
         ssWageBase,
         w2WagesCounted: w2Wages,
         priorSeBaseCounted: currentSEBase,
@@ -482,7 +485,7 @@ function computeMarginalSelfEmploymentBreakdown(input: SavingsRateInput): SelfEm
     medicareDollars: 0,
     additionalMedicareDollars: 0,
     wageBaseDetail: {
-      taxYear: ACTIVE_TAX_YEAR,
+      taxYear: yearConfig.year,
       ssWageBase,
       w2WagesCounted: w2Wages,
       priorSeBaseCounted: currentSEBase,

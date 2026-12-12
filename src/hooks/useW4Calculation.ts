@@ -1,3 +1,4 @@
+import { currentTaxYear } from "@/lib/taxYearContext";
 /**
  * useW4Calculation
  *
@@ -194,7 +195,7 @@ export function useW4Calculation(): W4CalculationResult {
   );
 
   const detectionBySourceId = useMemo(() => {
-    const year = new Date().getFullYear().toString();
+    const year = currentTaxYear().toString();
     const bySource = new Map<string, string[]>();
     for (const e of incomeEntries || []) {
       const sid = (e as any).source_id as string | null;
@@ -376,7 +377,7 @@ export function useW4Calculation(): W4CalculationResult {
   }, [companies]);
 
   const ytdByEmployerKey = useMemo(() => {
-    const year = new Date().getFullYear().toString();
+    const year = currentTaxYear().toString();
     const map = new Map<
       string,
       { gross: number; withheld: number; fedIncomeTax: number; paycheckCount: number }
@@ -424,7 +425,7 @@ export function useW4Calculation(): W4CalculationResult {
       // company's open days left this year (stream-based ones are already
       // closure-filtered by the generator).
       const closureWin = settings?.id && !hasRecurringPlannerStream
-        ? closureWindowForYear(closureLookup.periods, settings.id, getTodayLocalDateString(), new Date().getFullYear())
+        ? closureWindowForYear(closureLookup.periods, settings.id, getTodayLocalDateString(), currentTaxYear())
         : null;
       const baseRemainingPaychecks = settings?.remainingOverride != null
         ? Math.max(0, Math.floor(settings.remainingOverride))

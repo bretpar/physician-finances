@@ -1,3 +1,10 @@
+# Phase 1 — tax-year architecture and 2027 foundation
+- [x] Explicit tax year + local as-of date threaded through the tax engine, shared estimate, breakdown, payroll/SE tax, savings rates, investments, Quick Estimate and retirement/HSA/FSA limits.
+- [x] Official 2027 federal parameters added (Rev. Proc. 2026-35, Notice 2026-66, Rev. Proc. 2026-24, SSA wage base, §164(b)(7) SALT); 2027 mileage rate marked unavailable ($0, no fallback).
+- [x] Two confirmed 2026 head-of-household table errors corrected; 2026 joint student-loan phase-out corrected.
+- [x] Focused regression tests (15) plus related tax/retirement/planner tests; no publishing.
+- [ ] Phase 2 (not started, needs go-ahead): tax-year selector / Annual Financial Setup, next-year Planner view, 2027 mileage rate once the IRS publishes it.
+
 # December 8 financial integrity corrections
 - [x] Saved-paycheck overwrite protection: enrichment needs affirmative proof of an unedited raw import.
 - [x] Signed expense refunds across Business Activity, Dashboard, P&L, Annual Tax Summary, Tax Overview, PDF and CSV ($92,000 fixture).

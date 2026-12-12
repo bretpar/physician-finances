@@ -4,7 +4,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { useAuth } from "@/contexts/AuthContext";
 import type { DeductionStrategy, EnabledIncomeSources, IncomeProfileType, OnboardingSubscriptionTier, TaxRecommendationMethod } from "@/lib/onboarding";
-import { SS_WAGE_BASE } from "@/lib/taxBrackets";
+import { SS_WAGE_BASE, getTaxYearConfig } from "@/lib/taxBrackets";
 
 /**
  * Historical Social Security wage bases that shipped as auto-populated
@@ -20,6 +20,7 @@ const LEGACY_SS_WAGE_CAP_DEFAULTS = new Set<number>([
   160200, // 2023
   168600, // 2024 — was hard-coded as the app default and is the value the audit flagged
   176100, // 2025
+  184500, // 2026 — statutory default once the year rolls to 2027
 ]);
 
 /**
@@ -40,11 +41,14 @@ const LEGACY_SS_WAGE_CAP_DEFAULTS = new Set<number>([
 export function resolveEffectiveSsWageCap(
   raw: unknown,
   customEnabled?: unknown,
+  /** Tax year whose statutory wage base applies. Omitted = legacy default year. */
+  taxYear?: number,
 ): number {
-  if (customEnabled !== true) return SS_WAGE_BASE;
+  const statutory = taxYear != null ? getTaxYearConfig(taxYear).ssWageBase : SS_WAGE_BASE;
+  if (customEnabled !== true) return statutory;
   const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) return SS_WAGE_BASE;
-  if (LEGACY_SS_WAGE_CAP_DEFAULTS.has(n)) return SS_WAGE_BASE;
+  if (!Number.isFinite(n) || n <= 0) return statutory;
+  if (LEGACY_SS_WAGE_CAP_DEFAULTS.has(n)) return statutory;
   return n;
 }
 

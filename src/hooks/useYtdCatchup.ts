@@ -1,3 +1,4 @@
+import { currentTaxYear } from "@/lib/taxYearContext";
 import { useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
@@ -741,7 +742,7 @@ export function aggregateYtdCatchup(entries: YtdCatchupEntry[] | undefined, taxY
     latestPeriodEnd: null,
   };
   if (!entries?.length) return empty;
-  const year = taxYear ?? new Date().getFullYear();
+  const year = taxYear ?? currentTaxYear();
   const filtered = entries.filter((e) => e.tax_year === year);
   const totals = filtered.reduce<YtdCatchupTotals>((acc, e) => {
     acc.grossIncome += Number(e.gross_income) || 0;

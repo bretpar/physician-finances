@@ -50,15 +50,32 @@ const IRS_MILEAGE_RATE_PERIODS_BY_YEAR: Record<
 };
 
 /**
+ * Latest tax year with a published IRS business mileage rate. The IRS had not
+ * announced a 2027 rate when this table was last verified (Dec 11, 2026).
+ * Later years have NO rate: miles are stored but valued at $0 until the rate
+ * is added above — an older rate is never substituted.
+ */
+export const LATEST_PUBLISHED_MILEAGE_RATE_YEAR = 2026;
+
+/** False for tax years whose IRS business mileage rate is not published yet. */
+export function isMileageRateAvailable(year: number | null | undefined): boolean {
+  if (typeof year !== "number") return true;
+  return year <= LATEST_PUBLISHED_MILEAGE_RATE_YEAR || !!IRS_MILEAGE_RATE_PERIODS_BY_YEAR[year];
+}
+
+/**
  * Returns the IRS business standard mileage rate for the given tax year and
  * (optional) 1-based month. When the month is omitted for a year with a
- * mid-year change, the first (earliest) period rate is used.
+ * mid-year change, the first (earliest) period rate is used. Returns 0 for a
+ * year whose rate is not published yet (see `isMileageRateAvailable`).
  */
 export function getIrsMileageRate(
   year: number | null | undefined,
   month?: number | null,
 ): number {
   if (typeof year !== "number") return IRS_MILEAGE_RATE;
+  // Unpublished year: no rate, so no deduction is fabricated.
+  if (!isMileageRateAvailable(year)) return 0;
   const periods = IRS_MILEAGE_RATE_PERIODS_BY_YEAR[year];
   if (!periods || periods.length === 0) return IRS_MILEAGE_RATE;
   const m = typeof month === "number" && month >= 1 && month <= 12 ? month : 1;

@@ -155,12 +155,46 @@ export const RETIREMENT_RULES_BY_YEAR: Record<number, RetirementYearRules> = {
       marriedFilingSeparately: { start: 0, end: 10_000 },
     },
   },
+  // IRS Notice 2026-66 (IR-2026-136, Nov. 12, 2026).
+  2027: {
+    employeeDeferral: 25_500,
+    annualAdditions: 75_000,
+    compensationCap: 375_000,
+    catchUp50: 8_500,
+    catchUp60to63: 11_750,
+    governmental457b: { limit: 25_500, catchUp50: 8_500, catchUp60to63: 11_750 },
+    simple: { limit: 17_500, catchUp50: 4_000, catchUp60to63: 5_250 },
+    ira: { limit: 7_500, catchUp50: 1_100 },
+    traditionalIraPhaseouts: {
+      coveredSingle: { start: 83_000, end: 93_000 },
+      coveredMarriedJoint: { start: 133_000, end: 153_000 },
+      uncoveredWithCoveredSpouse: { start: 250_000, end: 260_000 },
+      marriedFilingSeparatelyCovered: { start: 0, end: 10_000 },
+    },
+    rothIraPhaseouts: {
+      single: { start: 158_000, end: 173_000 },
+      marriedJoint: { start: 250_000, end: 260_000 },
+      marriedFilingSeparately: { start: 0, end: 10_000 },
+    },
+  },
 };
 
-const LATEST_RULE_YEAR = Math.max(...Object.keys(RETIREMENT_RULES_BY_YEAR).map(Number));
+const RULE_YEARS = Object.keys(RETIREMENT_RULES_BY_YEAR).map(Number).sort((a, b) => a - b);
+const LATEST_RULE_YEAR = RULE_YEARS[RULE_YEARS.length - 1];
 
+/** True when the IRS limits for `taxYear` are published in the table above. */
+export function isRetirementYearSupported(taxYear: number): boolean {
+  return RETIREMENT_RULES_BY_YEAR[taxYear] !== undefined;
+}
+
+/**
+ * Limits for `taxYear`. A year with no published limits gets the nearest
+ * published year's limits — check `isRetirementYearSupported` to tell the
+ * user those figures are provisional.
+ */
 export function getRetirementRules(taxYear: number): RetirementYearRules {
-  return RETIREMENT_RULES_BY_YEAR[taxYear] ?? RETIREMENT_RULES_BY_YEAR[LATEST_RULE_YEAR];
+  return RETIREMENT_RULES_BY_YEAR[taxYear]
+    ?? RETIREMENT_RULES_BY_YEAR[taxYear < RULE_YEARS[0] ? RULE_YEARS[0] : LATEST_RULE_YEAR];
 }
 
 /* ──────────────────────────────── Helpers ───────────────────────────────── */

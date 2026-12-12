@@ -8,7 +8,7 @@
  *  - Non-qualified (ordinary) dividend: ordinary/effective rate
  */
 
-import { LTCG_BRACKETS, ORDINARY_BRACKETS, type FilingStatus, type Bracket, calcBracketTax, getTaxYearConfig, NIIT_RATE } from "@/lib/taxBrackets";
+import { type FilingStatus, type Bracket, calcBracketTax, getTaxYearConfig, NIIT_RATE } from "@/lib/taxBrackets";
 import type { InvestmentIncomeType } from "@/hooks/useInvestmentIncome";
 
 export type InvestmentTaxMethod =
@@ -77,9 +77,10 @@ export function calcLtcgTaxOnSlice(args: {
   filingStatus: FilingStatus;
   ordinaryTaxableIncome: number;
   gain: number;
+  taxYear?: number;
 }): { tax: number; effectiveRate: number; rateLabel: string } {
   return calcSliceTax({
-    brackets: LTCG_BRACKETS[args.filingStatus],
+    brackets: getTaxYearConfig(args.taxYear).ltcgBrackets[args.filingStatus],
     baseTaxableIncome: args.ordinaryTaxableIncome,
     slice: args.gain,
   });
@@ -91,9 +92,10 @@ export function calcOrdinaryTaxOnSlice(args: {
   filingStatus: FilingStatus;
   ordinaryTaxableIncome: number;
   slice: number;
+  taxYear?: number;
 }): { tax: number; effectiveRate: number; rateLabel: string } {
   return calcSliceTax({
-    brackets: ORDINARY_BRACKETS[args.filingStatus],
+    brackets: getTaxYearConfig(args.taxYear).ordinaryBrackets[args.filingStatus],
     baseTaxableIncome: args.ordinaryTaxableIncome,
     slice: args.slice,
   });
@@ -110,6 +112,8 @@ export function calculateInvestmentTaxRecommendation(args: {
   projectedMagi?: number;
   /** Projected §1411 net investment income excluding this entry. */
   projectedNetInvestmentIncome?: number;
+  /** Tax year of the entry being priced. Omitted = legacy default year. */
+  taxYear?: number;
 }): InvestmentTaxRecommendation {
   const rec = calculateInvestmentIncomeTaxOnly(args);
   if (args.projectedMagi == null) return rec;
@@ -118,6 +122,7 @@ export function calculateInvestmentTaxRecommendation(args: {
     magi: args.projectedMagi,
     netInvestmentIncome: args.projectedNetInvestmentIncome ?? 0,
     slice: rec.taxableAmount,
+    taxYear: args.taxYear,
   });
   if (niit <= 0) return rec;
   const estimatedTax = Math.round((rec.estimatedTax + niit) * 100) / 100;
@@ -130,8 +135,8 @@ export function calculateInvestmentTaxRecommendation(args: {
 }
 
 /** Incremental §1411 NIIT caused by adding `slice` of investment income. */
-export function calcNiitOnSlice(args: { filingStatus: FilingStatus; magi: number; netInvestmentIncome: number; slice: number }): number {
-  const threshold = getTaxYearConfig().niitThreshold[args.filingStatus];
+export function calcNiitOnSlice(args: { filingStatus: FilingStatus; magi: number; netInvestmentIncome: number; slice: number; taxYear?: number }): number {
+  const threshold = getTaxYearConfig(args.taxYear).niitThreshold[args.filingStatus];
   const base = (magi: number, nii: number) => Math.min(Math.max(0, nii), Math.max(0, magi - threshold));
   const slice = Math.max(0, args.slice);
   return (base(args.magi + slice, args.netInvestmentIncome + slice) - base(args.magi, args.netInvestmentIncome)) * NIIT_RATE;
@@ -143,8 +148,9 @@ function calculateInvestmentIncomeTaxOnly(args: {
   isQualifiedDividend?: boolean;
   filingStatus: FilingStatus;
   projectedOrdinaryTaxableIncome: number;
+  taxYear?: number;
 }): InvestmentTaxRecommendation {
-  const { type, taxableAmount, isQualifiedDividend = true, filingStatus, projectedOrdinaryTaxableIncome } = args;
+  const { type, taxableAmount, isQualifiedDividend = true, filingStatus, projectedOrdinaryTaxableIncome, taxYear } = args;
   const method = getInvestmentTaxMethod(type, isQualifiedDividend);
   const safeTaxable = Math.max(0, taxableAmount);
 
@@ -153,6 +159,7 @@ function calculateInvestmentIncomeTaxOnly(args: {
       filingStatus,
       ordinaryTaxableIncome: projectedOrdinaryTaxableIncome,
       gain: safeTaxable,
+      taxYear,
     });
     return {
       taxableAmount: safeTaxable,
@@ -169,6 +176,7 @@ function calculateInvestmentIncomeTaxOnly(args: {
     filingStatus,
     ordinaryTaxableIncome: projectedOrdinaryTaxableIncome,
     slice: safeTaxable,
+    taxYear,
   });
   return {
     taxableAmount: safeTaxable,
@@ -194,16 +202,18 @@ export function calculateIncrementalInvestmentTax(args: {
   deltaOrdinary: number;
   deltaPreferential: number;
   deltaNetInvestmentIncome: number;
+  taxYear?: number;
 }): { federalIncomeTax: number; niit: number; total: number } {
-  const ordBrackets = ORDINARY_BRACKETS[args.filingStatus];
-  const ltBrackets = LTCG_BRACKETS[args.filingStatus];
+  const yearConfig = getTaxYearConfig(args.taxYear);
+  const ordBrackets = yearConfig.ordinaryBrackets[args.filingStatus];
+  const ltBrackets = yearConfig.ltcgBrackets[args.filingStatus];
   const fed = (ordRaw: number, prefRaw: number) => {
     const ord = Math.max(0, ordRaw);
     const pref = Math.max(0, prefRaw + Math.min(0, ordRaw));
     return calcBracketTax(ord, ordBrackets).total
       + calcBracketTax(ord + pref, ltBrackets).total - calcBracketTax(ord, ltBrackets).total;
   };
-  const threshold = getTaxYearConfig().niitThreshold[args.filingStatus];
+  const threshold = yearConfig.niitThreshold[args.filingStatus];
   const niitOf = (magi: number, nii: number) => Math.min(Math.max(0, nii), Math.max(0, magi - threshold)) * NIIT_RATE;
   const baseOrd = Math.max(0, args.baseOrdinaryTaxableIncome);
   const basePref = Math.max(0, args.basePreferentialTaxableIncome);

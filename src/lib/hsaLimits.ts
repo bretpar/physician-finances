@@ -7,7 +7,8 @@
  * pick them up automatically.
  *
  * Sources:
- *   IRS Rev. Proc. 2022-24 (2023), 2023-23 (2024), 2024-25 (2025), 2025-19 (2026).
+ *   IRS Rev. Proc. 2022-24 (2023), 2023-23 (2024), 2024-25 (2025), 2025-19 (2026),
+ *   2026-24 (2027).
  */
 
 export type HsaCoverageType = "individual" | "family";
@@ -27,7 +28,13 @@ export const HSA_LIMITS_BY_YEAR: Record<number, HsaLimits> = {
   2024: { taxYear: 2024, individual: 4150, family: 8300, catchUp: 1000 },
   2025: { taxYear: 2025, individual: 4300, family: 8550, catchUp: 1000 },
   2026: { taxYear: 2026, individual: 4400, family: 8750, catchUp: 1000 },
+  2027: { taxYear: 2027, individual: 4500, family: 9000, catchUp: 1000 },
 };
+
+/** True when the IRS limits for `year` are published in the table above. */
+export function isHsaYearSupported(year: number): boolean {
+  return HSA_LIMITS_BY_YEAR[year] !== undefined;
+}
 
 /** Latest known tax year (highest key in HSA_LIMITS_BY_YEAR). */
 export function latestHsaLimitYear(): number {
@@ -41,7 +48,10 @@ export function latestHsaLimitYear(): number {
  * inherit the most recent known limits until we add them).
  */
 export function getHsaLimits(year: number): HsaLimits {
-  return HSA_LIMITS_BY_YEAR[year] ?? HSA_LIMITS_BY_YEAR[latestHsaLimitYear()];
+  if (HSA_LIMITS_BY_YEAR[year]) return HSA_LIMITS_BY_YEAR[year];
+  const years = Object.keys(HSA_LIMITS_BY_YEAR).map(Number);
+  // Unpublished year: nearest published table (check isHsaYearSupported to flag it).
+  return HSA_LIMITS_BY_YEAR[year < Math.min(...years) ? Math.min(...years) : latestHsaLimitYear()];
 }
 
 /**

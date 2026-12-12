@@ -176,8 +176,8 @@ const CONFIG_2026: TaxYearConfig = {
       { min: 0, max: 17700, rate: 0.10 },
       { min: 17700, max: 67450, rate: 0.12 },
       { min: 67450, max: 105700, rate: 0.22 },
-      { min: 105700, max: 201775, rate: 0.24 },
-      { min: 201775, max: 256200, rate: 0.32 },
+      { min: 105700, max: 201750, rate: 0.24 },
+      { min: 201750, max: 256200, rate: 0.32 },
       { min: 256200, max: 640600, rate: 0.35 },
       { min: 640600, max: Infinity, rate: 0.37 },
     ],
@@ -200,8 +200,8 @@ const CONFIG_2026: TaxYearConfig = {
     ],
     head_of_household: [
       { min: 0, max: 66200, rate: 0 },
-      { min: 66200, max: 578800, rate: 0.15 },
-      { min: 578800, max: Infinity, rate: 0.20 },
+      { min: 66200, max: 579600, rate: 0.15 },
+      { min: 579600, max: Infinity, rate: 0.20 },
     ],
   },
   standardDeduction: { single: 16100, married_filing_jointly: 32200, married_filing_separately: 16100, head_of_household: 24150 },
@@ -222,21 +222,147 @@ const CONFIG_2026: TaxYearConfig = {
   niitThreshold: NIIT_THRESHOLD,
 };
 
+// ── 2027 (IRS Rev. Proc. 2026-35; SSA wage base notice 91 FR 67380, Oct 2026) ──
+const CONFIG_2027: TaxYearConfig = {
+  year: 2027,
+  ordinaryBrackets: {
+    // Rev. Proc. 2026-35 §3.01 Table 3
+    single: [
+      { min: 0, max: 12800, rate: 0.10 },
+      { min: 12800, max: 52025, rate: 0.12 },
+      { min: 52025, max: 109125, rate: 0.22 },
+      { min: 109125, max: 208325, rate: 0.24 },
+      { min: 208325, max: 264550, rate: 0.32 },
+      { min: 264550, max: 661375, rate: 0.35 },
+      { min: 661375, max: Infinity, rate: 0.37 },
+    ],
+    // Table 1
+    married_filing_jointly: [
+      { min: 0, max: 25600, rate: 0.10 },
+      { min: 25600, max: 104050, rate: 0.12 },
+      { min: 104050, max: 218250, rate: 0.22 },
+      { min: 218250, max: 416650, rate: 0.24 },
+      { min: 416650, max: 529100, rate: 0.32 },
+      { min: 529100, max: 793650, rate: 0.35 },
+      { min: 793650, max: Infinity, rate: 0.37 },
+    ],
+    // Table 4
+    married_filing_separately: [
+      { min: 0, max: 12800, rate: 0.10 },
+      { min: 12800, max: 52025, rate: 0.12 },
+      { min: 52025, max: 109125, rate: 0.22 },
+      { min: 109125, max: 208325, rate: 0.24 },
+      { min: 208325, max: 264550, rate: 0.32 },
+      { min: 264550, max: 396825, rate: 0.35 },
+      { min: 396825, max: Infinity, rate: 0.37 },
+    ],
+    // Table 2
+    head_of_household: [
+      { min: 0, max: 18250, rate: 0.10 },
+      { min: 18250, max: 69650, rate: 0.12 },
+      { min: 69650, max: 109100, rate: 0.22 },
+      { min: 109100, max: 208300, rate: 0.24 },
+      { min: 208300, max: 264550, rate: 0.32 },
+      { min: 264550, max: 661350, rate: 0.35 },
+      { min: 661350, max: Infinity, rate: 0.37 },
+    ],
+  },
+  // Rev. Proc. 2026-35 §3.03
+  ltcgBrackets: {
+    single: [
+      { min: 0, max: 51050, rate: 0 },
+      { min: 51050, max: 563200, rate: 0.15 },
+      { min: 563200, max: Infinity, rate: 0.20 },
+    ],
+    married_filing_jointly: [
+      { min: 0, max: 102100, rate: 0 },
+      { min: 102100, max: 633600, rate: 0.15 },
+      { min: 633600, max: Infinity, rate: 0.20 },
+    ],
+    married_filing_separately: [
+      { min: 0, max: 51050, rate: 0 },
+      { min: 51050, max: 316800, rate: 0.15 },
+      { min: 316800, max: Infinity, rate: 0.20 },
+    ],
+    head_of_household: [
+      { min: 0, max: 68350, rate: 0 },
+      { min: 68350, max: 598400, rate: 0.15 },
+      { min: 598400, max: Infinity, rate: 0.20 },
+    ],
+  },
+  // Rev. Proc. 2026-35 §3.15
+  standardDeduction: { single: 16600, married_filing_jointly: 33200, married_filing_separately: 16600, head_of_household: 24925 },
+  // SSA contribution and benefit base for 2027.
+  ssWageBase: 192300,
+  additionalMedicareThreshold: { single: 200000, married_filing_jointly: 250000, married_filing_separately: 125000, head_of_household: 200000 },
+  // Rev. Proc. 2026-35 §3.28: phase-in range is $75k ($150k MFJ).
+  qbiThresholds: {
+    single: { threshold: 208300, phaseIn: 75000 },
+    married_filing_jointly: { threshold: 416600, phaseIn: 150000 },
+    married_filing_separately: { threshold: 208325, phaseIn: 75000 },
+    head_of_household: { threshold: 208300, phaseIn: 75000 },
+  },
+  // Rev. Proc. 2026-35 §3.05: $2,300 maximum per child for 2027.
+  childTaxCreditPerChild: 2300,
+  otherDependentCredit: 500,
+  childTaxCreditPhaseOutStart: CTC_PHASE_OUT_START,
+  niitThreshold: NIIT_THRESHOLD,
+};
+
 const TAX_YEAR_CONFIGS: Record<number, TaxYearConfig> = {
   2025: CONFIG_2025,
   2026: CONFIG_2026,
+  2027: CONFIG_2027,
 };
 
-/** Active tax year. Bump this (and add a config above) for a new year. */
+/**
+ * LEGACY default year, used only when a caller passes no tax year (older
+ * pure-math callers and tests). Financial calculation paths pass an explicit
+ * tax year (see src/lib/taxYearContext.ts) — do NOT bump this to roll the app
+ * forward; add a config above instead.
+ */
 export const ACTIVE_TAX_YEAR = 2026;
 
+/** Tax years with verified federal parameters, ascending. */
+export const SUPPORTED_TAX_YEARS: readonly number[] = Object.keys(TAX_YEAR_CONFIGS).map(Number).sort((a, b) => a - b);
+
+export function isTaxYearSupported(year: number | null | undefined): boolean {
+  return typeof year === "number" && TAX_YEAR_CONFIGS[year] !== undefined;
+}
+
+export interface TaxYearRulesResolution {
+  /** The year that was asked for. */
+  requestedYear: number;
+  /** The year whose published rules are actually applied. */
+  rulesYear: number;
+  /** False when `requestedYear` has no published rules and the nearest known year stands in. */
+  supported: boolean;
+  config: TaxYearConfig;
+}
+
+/**
+ * Resolve the rules for a tax year WITHOUT hiding a substitution: a year with
+ * no published rules gets the nearest known year's rules and `supported: false`
+ * so callers can tell the user the figures are provisional.
+ */
+export function resolveTaxYearRules(year: number): TaxYearRulesResolution {
+  if (TAX_YEAR_CONFIGS[year]) return { requestedYear: year, rulesYear: year, supported: true, config: TAX_YEAR_CONFIGS[year] };
+  const first = SUPPORTED_TAX_YEARS[0];
+  const last = SUPPORTED_TAX_YEARS[SUPPORTED_TAX_YEARS.length - 1];
+  const rulesYear = year < first ? first : last;
+  return { requestedYear: year, rulesYear, supported: false, config: TAX_YEAR_CONFIGS[rulesYear] };
+}
+
+/** Rules for `year` (nearest known year when unpublished — check `resolveTaxYearRules` to detect that). */
 export function getTaxYearConfig(year: number = ACTIVE_TAX_YEAR): TaxYearConfig {
-  return TAX_YEAR_CONFIGS[year] ?? TAX_YEAR_CONFIGS[ACTIVE_TAX_YEAR];
+  return resolveTaxYearRules(year).config;
 }
 
 const ACTIVE = TAX_YEAR_CONFIGS[ACTIVE_TAX_YEAR];
 
-// ── Active-year aliases (use these everywhere) ───────────────────────────
+// ── Legacy-default-year aliases. These are fixed to ACTIVE_TAX_YEAR and are
+// kept for display defaults and older tests; calculations must read
+// getTaxYearConfig(taxYear) with an explicit year instead. ───────────────
 export const ORDINARY_BRACKETS = ACTIVE.ordinaryBrackets;
 export const LTCG_BRACKETS = ACTIVE.ltcgBrackets;
 export const STANDARD_DEDUCTION = ACTIVE.standardDeduction;
@@ -305,12 +431,12 @@ export interface SETaxCalc {
   deductibleHalf: number;
 }
 
-export function calcSETax(netSEIncome: number, w2Wages = 0): SETaxCalc {
+export function calcSETax(netSEIncome: number, w2Wages = 0, taxYear?: number): SETaxCalc {
   if (netSEIncome <= 0) {
     return { netSEIncome: 0, seBase: 0, ssTaxable: 0, ssTax: 0, medicareTax: 0, total: 0, deductibleHalf: 0 };
   }
   const seBase = netSEIncome * SE_INCOME_FACTOR;
-  const ssRemaining = Math.max(0, SS_WAGE_BASE - w2Wages);
+  const ssRemaining = Math.max(0, getTaxYearConfig(taxYear).ssWageBase - w2Wages);
   const ssTaxable = Math.min(seBase, ssRemaining);
   const ssTax = ssTaxable * SS_RATE;
   const medicareTax = seBase * MEDICARE_RATE;

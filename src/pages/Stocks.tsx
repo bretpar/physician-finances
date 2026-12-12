@@ -84,7 +84,7 @@ export default function Stocks() {
 
     const marginalRate = estimate?.effectiveRate ? estimate.effectiveRate / 100 : 0.32;
     const totalIncomeWithGain = (estimate?.totalIncome || 0) + (gainLoss > 0 ? gainLoss : 0);
-    const estTax = calculateStockTax(gainLoss, saleType, totalIncomeWithGain, marginalRate);
+    const estTax = calculateStockTax(gainLoss, saleType, totalIncomeWithGain, marginalRate, { taxYear: saleDate.getFullYear() });
 
     const payload = {
       sale_date: format(saleDate, "yyyy-MM-dd"),

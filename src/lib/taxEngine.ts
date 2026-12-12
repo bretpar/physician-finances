@@ -1,11 +1,11 @@
 // US Federal Tax Engine — SE tax, safe harbor, time-based tracking.
 // All bracket / standard-deduction / SS-wage-base constants live in
-// src/lib/taxBrackets.ts (single year-keyed source). Bump ACTIVE_TAX_YEAR
-// there to roll the engine forward.
+// src/lib/taxBrackets.ts (single year-keyed source). `calculateFullEstimate`
+// reads the rules for the `taxYear` it is given; the constants re-exported
+// below are legacy default-year aliases for display and older tests.
 
 import {
   ORDINARY_BRACKETS,
-  LTCG_BRACKETS,
   STANDARD_DEDUCTION as ACTIVE_STANDARD_DEDUCTION,
   SS_WAGE_BASE,
   ADDITIONAL_MEDICARE_THRESHOLD,
@@ -230,14 +230,18 @@ export function calculateTimeBasedTracking(params: {
   totalPaid: number; // all taxes paid/withheld/saved
   lastYearTax: number;
   agi: number;
+  /** Tax year being tracked. Omitted = the calendar year of today. */
+  taxYear?: number;
 }): TimeBasedTracking {
   const { annualTax, totalPaid, lastYearTax, agi } = params;
 
   const now = new Date();
-  const startOfYear = new Date(now.getFullYear(), 0, 1);
-  const endOfYear = new Date(now.getFullYear(), 11, 31);
+  const trackedYear = params.taxYear ?? now.getFullYear();
+  const startOfYear = new Date(trackedYear, 0, 1);
+  const endOfYear = new Date(trackedYear, 11, 31);
   const daysInYear = Math.ceil((endOfYear.getTime() - startOfYear.getTime()) / (1000 * 60 * 60 * 24)) + 1;
-  const daysElapsed = Math.ceil((now.getTime() - startOfYear.getTime()) / (1000 * 60 * 60 * 24));
+  // A finished year is fully elapsed; a year that has not started is at zero.
+  const daysElapsed = Math.min(daysInYear, Math.max(0, Math.ceil((now.getTime() - startOfYear.getTime()) / (1000 * 60 * 60 * 24))));
   const yearProgress = daysElapsed / daysInYear;
 
   const expectedTaxToDate = annualTax * yearProgress;
@@ -292,6 +296,8 @@ function formatCurrency(n: number): string {
 }
 
 export interface TaxEstimate {
+  /** Tax year whose federal rules produced this estimate. */
+  taxYear?: number;
   totalIncome: number;
   w2Income: number;
   /** True self-employment income (Schedule C + active K-1 partnership) used for SE tax. */
@@ -569,6 +575,12 @@ export function calculateFullEstimate(params: {
   seEarnerW2FicaWages?: number;
   /** Net investment income for §1411 (gains, dividends, interest, rents), after losses. */
   netInvestmentIncome?: number;
+  /**
+   * Tax year whose federal rules apply (brackets, capital-gain rates, standard
+   * deduction, Social Security wage base, QBI, credits, student-loan and SALT
+   * limits). Omitted = legacy default year (ACTIVE_TAX_YEAR).
+   */
+  taxYear?: number;
 }): TaxEstimate {
   const {
     totalIncome, w2Income, seIncome,
@@ -583,7 +595,7 @@ export function calculateFullEstimate(params: {
     healthInsuranceDeduction = 0,
     studentLoanInterestPaid = 0,
     businessDeductions, mileageDeduction, taxesWithheld, filingStatus,
-    lastYearTax, standardDeductionOverride, ssWageCap = SS_WAGE_CAP_DEFAULT,
+    lastYearTax, standardDeductionOverride, ssWageCap: ssWageCapParam,
     remainingPayPeriods = 12, additionalTaxPaid = 0,
     deductionType = "standard",
     itemizedDeductionAmount = 0,
@@ -598,7 +610,11 @@ export function calculateFullEstimate(params: {
     qbiSeRetirementDeduction = 0,
     seEarnerW2FicaWages,
     netInvestmentIncome = 0,
+    taxYear,
   } = params;
+  // One year-specific rule set for the whole calculation.
+  const yearConfig = getTaxYearConfig(taxYear);
+  const ssWageCap = ssWageCapParam ?? yearConfig.ssWageBase;
 
   // Default backward-compat: if caller didn't separate, treat seIncome as both
   // gross business and SE-eligible. otherIncome defaults to whatever's left of
@@ -645,6 +661,7 @@ export function calculateFullEstimate(params: {
     interestPaid: studentLoanInterestPaid,
     magi: agiBeforeStudentLoanInterest,
     filingStatus,
+    taxYear: yearConfig.year,
   });
   const studentLoanInterestDeduction = studentLoanInterestResult.deduction;
   const agi = agiBeforeStudentLoanInterest - studentLoanInterestDeduction;
@@ -662,6 +679,7 @@ export function calculateFullEstimate(params: {
     deductionType,
     itemizedDeductionAmount,
     itemizedInputs: params.itemizedInputs,
+    taxYear: yearConfig.year,
   });
   const standardDeduction = deductionResolution.standardDeduction;
   const resolvedDeductionType = deductionResolution.deductionType;
@@ -688,6 +706,7 @@ export function calculateFullEstimate(params: {
     taxableIncomeBeforeQbi,
     netCapitalGain: Math.max(0, longTermCapitalGainsParam),
     filingStatus,
+    taxYear: yearConfig.year,
   });
   const qbiDeduction = qbiComputation.totalDeduction;
   const taxableIncome = Math.max(0, taxableIncomeBeforeQbi - qbiDeduction);
@@ -696,11 +715,11 @@ export function calculateFullEstimate(params: {
   // LTCG (long-term gains + qualified dividends) is taxed at LTCG brackets, stacked on top
   // of ordinary taxable income. The slice is capped at the total taxable income (post-deductions)
   // so deductions absorb LTCG last.
-  const brackets = ORDINARY_BRACKETS[filingStatus];
+  const brackets = yearConfig.ordinaryBrackets[filingStatus];
   const ltcgSlice = Math.min(taxableIncome, Math.max(0, longTermCapitalGainsParam));
   const ordinaryTaxable = Math.max(0, taxableIncome - ltcgSlice);
   const ordinaryFederalTax = calculateProgressiveTax(ordinaryTaxable, brackets);
-  const ltcgBrackets = LTCG_BRACKETS[filingStatus];
+  const ltcgBrackets = yearConfig.ltcgBrackets[filingStatus];
   const ltcgFederalTax = ltcgSlice > 0
     ? Math.max(
         0,
@@ -711,7 +730,7 @@ export function calculateFullEstimate(params: {
   const federalTaxBeforeCredits = ordinaryFederalTax + ltcgFederalTax;
 
   // Dependent credits (reduce federal tax, not income)
-  const taxCredits = calculateDependentCredits(qualifyingChildrenCount, otherDependentsCount, agi, filingStatus);
+  const taxCredits = calculateDependentCredits(qualifyingChildrenCount, otherDependentsCount, agi, filingStatus, yearConfig.year);
   const federalTax = Math.max(0, federalTaxBeforeCredits - taxCredits);
 
   // ── State tax (separate engine; floored at 0; withholding only offsets state) ──
@@ -724,7 +743,7 @@ export function calculateFullEstimate(params: {
 
   // §1411 NIIT: 3.8% × lesser of NII or MAGI over the threshold (MAGI = AGI;
   // the foreign earned income add-back is not modelled).
-  const niitThreshold = getTaxYearConfig().niitThreshold[filingStatus];
+  const niitThreshold = yearConfig.niitThreshold[filingStatus];
   const niitBase = Math.min(Math.max(0, netInvestmentIncome), Math.max(0, agi - niitThreshold));
   const niit = niitBase * NIIT_RATE;
 
@@ -737,9 +756,15 @@ export function calculateFullEstimate(params: {
 
   // Quarterly — IRS estimated-tax periods (Q1: Jan–Mar, Q2: Apr–May,
   // Q3: Jun–Aug, Q4: Sep–Dec). NOT calendar quarters.
+  // A finished tax year has one (final) period left; a year that has not
+  // started yet still has all four.
   const now = new Date();
   const m = now.getMonth();
-  const currentQuarter = m < 3 ? 1 : m < 5 ? 2 : m < 8 ? 3 : 4;
+  const calendarYear = now.getFullYear();
+  const currentQuarter =
+    taxYear != null && taxYear < calendarYear ? 4
+    : taxYear != null && taxYear > calendarYear ? 1
+    : m < 3 ? 1 : m < 5 ? 2 : m < 8 ? 3 : 4;
   const remainingQuarters = Math.max(1, 4 - currentQuarter + 1);
   const quarterlyEstimate = remainingLiability / remainingQuarters;
 
@@ -778,9 +803,11 @@ export function calculateFullEstimate(params: {
     totalPaid,
     lastYearTax,
     agi,
+    taxYear,
   });
 
   const estimate: TaxEstimate = {
+    taxYear: yearConfig.year,
     totalIncome, w2Income, seIncome,
     grossBusinessIncome,
     businessExpenses: businessDeductions,

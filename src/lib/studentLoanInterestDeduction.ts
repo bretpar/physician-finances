@@ -20,15 +20,39 @@ export type StudentLoanFilingStatus =
 
 export const STUDENT_LOAN_INTEREST_MAX = 2500;
 
-/** Phase-out ranges (MAGI). Update here when IRS releases new figures. */
-export const STUDENT_LOAN_PHASEOUT: Record<string, { start: number; end: number }> = {
-  single: { start: 85_000, end: 100_000 },
-  married_filing_jointly: { start: 170_000, end: 200_000 },
-  // Head of household uses the single-filer range; MFS is ineligible in
-  // practice, so it keeps the single range as a conservative fallback.
-  head_of_household: { start: 85_000, end: 100_000 },
-  married_filing_separately: { start: 85_000, end: 100_000 },
+type PhaseoutTable = Record<string, { start: number; end: number }>;
+// Head of household uses the single-filer range; MFS is ineligible in
+// practice, so it keeps the single range as a conservative fallback.
+const phaseout = (single: [number, number], joint: [number, number]): PhaseoutTable => ({
+  single: { start: single[0], end: single[1] },
+  married_filing_jointly: { start: joint[0], end: joint[1] },
+  head_of_household: { start: single[0], end: single[1] },
+  married_filing_separately: { start: single[0], end: single[1] },
+});
+
+/**
+ * §221(b)(2)(B) MAGI phase-out ranges by tax year.
+ *   2025 — Rev. Proc. 2024-40: $85k–$100k ($170k–$200k joint)
+ *   2026 — Rev. Proc. 2025-32 §4.29: $85k–$100k ($175k–$205k joint)
+ *   2027 — Rev. Proc. 2026-35 §3.31: $90k–$105k ($180k–$210k joint)
+ */
+export const STUDENT_LOAN_PHASEOUT_BY_YEAR: Record<number, PhaseoutTable> = {
+  2025: phaseout([85_000, 100_000], [170_000, 200_000]),
+  2026: phaseout([85_000, 100_000], [175_000, 205_000]),
+  2027: phaseout([90_000, 105_000], [180_000, 210_000]),
 };
+const LEGACY_DEFAULT_YEAR = 2026;
+const PHASEOUT_YEARS = Object.keys(STUDENT_LOAN_PHASEOUT_BY_YEAR).map(Number).sort((a, b) => a - b);
+
+/** Phase-out table for a tax year (nearest published year when unpublished). */
+export function getStudentLoanPhaseout(taxYear?: number): PhaseoutTable {
+  const y = taxYear ?? LEGACY_DEFAULT_YEAR;
+  if (STUDENT_LOAN_PHASEOUT_BY_YEAR[y]) return STUDENT_LOAN_PHASEOUT_BY_YEAR[y];
+  return STUDENT_LOAN_PHASEOUT_BY_YEAR[y < PHASEOUT_YEARS[0] ? PHASEOUT_YEARS[0] : PHASEOUT_YEARS[PHASEOUT_YEARS.length - 1]];
+}
+
+/** Legacy default-year (2026) table, kept for existing imports. */
+export const STUDENT_LOAN_PHASEOUT: PhaseoutTable = STUDENT_LOAN_PHASEOUT_BY_YEAR[LEGACY_DEFAULT_YEAR];
 
 export interface StudentLoanInterestDeductionResult {
   /** Interest entered by the user, floored at 0. */
@@ -49,6 +73,8 @@ export function computeStudentLoanInterestDeduction(params: {
   interestPaid: number;
   magi: number;
   filingStatus: StudentLoanFilingStatus;
+  /** Tax year whose phase-out range applies. Omitted = legacy default year. */
+  taxYear?: number;
 }): StudentLoanInterestDeductionResult {
   const interestPaid = Math.max(0, Number(params.interestPaid) || 0);
   const cappedInterest = Math.min(interestPaid, STUDENT_LOAN_INTEREST_MAX);
@@ -61,9 +87,10 @@ export function computeStudentLoanInterestDeduction(params: {
     };
   }
 
+  const table = getStudentLoanPhaseout(params.taxYear);
   const range = params.filingStatus === "married_filing_jointly"
-    ? STUDENT_LOAN_PHASEOUT.married_filing_jointly
-    : STUDENT_LOAN_PHASEOUT.single;
+    ? table.married_filing_jointly
+    : table.single;
 
   const magi = Math.max(0, Number(params.magi) || 0);
   let allowedFraction = 1;

@@ -200,9 +200,11 @@ export default function InvestmentIncome() {
       projectedOrdinaryTaxableIncome,
       projectedMagi,
       projectedNetInvestmentIncome,
+      taxYear: baseEstimate?.taxYear,
     });
     const incremental = calculateIncrementalInvestmentTax({
       filingStatus,
+      taxYear: baseEstimate?.taxYear,
       baseOrdinaryTaxableIncome: baseOrdinaryTaxable,
       basePreferentialTaxableIncome: basePreferentialTaxable,
       baseMagi: projectedMagi,

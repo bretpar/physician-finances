@@ -245,6 +245,7 @@ export function W2PayrollTaxMath({ data }: { data: TaxBreakdownResult }) {
   const fica = calcW2PayrollTax({
     grossW2Wages: data.totalW2Income,
     filingStatus: data.filingStatus,
+    taxYear: data.taxYear,
     payrollHsa: data.w2PayrollHsa,
     qualifiedSection125Premiums: Math.max(
       0,
@@ -579,7 +580,7 @@ export default function MathAccordion({ data }: { data: TaxBreakdownResult }) {
           )}
         </CardTitle>
         <p className="text-xs text-muted-foreground">
-          Filing status: <span className="font-medium text-foreground">{filingLabel}</span> · {ACTIVE_TAX_YEAR} tax year
+          Filing status: <span className="font-medium text-foreground">{filingLabel}</span> · {data.taxYear ?? ACTIVE_TAX_YEAR} tax year
         </p>
       </CardHeader>
       <CardContent className="pt-0">

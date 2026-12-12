@@ -20,6 +20,8 @@ export interface QuickEstimateInput {
   retirement401k: number;
   hsa: number;
   otherPretax: number;
+  /** Tax year to estimate. Omitted = legacy default year. */
+  taxYear?: number;
 }
 
 export interface QuickEstimateResult {
@@ -37,19 +39,7 @@ export interface QuickEstimateResult {
 
 // Brackets / std deduction / SS wage base come from the centralized
 // year-keyed config in taxBrackets.ts (active tax year).
-import {
-  ORDINARY_BRACKETS as _ORD,
-  STANDARD_DEDUCTION as _STD,
-  calcSETax,
-} from "@/lib/taxBrackets";
-
-const BRACKETS_BY_STATUS: Record<FilingStatus, Array<[number, number]>> = {
-  single: _ORD.single.map((b) => [b.max, b.rate]),
-  married_filing_jointly: _ORD.married_filing_jointly.map((b) => [b.max, b.rate]),
-  married_filing_separately: _ORD.married_filing_separately.map((b) => [b.max, b.rate]),
-  head_of_household: _ORD.head_of_household.map((b) => [b.max, b.rate]),
-};
-const STD_DEDUCTION = _STD;
+import { calcSETax, getTaxYearConfig } from "@/lib/taxBrackets";
 
 // Rough state-level flat-ish estimates. Not precise — preview only.
 const STATE_FLAT_RATES: Record<string, number> = {
@@ -83,17 +73,18 @@ export function computeQuickEstimate(input: QuickEstimateInput): QuickEstimateRe
   // SE tax uses the SAME canonical helper as the main tax engine. W-2 wages
   // consume the Social Security wage base first, so business income above the
   // base adds Medicare only.
-  const se = calcSETax(Math.max(0, input.businessIncome), Math.max(0, input.w2Income));
+  const yearConfig = getTaxYearConfig(input.taxYear);
+  const se = calcSETax(Math.max(0, input.businessIncome), Math.max(0, input.w2Income), yearConfig.year);
   const seTax = se.total;
   const seDeduction = se.deductibleHalf;
 
   const stdOrItemized = input.deductionStrategy === "itemized"
     ? Math.max(0, input.itemizedAmount)
-    : STD_DEDUCTION[input.filingStatus];
+    : yearConfig.standardDeduction[input.filingStatus];
 
   const taxableBase = Math.max(0, grossIncome - pretaxDeductions - seDeduction - stdOrItemized);
 
-  const brackets = BRACKETS_BY_STATUS[input.filingStatus] ?? BRACKETS_BY_STATUS.single;
+  const brackets: Array<[number, number]> = (yearConfig.ordinaryBrackets[input.filingStatus] ?? yearConfig.ordinaryBrackets.single).map((b) => [b.max, b.rate]);
   const federalTax = applyBrackets(taxableBase, brackets);
 
   const stateRate = STATE_FLAT_RATES[input.state?.toUpperCase()] ?? 0.05;

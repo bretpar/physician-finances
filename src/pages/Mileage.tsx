@@ -36,7 +36,7 @@ import { useIncomeEntries } from "@/hooks/useIncome";
 import { useTransactions } from "@/hooks/useTransactions";
 import { HsaLedgerSection } from "@/components/settings/HsaSection";
 import { useHsaContributions } from "@/hooks/useHsaContributions";
-import { useMileageEntries, useMileageYTD, useAddMileageEntry, useUpdateMileageEntry, useDeleteMileageEntry, getIrsMileageRate, getMileageEntryDeduction, getMileageRateForEntry, UNASSIGNED_COMPANY_VALUE } from "@/hooks/useMileage";
+import { useMileageEntries, useMileageYTD, useAddMileageEntry, useUpdateMileageEntry, useDeleteMileageEntry, getIrsMileageRate, isMileageRateAvailable, getMileageEntryDeduction, getMileageRateForEntry, UNASSIGNED_COMPANY_VALUE } from "@/hooks/useMileage";
 import { useHomeOfficeDeductions, useSaveHomeOfficeDeduction, useDeleteHomeOfficeDeduction, calculateHomeOfficeAmounts, type HomeOfficeDeduction, type HomeOfficeMethod } from "@/hooks/useHomeOfficeDeductions";
 import {
   useRetirementContributions, useAddRetirementContribution, useUpdateRetirementContribution,
@@ -976,7 +976,9 @@ export default function Mileage() {
           <p className="text-xs text-muted-foreground border-t border-border pt-4">
             {selectedYear === 2026
               ? "2026 IRS business mileage rate: 72.5¢ per mile (Jan–Jun), 76.0¢ per mile (Jul–Dec)."
-              : `${selectedYear} IRS business mileage rate: ${(getIrsMileageRate(selectedYear) * 100).toFixed(1)}¢ per mile.`}
+              : !isMileageRateAvailable(selectedYear)
+                ? `The IRS has not published the ${selectedYear} business mileage rate yet. Your miles are saved, but no mileage deduction is counted for ${selectedYear} until the rate is available.`
+                : `${selectedYear} IRS business mileage rate: ${(getIrsMileageRate(selectedYear) * 100).toFixed(1)}¢ per mile.`}
             {" "}K-1 mileage may be deductible only if unreimbursed partner expenses are allowed or required by the partnership agreement.
           </p>
     </div>
@@ -1687,7 +1689,9 @@ export default function Mileage() {
                   <p className="text-[11px] text-muted-foreground">
                     {addYear === 2026
                       ? `2026 IRS business mileage rate: ${(getIrsMileageRate(2026, addMonth) * 100).toFixed(1)}¢ per mile for ${MONTHS[addMonth - 1]}.`
-                      : `${addYear} IRS business mileage rate: ${(getIrsMileageRate(addYear, addMonth) * 100).toFixed(1)}¢ per mile.`}
+                      : !isMileageRateAvailable(addYear)
+                        ? `The IRS has not published the ${addYear} business mileage rate yet, so no deduction is counted until it is available.`
+                        : `${addYear} IRS business mileage rate: ${(getIrsMileageRate(addYear, addMonth) * 100).toFixed(1)}¢ per mile.`}
                   </p>
                 </>
               );

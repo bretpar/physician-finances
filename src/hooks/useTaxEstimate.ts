@@ -14,13 +14,14 @@ import { useIncomeEntries, useWeightedIncome } from "@/hooks/useIncome";
 import { usePersonalIncomeEntries } from "@/hooks/usePersonalIncome";
 import { useTransactions, useTransactionHistory } from "@/hooks/useTransactions";
 import { resolveLineageForTaxContext } from "@/lib/lineageContext";
-import { useTaxSettings } from "@/hooks/useTaxSettings";
+import { useTaxSettings, resolveEffectiveSsWageCap } from "@/hooks/useTaxSettings";
 import { useMileageYTD, getMileageEntryDeduction } from "@/hooks/useMileage";
 import { useProjectedStreams, useProjectedBonuses, generateProjectedPaychecks, getProjectedTotals, useStreamOverrides, usePlannerConversions } from "@/hooks/useProjectedIncome";
 import { useStockTransactions } from "@/hooks/useStocks";
 import { sumInvestmentActualTaxSaved, useInvestmentIncomeEntries, useInvestmentDuplicateConfirmations } from "@/hooks/useInvestmentIncome";
 import { computeInvestmentPosition, carryforwardForYear, personalNetInvestmentIncome } from "@/lib/investmentCalculation";
 import { isInTaxYear } from "@/lib/taxYearScope";
+import { buildTaxYearContext, type TaxYearContext } from "@/lib/taxYearContext";
 import { useRetirementContributions, useAnnualizedContributions, annualizeContributionAmount } from "@/hooks/useRetirementContributions";
 import { computeRetirementOpportunity } from "@/lib/retirementOpportunityEngine";
 import { buildRetirementOpportunityInput, dedupeRetirementSources } from "@/lib/retirementCanonicalInput";
@@ -71,6 +72,12 @@ export interface TaxEstimateOptions {
   excludeTransactionId?: string | null;
   /** Existing Investments entry replaced by the current form draft. */
   excludeInvestmentEntryId?: string | null;
+  /**
+   * Tax year to calculate. Omitted = the current local calendar year. Records
+   * are scoped to this year and its own federal rules apply, so a 2026
+   * estimate and a 2027 estimate never share limits or brackets.
+   */
+  taxYear?: number;
 }
 
 /**
@@ -140,6 +147,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   linkIssues: LinkIssue[];
   healthcareTreatmentUnsure: string[];
   onboardingForecast: OnboardingForecastRow[];
+  /** Tax year, local as-of date and whether that year's federal rules are published. */
+  taxYearContext: TaxYearContext;
 } {
   const [taxMode, setTaxModeRaw] = useTaxModeStore();
 
@@ -168,8 +177,18 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       return (data || []) as any[];
     },
   });
-  const { data: rates, isLoading: ratesLoading } = useTaxSettings();
-  const currentYear = new Date().getFullYear();
+  const { data: ratesRaw, isLoading: ratesLoading } = useTaxSettings();
+  // One explicit tax year + local "today" for every calculation below.
+  const taxCtx = buildTaxYearContext({ taxYear: options.taxYear });
+  const currentYear = taxCtx.taxYear;
+  const explicitTaxYear = options.taxYear;
+  // The statutory Social Security wage base follows the tax year being calculated.
+  const rates = useMemo(
+    () => (ratesRaw
+      ? { ...ratesRaw, ssWageCap: resolveEffectiveSsWageCap(ratesRaw.ssWageCap, ratesRaw.customSsWageCapEnabled, currentYear) }
+      : ratesRaw),
+    [ratesRaw, currentYear],
+  );
   const { data: mileageEntries, isLoading: milLoading } = useMileageYTD(currentYear);
   const { data: streams, isLoading: strLoading } = useProjectedStreams();
   const { data: bonuses, isLoading: bonLoading } = useProjectedBonuses();
@@ -189,7 +208,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   const { data: homeOfficeDeductions = [], isLoading: hoLoading } = useHomeOfficeDeductions(currentYear);
   const { companies, closureLookup } = useCompanies();
   const { data: ytdCatchups } = useYtdCatchupEntries();
-  const todayStr = new Date().toISOString().split("T")[0];
+  // Local calendar date (not UTC) so the year does not roll over early.
+  const todayStr = taxCtx.today;
 
   // ── Reconcile income_entries before any tax math ─────────────────────────
   // Two failure modes we defend against:
@@ -279,7 +299,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   );
   const annualizedRetirement = useAnnualizedContributions(
     retirementContribs,
-    new Date().getFullYear(),
+    currentYear,
     payFrequencyByCompany,
     closureLookup.periods,
   );
@@ -298,7 +318,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
    * nondeductible IRA dollars are dropped here, not silently deducted.
    */
   const standaloneRetirementRouting = useMemo(() => {
-    const year = new Date().getFullYear();
+    const year = currentYear;
     const canonicalCompanies = (companies || []).map((c) => ({
       id: c.id,
       name: c.name,
@@ -379,7 +399,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       actualOnly: routingFor("actualOnly"),
       actualPlusPlanned: routingFor("actualPlusPlanned"),
     };
-  }, [retirementContribs, reconciledIncomeEntries, companies, payFrequencyByCompany, todayStr, closureLookup, annualizedRetirement.traditionalIraTotal, annualizedRetirement.rothIraTotal]);
+  }, [currentYear, retirementContribs, reconciledIncomeEntries, companies, payFrequencyByCompany, todayStr, closureLookup, annualizedRetirement.traditionalIraTotal, annualizedRetirement.rothIraTotal]);
 
   // ── Canonical business income (matches Business Ledger exactly) ──────────
   // The Business Ledger reads `transactions` where status='active'. Tax math
@@ -722,7 +742,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         matchingTransactions: matchingTxs,
       },
     };
-  }, [transactions, reconciledIncomeEntries, personalEntries, stockTxs, investmentEntries, companies, rates?.businessStateTaxApplicationMode, rates?.businessStateTaxCompanyIds, todayStr, currentYear, options.excludeTransactionId, options.excludeInvestmentEntryId, lineageConfirmations, transactionHistory, incomeEntries]);
+  }, [currentYear, transactions, reconciledIncomeEntries, personalEntries, stockTxs, investmentEntries, companies, rates?.businessStateTaxApplicationMode, rates?.businessStateTaxCompanyIds, todayStr, currentYear, options.excludeTransactionId, options.excludeInvestmentEntryId, lineageConfirmations, transactionHistory, incomeEntries]);
 
   const isLoading = incLoading || piLoading || txLoading || ratesLoading || milLoading || strLoading || bonLoading || stkLoading || invLoading || retLoading || tpLoading || tsLoading || hoLoading;
 
@@ -734,7 +754,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     // subtract any imported income_entries (entry_kind != 'ytd_catchup') whose
     // income_date falls within the catch-up period_start..period_end and whose
     // source bucket matches. Totals are clamped to >= 0.
-    const currentYr = new Date().getFullYear();
+    const currentYr = currentYear;
     const bucketForFiling = (filing: string | undefined): "w2" | "business" | "other" => {
       const f = (filing || "").toLowerCase();
       if (f === "w2") return "w2";
@@ -1057,6 +1077,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         closureLookup,
         employerMatchFormulaByStream(streams || [], companies),
         fsaConfigsByStream(streams || [], companies),
+        explicitTaxYear,
       );
       const projTotals = getProjectedTotals(projectedPaychecks, streams || [], companies || []);
       selection[incomeScope] = {
@@ -1341,6 +1362,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         lastYearTax: rates.lastYearTax,
         standardDeductionOverride: rates.standardDeductionOverride,
         ssWageCap: rates.ssWageCap,
+        taxYear: currentYear,
         // Legacy flat itemized settings still flow through; the canonical engine
         // enforces max(standard, itemized) so these can never lower the deduction.
         deductionType: rates.deductionType,
@@ -1381,7 +1403,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   // generateProjectedPaychecks inside buildInput. Omitting them froze the
   // headline Projected Income / Projected Taxes numbers after an occurrence
   // edit or a planner conversion.
-}, [investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup]);
+}, [currentYear, explicitTaxYear, investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup]);
 
   const actualResult = useMemo(() => {
     if (!scopedBaseInputs) return null;
@@ -1480,5 +1502,6 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
      *  the user to confirm the treatment in Settings. */
     healthcareTreatmentUnsure,
     onboardingForecast: scopedBaseInputs?.includePlannedTaxInputs.onboardingForecast ?? [],
+    taxYearContext: taxCtx,
   };
 }

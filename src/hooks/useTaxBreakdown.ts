@@ -25,6 +25,7 @@
 // in `taxEngine.ts` / `taxCalculationService.ts` so every screen sees it.
 // ============================================================================
 
+import { currentTaxYear } from "@/lib/taxYearContext";
 import { useMemo } from "react";
 import { logTaxBreakdown } from "@/lib/taxBreakdownDebug";
 import { useTransactions } from "@/hooks/useTransactions";
@@ -52,7 +53,7 @@ import { plannedOccurrences } from "@/lib/taxRecordSelection";
 import { getSelectedWithholdingProfileRate } from "@/lib/savingsRateSelection";
 import { getDisplayedEffectiveRatePct } from "@/lib/effectiveTaxRateDisplay";
 import {
-  ORDINARY_BRACKETS,
+  getTaxYearConfig,
   calcBracketTax,
   getMarginalRate,
   type FilingStatus,
@@ -130,6 +131,8 @@ export type IncomeSourceBreakdown =
 
 export interface TaxBreakdownResult {
   mode: TaxBreakdownMode;
+  /** Tax year whose federal rules this breakdown shows. */
+  taxYear?: number;
   filingStatus: FilingStatus;
   // Sources (per-company aggregation, display-only)
   sources: IncomeSourceBreakdown[];
@@ -246,7 +249,7 @@ export function useTaxBreakdown(
   const { data: streams = [], isLoading: stLoading } = useProjectedStreams();
   const { data: bonuses = [], isLoading: bLoading } = useProjectedBonuses();
   const { data: overrides = [], isLoading: oLoading } = useStreamOverrides();
-  const currentYear = new Date().getFullYear();
+  const currentYear = currentTaxYear();
   const { data: mileageEntries = [] } = useMileageYTD(currentYear);
   const { data: homeOfficeDeductions = [], isLoading: hoLoading } = useHomeOfficeDeductions(currentYear);
   const investmentPositions = useInvestmentPosition();
@@ -803,7 +806,7 @@ export function useTaxBreakdown(
     if (!debug || !estimate) {
       const empty: BracketCalc = { total: 0, lines: [] };
       return {
-        mode, filingStatus, sources,
+        mode, taxYear: currentYear, filingStatus, sources,
         totalBusinessRevenue, totalBusinessExpenses, totalBusinessProfit,
         totalW2Income, totalShortTermGains, totalLongTermGains, totalOtherIncome,
         totalGrossIncome: 0, totalReturnIncomeBeforeAdjustments: 0,
@@ -869,7 +872,7 @@ export function useTaxBreakdown(
     // engine's federal-tax-before-credits is authoritative.
     const taxableLTCG = Math.max(0, totalLongTermGains);
     const taxableOrdinaryIncome = Math.max(0, taxableIncome - taxableLTCG);
-    const ordBrackets = ORDINARY_BRACKETS[filingStatus];
+    const ordBrackets = getTaxYearConfig(currentYear).ordinaryBrackets[filingStatus];
     const ordinaryBracketCalc = calcBracketTax(taxableOrdinaryIncome, ordBrackets);
     // LTCG line: residual = federalTaxBeforeCredits − ordinary bracket total.
     const ltcgBracketCalc: BracketCalc = {
@@ -946,7 +949,7 @@ export function useTaxBreakdown(
 
 
     return {
-      mode, filingStatus, sources,
+      mode, taxYear: currentYear, filingStatus, sources,
       totalBusinessRevenue, totalBusinessExpenses, totalBusinessProfit,
       totalW2Income, totalShortTermGains, totalLongTermGains, totalOtherIncome,
       totalGrossIncome, totalReturnIncomeBeforeAdjustments,

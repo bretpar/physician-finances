@@ -113,6 +113,8 @@ export interface UnifiedTaxInput {
   lastYearTax: number;
   standardDeductionOverride?: number | null;
   ssWageCap: number;
+  /** Tax year whose federal rules apply. Omitted = legacy default year. */
+  taxYear?: number;
   deductionType?: "standard" | "itemized";
   itemizedDeductionAmount?: number;
   /**
@@ -444,6 +446,7 @@ export function computeUnifiedTaxEstimate(input: UnifiedTaxInput): UnifiedTaxRes
     lastYearTax,
     standardDeductionOverride,
     ssWageCap,
+    taxYear: input.taxYear,
     remainingPayPeriods,
     additionalTaxPaid,
     deductionType,

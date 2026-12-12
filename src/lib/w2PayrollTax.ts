@@ -24,6 +24,7 @@
 
 import {
   SS_WAGE_BASE,
+  getTaxYearConfig,
   ADDITIONAL_MEDICARE_THRESHOLD,
   type FilingStatus,
 } from "./taxBrackets";
@@ -75,6 +76,8 @@ export interface W2PayrollTaxInput {
   /** Gross W-2 wages before any Section 125 exclusion. */
   grossW2Wages: number;
   filingStatus: FilingStatus;
+  /** Tax year whose Social Security wage base applies. Omitted = legacy default year. */
+  taxYear?: number;
   /** Employee payroll HSA contributions (Section 125 — excluded from FICA). */
   payrollHsa?: number;
   /** Qualified pre-tax health / dental / vision premiums (Section 125). */
@@ -128,7 +131,7 @@ export function calcW2PayrollTax(
   // Never let adjusted wages go negative — mistyped deductions can't create a refund.
   const ficaWages = Math.max(0, grossW2Wages - section125Deductions);
 
-  const ssWageCap = Math.max(0, input.ssWageCap ?? SS_WAGE_BASE);
+  const ssWageCap = Math.max(0, input.ssWageCap ?? (input.taxYear != null ? getTaxYearConfig(input.taxYear).ssWageBase : SS_WAGE_BASE));
   const addlThreshold = Math.max(
     0,
     input.additionalMedicareThreshold ??

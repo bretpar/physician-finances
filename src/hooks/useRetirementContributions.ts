@@ -1,3 +1,4 @@
+import { currentTaxYear } from "@/lib/taxYearContext";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
@@ -245,7 +246,7 @@ export function annualizeContributionAmount(
   const r = annualizeRetirementContribution({
     amount: c.contribution_amount,
     frequency: c.frequency,
-    taxYear: opts?.taxYear ?? new Date().getFullYear(),
+    taxYear: opts?.taxYear ?? currentTaxYear(),
     payFrequency: opts?.payFrequency ?? null,
     startDate: c.start_date ?? null,
     endDate: c.end_date ?? null,
@@ -280,7 +281,7 @@ export function useAnnualizedContributions(
     };
     if (!contributions || contributions.length === 0) return empty;
 
-    const year = taxYear ?? new Date().getFullYear();
+    const year = taxYear ?? currentTaxYear();
     const out: AnnualizedContributions = { ...empty, byCompany: new Map() };
 
     for (const c of contributions) {

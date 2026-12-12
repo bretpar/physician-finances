@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
+import { getTaxYearConfig, type FilingStatus } from "@/lib/taxBrackets";
 import { getUserOrgId } from "@/hooks/useOrgId";
 
 export interface StockTransaction {
@@ -96,19 +97,21 @@ export function useDeleteStockTransaction() {
   });
 }
 
-// Long-term capital gains tax brackets (2024)
-const LTCG_BRACKETS = [
-  { threshold: 49450, rate: 0 },
-  { threshold: 545500, rate: 0.15 },
-  { threshold: Infinity, rate: 0.20 },
-];
-
+/**
+ * Quick per-sale estimate. Long-term rates come from the year-keyed federal
+ * table for the sale's tax year and filing status (single + legacy default
+ * year when omitted). Approximation: the whole gain is taxed at the one rate
+ * its total income falls in.
+ */
 export function calculateStockTax(
   gainLoss: number,
   saleType: string,
   totalIncomeIncludingGain: number,
-  marginalOrdinaryRate: number
+  marginalOrdinaryRate: number,
+  opts: { taxYear?: number; filingStatus?: FilingStatus } = {},
 ): number {
+  const LTCG_BRACKETS = getTaxYearConfig(opts.taxYear).ltcgBrackets[opts.filingStatus ?? "single"]
+    .map((b) => ({ threshold: b.max, rate: b.rate }));
   if (gainLoss <= 0) return 0;
 
   if (saleType === "short_term") {

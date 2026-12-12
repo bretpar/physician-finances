@@ -1783,10 +1783,12 @@ export function generateProjectedPaychecks(
   employerMatchFormulas?: Record<string, EmployerContributionFormula>,
   /** streamId → W-2 employer FSA settings (see fsaConfigsByStream). */
   fsaConfigs?: Record<string, FsaConfigs>,
+  /** Calendar year to project. Omitted = the year of today (unchanged behaviour). */
+  windowYear?: number,
 ): ProjectedPaycheck[] {
   const now = startOfDay(new Date());
-  const yearStart = parseISO(`${now.getFullYear()}-01-01`);
-  const yearEnd = endOfYear(now);
+  const yearStart = parseISO(`${windowYear ?? now.getFullYear()}-01-01`);
+  const yearEnd = endOfYear(yearStart);
   const paychecks: ProjectedPaycheck[] = [];
 
   // Index overrides by stream_id + date for O(1) lookup
