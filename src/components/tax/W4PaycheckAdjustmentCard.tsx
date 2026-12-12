@@ -920,7 +920,21 @@ export default function W4PaycheckAdjustmentCard() {
                       }}
                     />
 
-                    {noPaychecksLeft && (
+                    {Number((r as any).awaitingRecordPaychecks) > 0 && (
+                      <div
+                        className="rounded-lg border border-warning/40 bg-warning/5 p-3"
+                        data-testid={`w4-awaiting-record-${slug}`}
+                      >
+                        <p className="text-sm font-semibold text-foreground">
+                          {Number((r as any).awaitingRecordPaychecks)} planned {Number((r as any).awaitingRecordPaychecks) === 1 ? "paycheck is" : "paychecks are"} waiting to be recorded
+                        </p>
+                        <p className="text-xs text-muted-foreground mt-0.5">
+                          {fmt(Math.round(Number((r as any).awaitingRecordGross) || 0))} of planned pay has passed its date with no paycheck recorded.
+                          It isn&apos;t counted as income or withholding yet, so this estimate may be low. Record, match or remove it in the Income Planner.
+                        </p>
+                      </div>
+                    )}
+                    {noPaychecksLeft && !(r as any).plannerAwaitingRecordOnly && (
                       <div
                         className="rounded-lg border border-border bg-muted/30 p-3"
                         data-testid={`w4-no-paychecks-${slug}`}

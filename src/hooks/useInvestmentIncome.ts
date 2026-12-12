@@ -175,8 +175,9 @@ export function useDeleteInvestmentIncomeEntry() {
 }
 
 /** Cross-ledger sales the user confirmed are the same sale (review keys only — no record is edited). */
-export function useInvestmentDuplicateConfirmations(): string[] {
-  const { data } = useQuery({
+/** Same request, with its load state — the confirmations change taxable investment income. */
+export function useInvestmentDuplicateConfirmationsQuery() {
+  return useQuery({
     queryKey: ["link-review-dismissals", "investment-duplicate"],
     queryFn: async () => {
       const { data, error } = await supabase.from("link_review_dismissals").select("item_key").like("item_key", "investment-duplicate:%");
@@ -184,6 +185,9 @@ export function useInvestmentDuplicateConfirmations(): string[] {
       return (data ?? []).map((r) => r.item_key as string);
     },
   });
+}
+export function useInvestmentDuplicateConfirmations(): string[] {
+  const { data } = useInvestmentDuplicateConfirmationsQuery();
   return data ?? EMPTY_KEYS;
 }
 const EMPTY_KEYS: string[] = [];

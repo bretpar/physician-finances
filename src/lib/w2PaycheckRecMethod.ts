@@ -96,7 +96,7 @@ export type W2PaycheckGuide =
   /** One employer's own amount (or the household "on track" message). */
   | { kind: "single"; display: W2PaycheckRecDisplay }
   /** The selected employer has no eligible paycheck left this year. */
-  | { kind: "no_paychecks"; employer: string | null }
+  | { kind: "no_paychecks"; employer: string | null; awaitingRecordPaychecks: number }
   /** No single employer applies: each employer's own amount, never a sum. */
   | { kind: "by_employer"; reason: "none_selected" | "not_found"; employers: W4GuideEmployerAmount[] };
 
@@ -119,7 +119,7 @@ export function resolveW2PaycheckGuide(input: {
   /** Employers with at least one eligible paycheck left. */
   allocations: ReadonlyArray<{ company?: string | null; employerName?: string | null; step4cPerPaycheck?: number; remainingPaychecks?: number }>;
   /** Every W-2 employer the calculation knows, including ones with no paychecks left. */
-  rows: ReadonlyArray<{ company?: string | null; remainingPaychecks?: number }>;
+  rows: ReadonlyArray<{ company?: string | null; remainingPaychecks?: number; awaitingRecordPaychecks?: number }>;
   normalize: (name: string) => string;
 }): W2PaycheckGuide | null {
   if (!input.isW2 || input.method === "paycheck_target") return null;
@@ -140,7 +140,14 @@ export function resolveW2PaycheckGuide(input: {
       return { kind: "single", display: decideW2PaycheckRecDisplay({ ...base, extraPerPaycheck: Number(match.step4cPerPaycheck) || 0 })! };
     }
     const row = input.rows.find((r) => input.normalize(String(r.company ?? "")) === key);
-    if (row) return { kind: "no_paychecks", employer: String(row.company ?? input.employerName) };
+    if (row) {
+      return {
+        kind: "no_paychecks",
+        employer: String(row.company ?? input.employerName),
+        // Planned paychecks whose date passed unrecorded: not "nothing left".
+        awaitingRecordPaychecks: Math.max(0, Math.floor(Number(row.awaitingRecordPaychecks) || 0)),
+      };
+    }
   }
   const employers = input.allocations
     .filter((a) => (Number(a.remainingPaychecks) || 0) > 0)
@@ -149,6 +156,9 @@ export function resolveW2PaycheckGuide(input: {
       perPaycheck: Math.max(0, Math.round(Number(a.step4cPerPaycheck) || 0)),
       remainingPaychecks: Math.max(0, Math.floor(Number(a.remainingPaychecks) || 0)),
     }));
-  if (employers.length === 0) return { kind: "no_paychecks", employer: null };
+  if (employers.length === 0) {
+    const awaiting = input.rows.reduce((n, r) => n + Math.max(0, Math.floor(Number(r.awaitingRecordPaychecks) || 0)), 0);
+    return { kind: "no_paychecks", employer: null, awaitingRecordPaychecks: awaiting };
+  }
   return { kind: "by_employer", reason: key ? "not_found" : "none_selected", employers };
 }

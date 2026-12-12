@@ -20,6 +20,34 @@ export function isRemainingPlannerOccurrence(p: PlannerOccurrenceLike, taxYear: 
   return Number(String(p.date || "").slice(0, 4)) === taxYear;
 }
 
+/**
+ * What a Planner occurrence means for this tax year's W-4 calculation.
+ *
+ *  - `future`: scheduled and not yet received — a remaining paycheck.
+ *  - `received_unconfirmed`: a recorded paycheck already looks like this one
+ *    ("suggested match"). The income counts once, through the recorded
+ *    paycheck; it is not a remaining paycheck.
+ *  - `awaiting_record`: the planned date has passed and nothing is recorded.
+ *    Not a remaining paycheck (its withholding can no longer change) and not
+ *    yet counted as income anywhere — it is reported so the employer is never
+ *    described as simply having no paychecks left.
+ *  - `completed`: matched or converted to a recorded paycheck.
+ *  - `skipped` / `outside_year`: not part of this year's plan.
+ */
+export type PlannerOccurrenceState =
+  | "future" | "received_unconfirmed" | "awaiting_record" | "completed" | "skipped" | "outside_year";
+
+export function classifyPlannerOccurrence(p: PlannerOccurrenceLike, taxYear: number): PlannerOccurrenceState {
+  if (Number(String(p.date || "").slice(0, 4)) !== taxYear) return "outside_year";
+  if (p.isSkipped || p.matchStatus === "skipped") return "skipped";
+  switch (p.matchStatus) {
+    case "active": return "future";
+    case "suggested": return "received_unconfirmed";
+    case "past_due": return "awaiting_record";
+    default: return "completed";
+  }
+}
+
 export type RemainingPaychecksSource = "planner" | "history" | "frequency";
 
 export interface RemainingPaychecks {
@@ -38,6 +66,12 @@ export interface RemainingPaychecks {
    * next year). A known zero — not a missing schedule.
    */
   verifiedZero: boolean;
+  /**
+   * True when the schedule has no future paycheck left but planned paychecks
+   * whose date has passed are still unrecorded. Still zero remaining
+   * paychecks, but NOT a verified zero: the employer is waiting on records.
+   */
+  awaitingRecordOnly: boolean;
 }
 
 /**
@@ -59,14 +93,19 @@ export function resolveRemainingPaychecks(input: {
   plannerGross: number;
   /** False for employers known only from history or Settings (schedule unavailable). */
   hasPlannerStream: boolean;
+  /** Planned paychecks this year whose date has passed with nothing recorded. */
+  awaitingRecordPaychecks?: number;
   lastPaycheckDate: string | null;
   hasSavedFrequency: boolean;
   fromLastPaycheckDate: () => number;
   fromFrequency: () => number;
 }): RemainingPaychecks {
   const planner = Math.max(0, Math.floor(Number(input.plannerPaychecks) || 0));
-  const verifiedZero = input.hasPlannerStream && planner === 0;
-  const plannerAuthoritative = verifiedZero || (input.hasPlannerStream && planner >= 1 && Number(input.plannerGross) > 0);
+  const awaitingRecord = Math.max(0, Math.floor(Number(input.awaitingRecordPaychecks) || 0));
+  const scheduleHasNoFuture = input.hasPlannerStream && planner === 0;
+  const verifiedZero = scheduleHasNoFuture && awaitingRecord === 0;
+  const awaitingRecordOnly = scheduleHasNoFuture && awaitingRecord > 0;
+  const plannerAuthoritative = scheduleHasNoFuture || (input.hasPlannerStream && planner >= 1 && Number(input.plannerGross) > 0);
   let calculated: number;
   let calculatedSource: RemainingPaychecksSource;
   if (plannerAuthoritative) { calculated = planner; calculatedSource = "planner"; }
@@ -82,5 +121,6 @@ export function resolveRemainingPaychecks(input: {
     overridden,
     plannerAuthoritative,
     verifiedZero,
+    awaitingRecordOnly,
   };
 }

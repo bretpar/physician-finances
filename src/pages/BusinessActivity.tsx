@@ -15,7 +15,10 @@ import { useIncomeEntries } from "@/hooks/useIncome";
 import { useWithholdingRecommendation } from "@/hooks/useWithholdingRecommendation";
 import { CatchUpExplanationPanel } from "@/components/CatchUpExplanationPanel";
 import { resolveReserveTargetEntry, nextReserveAmount } from "@/lib/reserveTargetEntry";
-import { useIncomeRecommendation } from "@/hooks/useIncomeRecommendation";
+import { useIncomeRecommendation, recommendationSnapshotFields } from "@/hooks/useIncomeRecommendation";
+import { taxYearOfDate, currentTaxYear } from "@/lib/taxYearContext";
+import TaxDataUnavailable from "@/components/tax/TaxDataUnavailable";
+import UnclassifiedPaymentsNote from "@/components/tax/UnclassifiedPaymentsNote";
 import { SimpleTaxReminderModal } from "@/components/SimpleTaxReminderModal";
 import {
   useCreateMatchGroup,
@@ -319,9 +322,13 @@ export default function Transactions() {
    */
   const [savedEntryId, setSavedEntryId] = useState<string | null>(null);
 
-  const { getRecommendation: getIncomeRec, getCatchUpExcludingEntry } = useIncomeRecommendation({
+  // Business income is priced from the tax year of its OWN date, not the
+  // year the page header shows.
+  const incomeEntryTaxYear = taxYearOfDate(incomeForm.date) ?? currentTaxYear();
+  const { getRecommendation: getIncomeRec, getCatchUpExcludingEntry, status: incomeRecStatus } = useIncomeRecommendation({
     // Same replacement context as the preview hook below.
     excludeTransactionId: editingIncomeTxId,
+    taxYear: incomeEntryTaxYear,
   });
   // Advanced dynamic reserve recommendations are Premium; the income entry
   // itself, its stored withholding and the basic estimate stay Free.
@@ -556,9 +563,11 @@ export default function Transactions() {
   };
 
   // --- Smart withholding recommendation engine ---
-  const { getRecommendation } = useWithholdingRecommendation({
+  const reservePreview = useWithholdingRecommendation({
     excludeTransactionId: editingIncomeTxId,
+    taxYear: incomeEntryTaxYear,
   });
+  const getRecommendation = reservePreview.getRecommendation;
   const grossIncome = num(incomeForm.gross_amount);
   const selectedIncomeCompany = useMemo(
     () => getCompanyByFormValue(incomeForm.company),
@@ -657,8 +666,10 @@ export default function Transactions() {
   const displayRecommendedSavings = useMemo(() => {
     if (!recommendation) return 0;
     if (recommendation.fundedByAnnualW4) return 0;
-    return Math.max(0, recommendedWithholding > 0 ? recommendedWithholding : recommendation.eventShortfall);
-  }, [recommendation, recommendedWithholding]);
+    // `eventShortfall` is the computed ask for a future event (an intentional
+    // $0 stays $0) and the remaining reserve for an already-received one.
+    return Math.max(0, recommendation.eventShortfall);
+  }, [recommendation]);
   /** True over-withholding only — never a $0 historical event. */
   const isEventOverWithheld = !!recommendation && recommendation.signedRecommendation < -0.5;
 
@@ -896,7 +907,8 @@ export default function Transactions() {
         notes: incomeForm.notes,
         actual_withholding: num(incomeForm.actual_withholding),
         withholding_saved: num(incomeForm.actual_withholding) > 0,
-        recommended_withholding: recommendedWithholding,
+        // Records that failed to load never overwrite the saved recommendation with $0.
+        ...(reservePreview.status === "ready" ? { recommended_withholding: recommendedWithholding } : {}),
       } as any, {
         onSuccess: (data) => {
           console.log("[saveIncome] Update succeeded", data);
@@ -942,10 +954,7 @@ export default function Transactions() {
               medicare_withholding: medicareWH,
               notes: incomeForm.notes,
               additional_tax_reserve: num(incomeForm.additional_tax_reserve),
-              base_tax_estimate: rec?.baseTaxEstimate || 0,
-              dynamic_tax_recommendation: rec?.dynamicTaxRecommendation || 0,
-              quarterly_adjustment_amount: rec?.quarterlyAdjustmentAmount || 0,
-              recommendation_status: rec?.recommendationStatus || "on_track",
+              ...recommendationSnapshotFields(rec, { keepSaved: incomeRecStatus !== "ready" }),
             } as any);
           } else {
             // No income_entry exists yet (e.g. imported Plaid tx) — create one
@@ -2269,6 +2278,22 @@ export default function Transactions() {
             </div>
 
             {/* One transaction-specific reserve summary; calculations stay in the engine. */}
+            {grossIncome > 0 && reservePreview.status === "unavailable" && (
+              <TaxDataUnavailable
+                subject="Your recommended tax reserve"
+                detail="Some of your saved records couldn't be loaded, so no amount is shown. You can still save this income."
+                onRetry={reservePreview.retry}
+                testId="ba-income-reserve-unavailable"
+              />
+            )}
+            {grossIncome > 0 && reservePreview.status === "calculating" && (
+              <p className="rounded-md border border-border p-3 text-xs text-muted-foreground" role="status" data-testid="ba-income-reserve-calculating">
+                Calculating your recommended tax reserve…
+              </p>
+            )}
+            {grossIncome > 0 && recommendation && !isEventOverWithheld && !recommendation.fundedByAnnualW4 && (
+              <UnclassifiedPaymentsNote amount={reservePreview.unclassifiedPayments} taxYear={reservePreview.unclassifiedPaymentsTaxYear} />
+            )}
             {grossIncome > 0 && recommendation && !isEventOverWithheld && !recommendation.fundedByAnnualW4 && (
               <div className="rounded-md border border-primary/30 bg-primary/5 p-3 space-y-2" data-testid="ba-income-recommended-savings">
                 <div className="flex items-center justify-between gap-2">
@@ -2347,6 +2372,11 @@ export default function Transactions() {
                 <div>
                   <p className="text-3xl font-bold text-primary tabular-nums">{new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0, minimumFractionDigits: 0 }).format(displayRecommendedSavings)}</p>
                   <p className="text-xs text-muted-foreground">{((displayRecommendedSavings / grossIncome) * 100).toFixed(1)}% of gross income to reserve</p>
+                  {recommendation.fundedThroughPayroll > 0 && (
+                    <p className="text-xs text-muted-foreground mt-1" data-testid="ba-income-funded-through-payroll">
+                      Federal tax on this income ({fmt(recommendation.fundedThroughPayroll)}) is covered by your paycheck withholding, so it isn&apos;t part of this reserve.
+                    </p>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs">
                   <p className="text-muted-foreground">Currently setting aside <span className="font-medium text-foreground">{fmt(num(incomeForm.actual_withholding) + num(incomeForm.additional_tax_reserve))}</span></p>

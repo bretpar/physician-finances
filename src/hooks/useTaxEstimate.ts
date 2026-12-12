@@ -7,7 +7,7 @@ import { employerMatchFormulaByStream } from "@/lib/employerMatchPaycheck";
 import { readEmployerContributionFormula } from "@/lib/employerContributionFormula";
 import type { FilingStatus } from "@/lib/taxBrackets";
 import { closureWindowForYear } from "@/lib/companyClosure";
-import { resolveInputReadiness } from "@/lib/inputReadiness";
+import { resolveInputReadiness, createSettledHold } from "@/lib/inputReadiness";
 import { useMemo, useCallback } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
@@ -20,7 +20,7 @@ import { useTaxSettings, resolveEffectiveSsWageCap } from "@/hooks/useTaxSetting
 import { useMileageYTD, getMileageEntryDeduction } from "@/hooks/useMileage";
 import { useProjectedStreams, useProjectedBonuses, generateYearScopedProjectedPaychecks, getProjectedTotals, useStreamOverrides, usePlannerConversions } from "@/hooks/useProjectedIncome";
 import { useStockTransactions } from "@/hooks/useStocks";
-import { sumInvestmentActualTaxSaved, useInvestmentIncomeEntries, useInvestmentDuplicateConfirmations } from "@/hooks/useInvestmentIncome";
+import { sumInvestmentActualTaxSaved, useInvestmentIncomeEntries, useInvestmentDuplicateConfirmationsQuery } from "@/hooks/useInvestmentIncome";
 import { computeInvestmentPosition, carryforwardForYear, personalNetInvestmentIncome } from "@/lib/investmentCalculation";
 import { isInTaxYear } from "@/lib/taxYearScope";
 import { buildTaxYearContext, forecastFromDate, paceAnnualizationFactor, remainingReservePeriods, selectYearResults, type TaxYearContext } from "@/lib/taxYearContext";
@@ -132,6 +132,9 @@ export function sumOwnerHealthcareDeduction(
     })
     .reduce((s, e) => s + Number(e.healthcare_deduction || 0), 0);
 }
+
+const NO_DUPLICATE_KEYS: string[] = [];
+const holdSettledBaseInputs = createSettledHold<unknown>();
 
 export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   estimate: TaxEstimate | null;
@@ -469,7 +472,10 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     },
   });
   const { data: lineageConfirmationKeys, isLoading: lineageLoading } = lineageQ;
-  const investmentDuplicateKeys = useInvestmentDuplicateConfirmations();
+  // Confirmed duplicate sales change taxable investment income, so this
+  // request is a required input like every other one below.
+  const invDupQ = useInvestmentDuplicateConfirmationsQuery();
+  const investmentDuplicateKeys = invDupQ.data ?? NO_DUPLICATE_KEYS;
   const lineageConfirmations = useMemo(
     () => new Set((lineageConfirmationKeys ?? []).map((k) => k.slice("lineage-confirm:".length))),
     [lineageConfirmationKeys],
@@ -793,7 +799,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   // set these flags, so unchanged inputs keep a stable result.
   // A failed request is never read as "no records": any failure withholds the
   // estimate (unavailable + retry) instead of calculating with empty inputs.
-  const inputQueries = [incQ, piQ, txQ, histQ, ratesQ, milQ, strQ, bonQ, ovrQ, convQ, stkQ, invQ, retQ, tpQ, tsQ, hsaQ, hoQ, ytdQ, ielQ, tlrQ, plaidQ, lineageQ];
+  const inputQueries = [incQ, piQ, txQ, histQ, ratesQ, milQ, strQ, bonQ, ovrQ, convQ, stkQ, invQ, retQ, tpQ, tsQ, hsaQ, hoQ, ytdQ, ielQ, tlrQ, plaidQ, lineageQ, invDupQ];
   const inputReadiness = resolveInputReadiness(inputQueries, {
     loading: companiesLoading && companies.length === 0,
     failed: companiesLoadFailed,
@@ -805,7 +811,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     if (companiesLoadFailed) void reloadCompanies?.();
   };
 
-  const scopedBaseInputs = useMemo(() => {
+  const liveBaseInputs = useMemo(() => {
     if (isLoading || inputsFailed || !rates || !reconciledIncomeEntries) return null;
 
     // Aggregate YTD catch-up entries for the current tax year, bucketed by
@@ -1506,6 +1512,15 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   // headline Projected Income / Projected Taxes numbers after an occurrence
   // edit or a planner conversion.
 }, [isLoading, inputsFailed, currentYear, explicitTaxYear, taxCtx.position, priorYearInput, investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup]);
+
+  // While saved records are re-read in the background, every figure below keeps
+  // coming from the last fully loaded set, so an estimate never passes through
+  // a half-refreshed state (see createSettledHold).
+  const scopedBaseInputs = holdSettledBaseInputs(
+    `${currentYear}|${options.excludeTransactionId ?? ""}|${options.excludeInvestmentEntryId ?? ""}`,
+    liveBaseInputs,
+    inputReadiness,
+  ) as typeof liveBaseInputs;
 
   const actualResult = useMemo(() => {
     if (!scopedBaseInputs) return null;

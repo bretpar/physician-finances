@@ -57,6 +57,8 @@ import { getCurrentQuarter } from "@/lib/quarters";
 import { paymentAppliesToTaxYear } from "@/lib/taxPaymentYear";
 import { defaultPaymentApplication } from "@/lib/taxPaymentApplication";
 import SafeHarborCard from "@/components/tax/SafeHarborCard";
+import TaxDataUnavailable from "@/components/tax/TaxDataUnavailable";
+import UnclassifiedPaymentsNote from "@/components/tax/UnclassifiedPaymentsNote";
 import { buildFederalCoverage, buildPaymentsByJurisdiction, unreviewedDraftFederalWithholding, PAYMENT_JURISDICTION_LABEL, type PaymentJurisdiction } from "@/lib/federalCoverage";
 import { localToday } from "@/lib/taxYearContext";
 
@@ -76,7 +78,7 @@ export default function Taxes() {
   useRepairYtdCatchupMirrors();
   const { year: selectedYear, context: financialYear, position: yearPosition, isCurrent: isCurrentYearView } = useFinancialYear();
   const { data: rates, isLoading: ratesLoading } = useTaxSettings();
-  const { estimate, isLoading: estLoading, taxMode, setTaxMode, actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, currentPaceDebug, forecastDebug, linkIssues, healthcareTreatmentUnsure } = useTaxEstimate();
+  const { estimate, isLoading: estLoading, inputsFailed: estFailed, retryInputs: retryEstimate, taxMode, setTaxMode, actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, currentPaceDebug, forecastDebug, linkIssues, healthcareTreatmentUnsure } = useTaxEstimate();
   // CANONICAL withholding — single source of truth shared with Paychecks and Withholding Guide.
   const canonicalWithholding = useCanonicalWithholding("Taxes");
   const { data: savings = [] } = useTaxSavings();
@@ -356,7 +358,21 @@ export default function Taxes() {
     }
   };
 
-  if (isLoading) {
+  // A saved record failed to load: no liability, remaining balance or payment
+  // recommendation is shown — a failed request is never $0.
+  if (estFailed || sharedQrInput.inputsFailed) {
+    return (
+      <div className="max-w-4xl mx-auto">
+        <TaxDataUnavailable
+          subject="Your tax figures"
+          detail="Some of your saved records couldn't be loaded, so no tax estimate, remaining balance or payment recommendation is shown."
+          onRetry={() => { retryEstimate(); sharedQrInput.retryInputs(); }}
+          testId="taxes-unavailable"
+        />
+      </div>
+    );
+  }
+  if (isLoading || sharedQrInput.isLoading) {
     return <div className="flex items-center justify-center py-20"><p className="text-muted-foreground">Loading…</p></div>;
   }
 
@@ -574,7 +590,8 @@ export default function Taxes() {
         </section>
       )}
 
-      {!isW2Only && canQuarterlyPlanner && <section id="quarterly-estimator" className="scroll-mt-6">
+      {!isW2Only && canQuarterlyPlanner && <section id="quarterly-estimator" className="scroll-mt-6 space-y-3">
+        <UnclassifiedPaymentsNote amount={sharedQrInput.unclassifiedPayments} taxYear={sharedQrInput.taxYear} />
         <QuarterlyTracker
           showPaceStatus={canFeature("quarterlySavingsPace")}
           annualTaxLiability={sharedQrInput.annualTaxLiability}

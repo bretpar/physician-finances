@@ -32,3 +32,29 @@ export function resolveInputReadiness(
   const refreshing = !isLoading && !failed && queries.some((q) => !!q?.isFetching);
   return { status: failed ? "failed" : isLoading ? "loading" : "ready", isLoading, failed, refreshing };
 }
+
+/**
+ * Keeps the last fully loaded value while inputs are re-read in the background.
+ *
+ * During a refresh the requests return one at a time, so a value rebuilt from
+ * a half-refreshed set (a new paycheck without its Planner conversion, say)
+ * would briefly differ from both the old and the new result. The held value is
+ * returned until every request has come back; a failure drops it, because a
+ * failed request must never be answered from older data.
+ */
+export function createSettledHold<T>(maxEntries = 16) {
+  const held = new Map<string, T>();
+  return function resolve(key: string, live: T | null, readiness: InputReadiness): T | null {
+    if (readiness.failed) { held.delete(key); return live; }
+    if (readiness.status === "ready" && !readiness.refreshing) {
+      if (live != null) {
+        held.delete(key);
+        held.set(key, live);
+        if (held.size > maxEntries) held.delete(held.keys().next().value as string);
+      }
+      return live;
+    }
+    if (readiness.refreshing && held.has(key)) return held.get(key) as T;
+    return live;
+  };
+}

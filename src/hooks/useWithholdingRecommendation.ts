@@ -15,20 +15,12 @@
 
 import type { K1TaxTreatment } from "@/lib/k1TaxTreatment";
 import { useMemo } from "react";
-import { useTaxEstimate } from "@/hooks/useTaxEstimate";
-import { useTaxSettings } from "@/hooks/useTaxSettings";
 import { isW2FilingType } from "@/lib/filingTypes";
 import { type SavingsRateResult } from "@/lib/savingsRateSelection";
 import { computeCanonicalEventRecommendation } from "@/lib/canonicalEventRecommendation";
 import type { EventTaxTarget } from "@/lib/taxAllocation";
-import { useQuarterRecommendationInput } from "@/hooks/useQuarterRecommendationInput";
-import { buildQuarterRecommendation, getActivePaymentTarget } from "@/lib/quarterRecommendation";
-import {
-  computeCatchUpRecommendation,
-  withCatchUpExplanation,
-  countRemainingOpportunities,
-  type CatchUpResult,
-} from "@/lib/catchUpRecommendation";
+import { useRecommendationContext } from "@/hooks/useRecommendationContext";
+import type { CatchUpResult } from "@/lib/catchUpRecommendation";
 
 export interface WithholdingInput {
   grossIncome: number;
@@ -129,6 +121,8 @@ export interface WithholdingRecommendation {
    * ask) is 0 for history.
    */
   eventShortfall: number;
+  /** Federal part of this event carried by paycheck withholding (payroll election); 0 otherwise. */
+  fundedThroughPayroll: number;
   /** Signed canonical recommendation (negative = over-covered). */
   signedRecommendation: number;
   /** False for historical / already-received events. */
@@ -153,52 +147,16 @@ export interface WithholdingRecommendation {
 export interface WithholdingRecommendationOptions {
   /** Existing transaction replaced by the current edit draft. */
   excludeTransactionId?: string | null;
+  /** Tax year of the entry's own date; omitted = the current local year. */
+  taxYear?: number | null;
 }
 
 export function useWithholdingRecommendation(options: WithholdingRecommendationOptions = {}) {
-  const {
-    actualEstimate,
-    currentPaceEstimate,
-    forecastEstimate,
-    actualDebug,
-    currentPaceDebug,
-    forecastDebug,
-    isLoading: estLoading,
-  } = useTaxEstimate({ excludeTransactionId: options.excludeTransactionId });
-  const { data: settings, isLoading: settingsLoading } = useTaxSettings();
-  // Edit mode: the quarterly catch-up context must exclude the saved event
-  // being replaced (same replacement semantics as the annual estimate above).
-  const quarterInput = useQuarterRecommendationInput({
-    excludeTransactionId: options.excludeTransactionId,
-  });
-
-  const isLoading = estLoading || settingsLoading;
-
-  /**
-   * Live quarter shortfall spread PROSPECTIVELY across the paychecks that are
-   * still ahead of the user. This is what makes recovery possible: a user who
-   * fell behind now sees a slightly larger per-paycheck recommendation instead
-   * of a permanently unreachable target.
-   */
-  const catchUpContext = useMemo<CatchUpResult>(() => {
-    const target = getActivePaymentTarget();
-    const quarterRec = buildQuarterRecommendation({
-      ...quarterInput,
-      year: target.year,
-      quarter: target.quarter,
-    });
-    const remainingOpportunities = countRemainingOpportunities(
-      quarterInput.projectedPaychecks,
-      new Date(),
-      quarterRec.deadline,
-    );
-    return withCatchUpExplanation(computeCatchUpRecommendation({
-      quarterTarget: quarterRec.quarterTarget,
-      coveredSoFar: quarterRec.progressAmount,
-      remainingOpportunities,
-      expectedOrdinaryCoverage: quarterRec.expectedOrdinaryCoverage,
-    }), quarterRec);
-  }, [quarterInput]);
+  // Same context as the saved snapshot (useIncomeRecommendation): entry priced
+  // from its own tax year, one catch-up calculation, one readiness.
+  const ctx = useRecommendationContext(options);
+  const { actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, currentPaceDebug, forecastDebug, settings, catchUpContext, entryCatchUpAmount, status } = ctx;
+  const isLoading = status === "calculating";
 
   const getRecommendation = useMemo(() => {
     return (input: WithholdingInput): WithholdingRecommendation | null => {
@@ -224,6 +182,8 @@ export function useWithholdingRecommendation(options: WithholdingRecommendationO
         Math.round((taxesAlreadyWithheld - ficaExcludedFromCredits) * 100) / 100,
       );
 
+      // No recommendation from inputs that are still loading or failed to load.
+      if (status !== "ready") return null;
       if (!settings || grossIncome <= 0) return null;
 
       const isW2 = isW2FilingType(incomeType);
@@ -253,7 +213,7 @@ export function useWithholdingRecommendation(options: WithholdingRecommendationO
       const requestedCatchUp =
         input.catchUpAmount != null
           ? Math.max(0, input.catchUpAmount)
-          : Math.max(0, catchUpContext.quarterlyAdjustmentAmount);
+          : entryCatchUpAmount;
 
       const canonical = computeCanonicalEventRecommendation({
         estimate,
@@ -289,12 +249,14 @@ export function useWithholdingRecommendation(options: WithholdingRecommendationO
         seWageBase: canonical.seWageBase,
         catchUpApplied: canonical.catchUpApplied,
         catchUp: catchUpContext,
+        // A future event shows exactly its computed ask — an intentional $0
+        // (federal part funded through payroll) is never replaced. Only an
+        // already-received event falls back to the reserve it still carries.
         eventShortfall: Math.max(
           0,
-          canonical.recommendedWithholding > 0
-            ? canonical.recommendedWithholding
-            : canonical.historicalShortfall,
+          canonical.isFutureOpportunity ? canonical.recommendedWithholding : canonical.historicalShortfall,
         ),
+        fundedThroughPayroll: canonical.fundedThroughPayroll,
         signedRecommendation: canonical.signedRecommendation,
         isFutureOpportunity: canonical.isFutureOpportunity,
       };
@@ -331,7 +293,14 @@ export function useWithholdingRecommendation(options: WithholdingRecommendationO
         ...catchUpFields,
       };
     };
-  }, [actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, currentPaceDebug, forecastDebug, settings, catchUpContext]);
+  }, [actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, currentPaceDebug, forecastDebug, settings, catchUpContext, entryCatchUpAmount, status]);
 
-  return { getRecommendation, isLoading };
+  return {
+    getRecommendation, isLoading,
+    /** "ready" only when every saved input loaded successfully. */
+    status,
+    retry: ctx.retry,
+    unclassifiedPayments: ctx.unclassifiedPayments,
+    unclassifiedPaymentsTaxYear: ctx.unclassifiedPaymentsTaxYear,
+  };
 }

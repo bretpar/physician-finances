@@ -44,7 +44,9 @@ import { dedupeYtdPersonalMirrors } from "@/lib/ytdCatchupLedger";
 import { useRepairYtdCatchupMirrors } from "@/hooks/useYtdCatchup";
 import { useWithholdingRecommendation } from "@/hooks/useWithholdingRecommendation";
 import { resolveReserveTargetEntry, nextReserveAmount } from "@/lib/reserveTargetEntry";
-import { useIncomeRecommendation } from "@/hooks/useIncomeRecommendation";
+import { useIncomeRecommendation, recommendationSnapshotFields } from "@/hooks/useIncomeRecommendation";
+import { taxYearOfDate, currentTaxYear } from "@/lib/taxYearContext";
+import UnclassifiedPaymentsNote from "@/components/tax/UnclassifiedPaymentsNote";
 import { formatDate, formatDateShort, formatMonthYear, getTodayLocalDateString } from "@/lib/localDate";
 import { SimpleTaxReminderModal } from "@/components/SimpleTaxReminderModal";
 import { isPersonalIncomeReportable } from "@/lib/personalIncomeReportability";
@@ -291,7 +293,6 @@ export default function PersonalIncome() {
   // recorded withholding and tax amounts stay Free.
   const { can: canFeatureAccess } = useFeatureAccess();
   const canAdvancedSavings = canFeatureAccess("advancedWithholdingGuide");
-  const { actualEstimate, currentPaceEstimate, forecastEstimate, isLoading: estimateLoading, inputsFailed: estimateUnavailable, retryInputs: retryEstimate } = useTaxEstimate();
   const needsReviewCount = useMemo(
     () => rawEntries.filter((e: any) => e.needs_review).length,
     [rawEntries],
@@ -309,8 +310,19 @@ export default function PersonalIncome() {
     const row = rawEntries.find((e: any) => e.id === editingId) as any;
     return (row?.linked_transaction_id as string | null | undefined) || editingId;
   }, [editingId, rawEntries]);
-  const { getRecommendation: getWithholdingRec } = useWithholdingRecommendation({ excludeTransactionId: editingExcludeId });
-  const { getRecommendation: getIncomeRec } = useIncomeRecommendation({ excludeTransactionId: editingExcludeId });
+  // A paycheck is priced from the tax year of its OWN date, not the year the
+  // page header shows — the same paycheck always gets the same recommendation.
+  const entryTaxYear = taxYearOfDate(form.date) ?? currentTaxYear();
+  const { actualEstimate, currentPaceEstimate, forecastEstimate, isLoading: pageEstimateLoading, inputsFailed: pageEstimateFailed, retryInputs: retryPageEstimate } = useTaxEstimate({ taxYear: entryTaxYear });
+  const previewRec = useWithholdingRecommendation({ excludeTransactionId: editingExcludeId, taxYear: entryTaxYear });
+  const saveRec = useIncomeRecommendation({ excludeTransactionId: editingExcludeId, taxYear: entryTaxYear });
+  const getWithholdingRec = previewRec.getRecommendation;
+  const getIncomeRec = saveRec.getRecommendation;
+  // One readiness for the whole paycheck guide: nothing while any saved input
+  // is still loading, the retry state when a request failed.
+  const estimateUnavailable = pageEstimateFailed || previewRec.status === "unavailable";
+  const estimateLoading = !estimateUnavailable && (pageEstimateLoading || previewRec.status === "calculating");
+  const retryEstimate = () => { retryPageEstimate(); previewRec.retry(); };
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [showSourceError, setShowSourceError] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -820,11 +832,9 @@ export default function PersonalIncome() {
         // use existing manual provenance, including intentional zero.
         notes: isW2Type(form.income_type) ? plannerEmployerNotes(form.notes, "manual") : form.notes,
         status: "received",
-        base_tax_estimate: rec?.baseTaxEstimate || 0,
-        dynamic_tax_recommendation: rec?.dynamicTaxRecommendation || 0,
-        quarterly_adjustment_amount: rec?.quarterlyAdjustmentAmount || 0,
         additional_tax_reserve: num(form.additional_tax_reserve),
-        recommendation_status: rec?.recommendationStatus || "on_track",
+        // Records that failed to load never overwrite a saved recommendation with zeros.
+        ...recommendationSnapshotFields(rec, { keepSaved: !!editingId && saveRec.status !== "ready" }),
       },
       recommendation: rec,
     };
@@ -1745,6 +1755,11 @@ export default function PersonalIncome() {
               </CollapsibleContent>
             </Collapsible>
 
+            {/* Savings guidance (not the annual W-4 guide, which has its own
+                safeguard) stays provisional while payments are unclassified. */}
+            {grossAmount > 0 && paycheckSavings && !guidanceBlocked && !(isW2Type(form.income_type) && w2Guide) && (
+              <UnclassifiedPaymentsNote amount={previewRec.unclassifiedPayments} taxYear={previewRec.unclassifiedPaymentsTaxYear} />
+            )}
             {/* Per-paycheck profile-based savings guide — uses the SELECTED
                 tax profile effective rate (NOT annual remaining tax). */}
             {grossAmount > 0 && (paycheckSavings || guidanceBlocked || (w2Guide && w2Guide.kind !== "single")) && (() => {
@@ -1838,7 +1853,9 @@ export default function PersonalIncome() {
                       <div className="space-y-1" data-testid="paycheck-guide-no-paychecks">
                         <p className="text-sm font-semibold text-foreground leading-snug">No per-paycheck W-4 amount</p>
                         <p className="text-xs text-muted-foreground leading-relaxed">
-                          {w2Guide.employer
+                          {w2Guide.awaitingRecordPaychecks > 0
+                            ? `${w2Guide.awaitingRecordPaychecks} planned ${w2Guide.awaitingRecordPaychecks === 1 ? "paycheck has" : "paychecks have"} passed ${w2Guide.awaitingRecordPaychecks === 1 ? "its" : "their"} date without being recorded${w2Guide.employer ? ` for ${w2Guide.employer}` : ""}. Record, match or remove ${w2Guide.awaitingRecordPaychecks === 1 ? "it" : "them"} in the Income Planner — no future paychecks are scheduled.`
+                            : w2Guide.employer
                             ? `${w2Guide.employer} has no paychecks left this year in your plan.`
                             : "No paychecks are left this year in your plan."}
                         </p>

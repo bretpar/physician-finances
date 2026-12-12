@@ -37,6 +37,11 @@ import {
 import type { QuarterRecommendationInput } from "@/lib/quarterRecommendation";
 import { excludeIncomeEntriesLinkedToTransaction } from "@/lib/taxRecommendationContext";
 import { computeFutureOccurrenceOrdinaryCoverage } from "@/lib/canonicalEventRecommendation";
+import { createSettledHold, type InputReadiness } from "@/lib/inputReadiness";
+import { buildPaymentsByJurisdiction } from "@/lib/federalCoverage";
+
+export type RecommendationInputStatus = "calculating" | "unavailable" | "ready";
+const holdSettledQuarterInput = createSettledHold<QuarterRecommendationSharedInput>();
 
 export interface QuarterRecommendationInputOptions {
   /**
@@ -70,6 +75,17 @@ export interface QuarterRecommendationSharedInput
   /** True when state income tax is part of the annual liability/target. */
   stateIncomeTaxIncludedInTarget: boolean;
   isLoading: boolean;
+  /**
+   * A saved record failed to load. Every figure here would be built from an
+   * incomplete set, so consumers show the unavailable/retry state instead of
+   * an amount — a failed request is never zero income, payments or reserves.
+   */
+  inputsFailed: boolean;
+  /** "ready" only when every saved input loaded successfully. */
+  status: RecommendationInputStatus;
+  retryInputs: () => void;
+  /** Payments applied to this tax year that are not marked Federal or State. */
+  unclassifiedPayments: number;
 }
 
 /**
@@ -88,6 +104,9 @@ export function useQuarterRecommendationInput(
     currentPaceEstimate,
     forecastEstimate,
     isLoading: estLoading,
+    inputsFailed,
+    inputsRefreshing,
+    retryInputs,
     taxYearContext,
   } = useTaxEstimate({ excludeTransactionId, taxYear: options.taxYear });
   const taxYear = taxYearContext.taxYear;
@@ -203,7 +222,22 @@ export function useQuarterRecommendationInput(
     [investmentEntries, excludeTransactionId],
   );
 
-  return {
+  // Every request above is also an input of the estimate, so its readiness
+  // covers them all.
+  const isLoading = ratesLoading || estLoading || txLoading || incLoading || piLoading;
+  const status: RecommendationInputStatus = inputsFailed ? "unavailable" : isLoading ? "calculating" : "ready";
+  const unclassifiedPayments = useMemo(
+    () => buildPaymentsByJurisdiction(payments as any[], taxYear, taxYearContext.today).unknown,
+    [payments, taxYear, taxYearContext.today],
+  );
+  const readiness: InputReadiness = {
+    status: inputsFailed ? "failed" : isLoading ? "loading" : "ready",
+    isLoading,
+    failed: inputsFailed,
+    refreshing: inputsRefreshing,
+  };
+
+  const live: QuarterRecommendationSharedInput = {
     annualTaxLiability,
     federalIncomeTax,
     selfEmploymentTax,
@@ -219,6 +253,13 @@ export function useQuarterRecommendationInput(
     // Symmetry: state withholding may only be credited toward quarterly Paid
     // when state income tax is actually part of the target.
     stateIncomeTaxIncludedInTarget,
-    isLoading: ratesLoading || estLoading || txLoading || incLoading || piLoading,
+    isLoading,
+    inputsFailed,
+    status,
+    retryInputs,
+    unclassifiedPayments,
   };
+  // Hold the last fully loaded set while records refresh in the background.
+  const held = holdSettledQuarterInput(`${taxYear}|${excludeTransactionId ?? ""}`, live, readiness) ?? live;
+  return held === live ? live : { ...held, retryInputs };
 }

@@ -98,7 +98,7 @@ export function useInsights(): { insights: Insight[]; isReady: boolean; assistan
   const { data: retirement, isLoading: retirementLoading } = useRetirementContributions();
   const { data: homeOffice, isLoading: homeOfficeLoading } = useHomeOfficeDeductions(currentYear);
   const { data: ytdMileage = [], isLoading: mileageLoading } = useMileageYTD(currentYear);
-  const { actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, forecastDebug, taxMode, isLoading: estLoading } =
+  const { actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, forecastDebug, taxMode, isLoading: estLoading, inputsFailed: estFailed } =
     useTaxEstimate({ taxYear: currentYear });
 
   const sharedQrInput = useQuarterRecommendationInput();
@@ -139,7 +139,10 @@ export function useInsights(): { insights: Insight[]; isReady: boolean; assistan
   const activeDebug = taxMode === "forecast" ? forecastDebug : actualDebug;
   const projectedAnnualIncome = Math.max(0, Number(activeDebug?.totalGrossIncome || 0));
 
+  // Not ready while any saved record is loading OR failed to load: insights and
+  // the assistant summary are never built from a failed request read as zero.
   const isReady =
+    !estFailed && !sharedQrInput.inputsFailed &&
     !taxSettingsLoading && !retirementLoading && !homeOfficeLoading && !mileageLoading && !estLoading && !sharedQrInput.isLoading;
 
   const incomeChange = useIncomeChange(projectedAnnualIncome, isReady);

@@ -33,6 +33,8 @@ import DashboardSkeleton from "@/components/dashboard/DashboardSkeleton";
 import { buildQuarterRecommendation } from "@/lib/quarterRecommendation";
 import { getCurrentQuarter } from "@/lib/quarters";
 import { useQuarterRecommendationInput } from "@/hooks/useQuarterRecommendationInput";
+import TaxDataUnavailable from "@/components/tax/TaxDataUnavailable";
+import UnclassifiedPaymentsNote from "@/components/tax/UnclassifiedPaymentsNote";
 import { normalizeFilingType } from "@/lib/filingTypes";
 import { parseLocalDate } from "@/lib/localDate";
 
@@ -58,7 +60,7 @@ export default function Dashboard() {
   const { data: investmentEntries } = useInvestmentIncomeEntries();
   const { data: payments = [] } = useTaxPayments();
   const { data: taxSavings = [] } = useTaxSavings();
-  const { actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, forecastDebug, taxMode, isLoading: estLoading } = useTaxEstimate();
+  const { actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, forecastDebug, taxMode, isLoading: estLoading, inputsFailed: estFailed, retryInputs: retryEstimate } = useTaxEstimate();
   const { companies, closureLookup } = useCompanies();
   const { data: streams } = useProjectedStreams();
   const { data: bonuses } = useProjectedBonuses();
@@ -262,7 +264,21 @@ export default function Dashboard() {
   );
   const { data: ytdMileageDashboard = [] } = useMileageYTD(currentYear);
 
-  if (txLoading || ratesLoading || incLoading || piLoading || estLoading) {
+  // A saved record failed to load: every income and tax figure below would be
+  // built from an incomplete set, so none is shown — never a misleading $0.
+  if (estFailed || sharedQrInput.inputsFailed || duePaymentInput.inputsFailed) {
+    return (
+      <div className="max-w-3xl mx-auto">
+        <TaxDataUnavailable
+          subject="Your dashboard figures"
+          detail="Some of your saved records couldn't be loaded, so no income, tax or payment amounts are shown."
+          onRetry={() => { retryEstimate(); sharedQrInput.retryInputs(); duePaymentInput.retryInputs(); }}
+          testId="dashboard-unavailable"
+        />
+      </div>
+    );
+  }
+  if (txLoading || ratesLoading || incLoading || piLoading || estLoading || sharedQrInput.isLoading || duePaymentInput.isLoading) {
     return <DashboardSkeleton />;
   }
 
@@ -537,6 +553,8 @@ export default function Dashboard() {
         const showDuePayment = isCurrentYearView || currentYear === activePayment.year;
         if (!showDuePayment) return selectedYearTracker();
         return (
+          <>
+          <UnclassifiedPaymentsNote amount={duePaymentInput.unclassifiedPayments} taxYear={duePaymentInput.taxYear} />
           <DashboardQuarterlyPaymentCallout
             annualTaxLiability={duePaymentInput.annualTaxLiability}
             quarterMethod={duePaymentInput.quarterMethod}
@@ -549,6 +567,7 @@ export default function Dashboard() {
             manualSavings={duePaymentInput.manualSavings}
             fallback={selectedYearTracker}
           />
+          </>
         );
       })()}
 

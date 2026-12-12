@@ -61,8 +61,8 @@ describe("2. Employer-specific Income guidance", () => {
   });
 
   it("an employer with no paychecks left gets no per-paycheck amount", () => {
-    expect(resolveW2PaycheckGuide({ ...base, employerName: "Closed Clinic" })).toEqual({ kind: "no_paychecks", employer: "Closed Clinic" });
-    expect(resolveW2PaycheckGuide({ ...base, employerName: "", allocations: [] })).toEqual({ kind: "no_paychecks", employer: null });
+    expect(resolveW2PaycheckGuide({ ...base, employerName: "Closed Clinic" })).toMatchObject({ kind: "no_paychecks", employer: "Closed Clinic" });
+    expect(resolveW2PaycheckGuide({ ...base, employerName: "", allocations: [] })).toMatchObject({ kind: "no_paychecks", employer: null });
   });
 });
 

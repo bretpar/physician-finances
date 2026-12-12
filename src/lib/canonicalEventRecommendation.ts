@@ -467,7 +467,7 @@ export function computeCanonicalEventRecommendation(
   const creditedStateWithholding =
     basis === "flat_rate" ? 0 : round2(Math.min(pos(input.stateWithholding), eventStateTax));
   const creditedWithholding = round2(creditedFederalWithholding + creditedStateWithholding);
-  const totalSuggestedReserve = round2(eventTaxTarget + catchUpApplied);
+  let totalSuggestedReserve = round2(eventTaxTarget + catchUpApplied);
   // Annual-W-4 method: the W-4 card funds this source's deficit through Step
   // 4(c) withholding, so the paycheck surface must NOT also ask for savings.
   // Election "fund business taxes through W-4 withholding": the federal part
@@ -494,13 +494,24 @@ export function computeCanonicalEventRecommendation(
   } else if (payrollElected) {
     manualReserveConflict = true;
   }
+  // The quarterly catch-up is a share of the household shortfall. Under the
+  // payroll election its federal part is already recovered by the W-4 ask
+  // (annual remaining federal tax ÷ remaining paychecks), so a business event
+  // keeps only the state share of the catch-up — $0 with no state tax.
+  if (payrollElected && !manualReserveConflict && catchUpApplied > 0) {
+    const stateDollars = Math.max(0, round2(eventTaxTarget - fundedThroughPayroll - creditedFederalWithholding));
+    const stateShare = eventTaxTarget > 0 ? Math.min(1, stateDollars / eventTaxTarget) : 0;
+    catchUpApplied = round2(catchUpApplied * stateShare);
+    totalSuggestedReserve = round2(eventTaxTarget + catchUpApplied);
+  }
   const signedRecommendation = fundedByAnnualW4
     ? 0
     : round2(totalSuggestedReserve - creditedWithholding - fundedThroughPayroll);
 
   // Historical events are history: they keep their target/coverage for
-  // display but NEVER receive an actionable future funding ask.
-  const historicalShortfall = Math.max(0, round2(eventTaxTarget - creditedWithholding));
+  // display but NEVER receive an actionable future funding ask. The part
+  // funded through payroll is not a reserve shortfall on any event.
+  const historicalShortfall = Math.max(0, round2(eventTaxTarget - creditedWithholding - fundedThroughPayroll));
   const recommendedFutureFunding = isFuture && !manualReserveConflict ? Math.max(0, signedRecommendation) : 0;
 
   return {

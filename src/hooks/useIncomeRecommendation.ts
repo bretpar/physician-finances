@@ -11,20 +11,11 @@
 
 import type { K1TaxTreatment } from "@/lib/k1TaxTreatment";
 import { useMemo } from "react";
-import { useTaxEstimate } from "@/hooks/useTaxEstimate";
-import { useTaxSettings } from "@/hooks/useTaxSettings";
 import { isW2FilingType } from "@/lib/filingTypes";
 import { computeCanonicalEventRecommendation } from "@/lib/canonicalEventRecommendation";
 import type { EventTaxTarget } from "@/lib/taxAllocation";
-import { useQuarterRecommendationInput } from "@/hooks/useQuarterRecommendationInput";
-import { buildQuarterRecommendation, getActivePaymentTarget } from "@/lib/quarterRecommendation";
-import {
-  computeCatchUpRecommendation,
-  withCatchUpExplanation,
-  countRemainingOpportunities,
-  type CatchUpResult,
-  type CoverageStatus,
-} from "@/lib/catchUpRecommendation";
+import { useRecommendationContext } from "@/hooks/useRecommendationContext";
+import type { CatchUpResult, CoverageStatus } from "@/lib/catchUpRecommendation";
 
 export type RecommendationStatus = "ahead" | "on_track" | "behind";
 export type RecommendationConfidence = "high" | "estimated" | "low";
@@ -114,48 +105,18 @@ interface RecommendationInput {
 export interface IncomeRecommendationOptions {
   /** Existing transaction replaced by the edit — same context as the preview. */
   excludeTransactionId?: string | null;
+  /** Tax year of the entry's own date; omitted = the current local year. */
+  taxYear?: number | null;
 }
 
 // getNextQuarterDeadline now lives in src/lib/quarters.ts (shared helper).
 
 export function useIncomeRecommendation(options: IncomeRecommendationOptions = {}) {
-  const { actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, currentPaceDebug, forecastDebug, isLoading: estLoading } = useTaxEstimate({
-    excludeTransactionId: options.excludeTransactionId,
-  });
-  const { data: settings, isLoading: settingsLoading } = useTaxSettings();
-  const quarterInput = useQuarterRecommendationInput({
-    excludeTransactionId: options.excludeTransactionId,
-  });
-  const isLoading = estLoading || settingsLoading;
-
-  /**
-   * Live quarter shortfall spread across the paychecks that are STILL AHEAD.
-   * Prospective only — earlier recommendations are never rewritten.
-   */
-  const catchUpContext = useMemo<CatchUpResult>(() => {
-    const target = getActivePaymentTarget();
-    const quarterRec = buildQuarterRecommendation({
-      ...quarterInput,
-      year: target.year,
-      quarter: target.quarter,
-    });
-    const remainingOpportunities = countRemainingOpportunities(
-      quarterInput.projectedPaychecks,
-      new Date(),
-      quarterRec.deadline,
-    );
-    return withCatchUpExplanation(computeCatchUpRecommendation({
-      quarterTarget: quarterRec.quarterTarget,
-      coveredSoFar: quarterRec.progressAmount,
-      remainingOpportunities,
-      expectedOrdinaryCoverage: quarterRec.expectedOrdinaryCoverage,
-      // Carry the canonical baseline through: without it this recomputation
-      // could never classify "estimate_increased", so a user who had satisfied
-      // every prior recommendation still saw generic "stay on pace" copy after
-      // new income raised the target.
-      baselineQuarterTarget: quarterRec.baselineQuarterTarget,
-    }), quarterRec);
-  }, [quarterInput]);
+  // Same context as the form preview (useWithholdingRecommendation): entry
+  // priced from its own tax year, one catch-up calculation, one readiness.
+  const ctx = useRecommendationContext(options);
+  const { actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, currentPaceDebug, forecastDebug, settings, catchUpContext, buildCatchUp, entryCatchUpAmount, status } = ctx;
+  const isLoading = status === "calculating";
 
   /**
    * Same quarter status as `catchUpContext`, but with the recommendation that
@@ -170,31 +131,15 @@ export function useIncomeRecommendation(options: IncomeRecommendationOptions = {
     ): CatchUpResult => {
       const extra = Math.max(0, opts?.additionalQuarterTarget ?? 0);
       if (!incomeEntryId && extra <= 0) return catchUpContext;
-      const target = getActivePaymentTarget();
-      const quarterRec = buildQuarterRecommendation({
-        ...quarterInput,
-        year: target.year,
-        quarter: target.quarter,
-        ...(incomeEntryId ? { excludeRecommendationEntryIds: [incomeEntryId] } : {}),
-      });
-      const remainingOpportunities = countRemainingOpportunities(
-        quarterInput.projectedPaychecks,
-        new Date(),
-        quarterRec.deadline,
-      );
       // The caller runs immediately after saving the new income event, so the
       // cached quarter data still predates it. `additionalQuarterTarget` adds
-      // the brand-new event's tax target so the moved target is visible here —
-      // without it the status reads "on_track" and the modal shows generic copy.
-      return withCatchUpExplanation(computeCatchUpRecommendation({
-        quarterTarget: quarterRec.quarterTarget + extra,
-        coveredSoFar: quarterRec.progressAmount,
-        remainingOpportunities,
-        expectedOrdinaryCoverage: quarterRec.expectedOrdinaryCoverage,
-        baselineQuarterTarget: quarterRec.baselineQuarterTarget,
-      }), quarterRec, quarterRec.quarterTarget + extra);
+      // the brand-new event's tax target so the moved target is visible here.
+      return buildCatchUp({
+        excludeRecommendationEntryIds: incomeEntryId ? [incomeEntryId] : undefined,
+        additionalQuarterTarget: extra,
+      });
     };
-  }, [quarterInput, catchUpContext]);
+  }, [buildCatchUp, catchUpContext]);
 
 
   const getRecommendation = useMemo(() => {
@@ -213,6 +158,8 @@ export function useIncomeRecommendation(options: IncomeRecommendationOptions = {
         k1TaxTreatment,
       } = input;
 
+      // No recommendation from inputs that are still loading or failed to load.
+      if (status !== "ready") return null;
       if (!settings || grossIncome <= 0) return null;
 
       const isW2 = isW2FilingType(incomeType);
@@ -242,7 +189,7 @@ export function useIncomeRecommendation(options: IncomeRecommendationOptions = {
       const requestedCatchUp =
         input.catchUpAmount != null
           ? Math.max(0, input.catchUpAmount)
-          : catchUpContext.quarterlyAdjustmentAmount;
+          : entryCatchUpAmount;
 
       // ONE canonical source of truth, shared with useWithholdingRecommendation.
       const canonical = computeCanonicalEventRecommendation({
@@ -309,7 +256,38 @@ export function useIncomeRecommendation(options: IncomeRecommendationOptions = {
         nextDeadlineLabel: "this paycheck",
       };
     };
-  }, [actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, currentPaceDebug, forecastDebug, settings, catchUpContext]);
+  }, [actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, currentPaceDebug, forecastDebug, settings, catchUpContext, entryCatchUpAmount, status]);
 
-  return { getRecommendation, getCatchUpExcludingEntry, isLoading };
+  return {
+    getRecommendation, getCatchUpExcludingEntry, isLoading,
+    /** "ready" only when every saved input loaded successfully. */
+    status,
+    retry: ctx.retry,
+    unclassifiedPayments: ctx.unclassifiedPayments,
+  };
+}
+
+/**
+ * Recommendation fields stored with a saved income entry.
+ *
+ * When no recommendation could be calculated because saved records were still
+ * loading or failed to load, an EDIT keeps the values already saved on the
+ * record (nothing is written) instead of overwriting them with zeros.
+ */
+export function recommendationSnapshotFields(
+  rec: IncomeRecommendation | null,
+  opts: { keepSaved: boolean },
+): {
+  base_tax_estimate?: number;
+  dynamic_tax_recommendation?: number;
+  quarterly_adjustment_amount?: number;
+  recommendation_status?: RecommendationStatus;
+} {
+  if (!rec && opts.keepSaved) return {};
+  return {
+    base_tax_estimate: rec?.baseTaxEstimate || 0,
+    dynamic_tax_recommendation: rec?.dynamicTaxRecommendation || 0,
+    quarterly_adjustment_amount: rec?.quarterlyAdjustmentAmount || 0,
+    recommendation_status: rec?.recommendationStatus || "on_track",
+  };
 }

@@ -19,7 +19,7 @@ import { useTaxEstimate } from "@/hooks/useTaxEstimate";
 import { useTaxSettings, useUpdateTaxSettings } from "@/hooks/useTaxSettings";
 import { useTaxPayments } from "@/hooks/useTaxPayments";
 import { buildPaymentsByJurisdiction } from "@/lib/federalCoverage";
-import { isRemainingPlannerOccurrence, resolveRemainingPaychecks } from "@/lib/w4PlannerScope";
+import { isRemainingPlannerOccurrence, resolveRemainingPaychecks, classifyPlannerOccurrence } from "@/lib/w4PlannerScope";
 import { useCompanies } from "@/contexts/CompanyContext";
 import {
   useProjectedStreams,
@@ -303,7 +303,27 @@ export function useW4Calculation(): W4CalculationResult {
         });
       }
 
+      // Planned paychecks that are neither remaining nor completed: received
+      // and awaiting confirmation (already counted through the recorded
+      // paycheck) vs. date passed with nothing recorded (counted nowhere yet).
+      let awaitingRecordPaychecks = 0;
+      let awaitingRecordGross = 0;
+      let receivedUnconfirmedPaychecks = 0;
+      for (const p of allProjected) {
+        if (!includedSet.has(p.streamId)) continue;
+        const state = classifyPlannerOccurrence(p, taxYear);
+        if (state === "awaiting_record") {
+          awaitingRecordPaychecks += 1;
+          awaitingRecordGross += Number(p.grossAmount || 0);
+        } else if (state === "received_unconfirmed") {
+          receivedUnconfirmedPaychecks += 1;
+        }
+      }
+
       return {
+        awaitingRecordPaychecks,
+        awaitingRecordGross,
+        receivedUnconfirmedPaychecks,
         streamId: g.employerKey,
         employerKey: g.employerKey,
         company: g.company,
@@ -319,7 +339,7 @@ export function useW4Calculation(): W4CalculationResult {
         overlapDateCount: g.overlapDateCount,
       };
     });
-  }, [streams, remainingOccurrences, detectionBySourceId]);
+  }, [streams, remainingOccurrences, allProjected, taxYear, detectionBySourceId]);
 
   const ytdFallbackRows = useMemo(() => {
     if (employerRows.length > 0) return [];
@@ -455,6 +475,7 @@ export function useW4Calculation(): W4CalculationResult {
         plannerPaychecks: detectedPaychecks,
         plannerGross: r.remainingGross,
         hasPlannerStream: !isYtdFallback && Array.isArray((r as any).streamIds) && (r as any).streamIds.length > 0,
+        awaitingRecordPaychecks: Number((r as any).awaitingRecordPaychecks) || 0,
         lastPaycheckDate: r.lastPaycheckDate,
         hasSavedFrequency: !!settings?.payFrequency,
         fromLastPaycheckDate: () => paychecksFromLastDate(frequency, r.lastPaycheckDate as string),
@@ -542,9 +563,11 @@ export function useW4Calculation(): W4CalculationResult {
           || (Number((r as any).__ytdWithheldTotal) || ytd.withheld || 0) > 0
           || detectedPaychecks > 0,
         hasFutureProjection:
-          hasSavedFutureSettings || hasStreamProjection || remainingGross > 0 || paycheckCount.verifiedZero,
+          hasSavedFutureSettings || hasStreamProjection || remainingGross > 0 || paycheckCount.verifiedZero || paycheckCount.awaitingRecordOnly,
         // Planner schedule exists and holds no eligible paycheck this year.
         plannerVerifiedZero: paycheckCount.verifiedZero,
+        // No future paycheck, but planned ones are still waiting to be recorded.
+        plannerAwaitingRecordOnly: paycheckCount.awaitingRecordOnly,
         hasStreamProjection,
         settingsOnlyFuture: hasSavedFutureSettings && !hasStreamProjection,
         hasRecurringPlannerStream,
