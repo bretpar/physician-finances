@@ -1005,11 +1005,31 @@ export async function upsertBusinessIncomeMirror(args: {
 
 /** The conversion row (if any) for one planned occurrence or bonus. */
 async function findPlannerConversion(input: { streamId: string; bonusEventId?: string | null; occurrenceDate: string }) {
-  const q = supabase.from("planner_conversions").select("id, status, income_entry_id, transaction_id");
+  const q = supabase.from("planner_conversions").select("id, status, income_entry_id, transaction_id, updated_at");
   const { data } = input.bonusEventId
     ? await q.eq("bonus_event_id", input.bonusEventId).maybeSingle()
     : await q.eq("stream_id", input.streamId).eq("occurrence_date", input.occurrenceDate).maybeSingle();
-  return (data as { id: string; status: string; income_entry_id: string | null; transaction_id: string | null } | null) ?? null;
+  return (data as { id: string; status: string; income_entry_id: string | null; transaction_id: string | null; updated_at: string } | null) ?? null;
+}
+
+/** A claim younger than this with no ledger record yet is another request still recording it. */
+const CONVERSION_CLAIM_IN_PROGRESS_MS = 2 * 60 * 1000;
+const CONVERSION_BUSY_MESSAGE =
+  "This planned income is already being recorded. Nothing was changed — refresh in a moment to see it.";
+
+/**
+ * Wait for the request that holds this occurrence's conversion to finish, and
+ * return its conversion once its ledger record exists (null if it never does).
+ */
+async function waitForPlannerConversionDestination(input: { streamId: string; bonusEventId?: string | null; occurrenceDate: string }) {
+  for (let i = 0; i < 12; i++) {
+    const c = await findPlannerConversion(input);
+    if (!c) return null;
+    if (await plannerConversionHasDestination(c)) return c;
+    if (c.status !== "converted") return null;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return null;
 }
 
 /** True when a conversion is `converted` and its ledger record still exists. */
@@ -1152,7 +1172,13 @@ export function useManualPlannerConvert() {
       // was deleted) or never got a ledger record is REUSED, so the occurrence
       // is never reported as converted while nothing exists in the ledger.
       const existing = await findPlannerConversion(input);
-      let reuseConversion: { id: string; status: string } | null = null;
+      let reuseConversion: { id: string; status: string; updatedAt: string } | null = null;
+      // Another request holds this occurrence: resolve to ITS ledger record.
+      const resolveToOtherRequest = async () => {
+        const settled = await waitForPlannerConversionDestination(input);
+        if (!settled) throw new Error(CONVERSION_BUSY_MESSAGE);
+        return { conversionId: settled.id, alreadyExisted: true };
+      };
       if (existing) {
         if (await plannerConversionHasDestination(existing)) {
           return { conversionId: existing.id, alreadyExisted: true };
@@ -1160,7 +1186,14 @@ export function useManualPlannerConvert() {
         if (existing.status !== "converted" && existing.status !== "cancelled") {
           throw new Error("This planned income was set aside as a possible duplicate of an existing record. Resolve it in the Income Planner before recording it again.");
         }
-        reuseConversion = { id: existing.id, status: existing.status };
+        // Claimed moments ago with no ledger record yet → still being recorded.
+        if (
+          existing.status === "converted" &&
+          Math.abs(Date.now() - new Date(existing.updated_at).getTime()) < CONVERSION_CLAIM_IN_PROGRESS_MS
+        ) {
+          return await resolveToOtherRequest();
+        }
+        reuseConversion = { id: existing.id, status: existing.status, updatedAt: existing.updated_at };
       }
 
       // Read fresh closure history before acquiring a conversion slot or writing
@@ -1170,7 +1203,11 @@ export function useManualPlannerConvert() {
       // 1. Acquire the conversion slot (insert, or reuse the released one).
       let conversionId: string;
       if (reuseConversion) {
-        const { error: reuseErr } = await supabase
+        // Compare-and-swap on the conversion row itself (one per occurrence):
+        // the update only succeeds for the request that still sees the row
+        // exactly as it was read, so of two overlapping requests one claims it
+        // and the other resolves to the first one's ledger record.
+        const { data: claimed, error: reuseErr } = await supabase
           .from("planner_conversions")
           .update({
             status: "converted",
@@ -1179,8 +1216,12 @@ export function useManualPlannerConvert() {
             transaction_id: null,
             needs_review_reason: "Manually converted from planner — please review",
           } as any)
-          .eq("id", reuseConversion.id);
+          .eq("id", reuseConversion.id)
+          .eq("status", reuseConversion.status)
+          .eq("updated_at", reuseConversion.updatedAt)
+          .select("id");
         if (reuseErr) throw reuseErr;
+        if (!claimed || claimed.length === 0) return await resolveToOtherRequest();
         conversionId = reuseConversion.id;
       } else {
         const { data: conv, error: convErr } = await supabase
@@ -1199,9 +1240,8 @@ export function useManualPlannerConvert() {
           .single();
         if (convErr) {
           if ((convErr as any).code === "23505") {
-            // Race: someone else just converted it — fetch and return.
-            const raced = await findPlannerConversion(input);
-            return { conversionId: raced?.id ?? null, alreadyExisted: true };
+            // Race: someone else just converted it — resolve to their record.
+            return await resolveToOtherRequest();
           }
           throw convErr;
         }
@@ -1276,6 +1316,19 @@ export function useManualPlannerConvert() {
           } as any)
           .select("id")
           .single();
+        if (error && (error as any).code === "23505") {
+          // The database allows one ledger entry per conversion: another
+          // request already recorded this occurrence. Adopt its entry.
+          const { data: other } = await supabase
+            .from("income_entries")
+            .select("id")
+            .eq("origin_planner_conversion_id", conversionId)
+            .eq("status", "received")
+            .maybeSingle();
+          if (!other) throw new Error(CONVERSION_BUSY_MESSAGE);
+          await supabase.from("planner_conversions").update({ income_entry_id: (other as any).id }).eq("id", conversionId);
+          return { conversionId, alreadyExisted: true };
+        }
         if (error) {
           await releaseConversion();
           throw error;
@@ -1343,6 +1396,18 @@ export function useManualPlannerConvert() {
             } as any)
             .select("id")
             .single();
+          if (error && (error as any).code === "23505") {
+            // One ledger payment per conversion: another request recorded it.
+            const { data: other } = await supabase
+              .from("transactions")
+              .select("id")
+              .eq("origin_planner_conversion_id", conversionId)
+              .eq("status", "active")
+              .maybeSingle();
+            if (!other) throw new Error(CONVERSION_BUSY_MESSAGE);
+            await supabase.from("planner_conversions").update({ transaction_id: (other as any).id }).eq("id", conversionId);
+            return { conversionId, alreadyExisted: true };
+          }
           if (error) {
             await releaseConversion();
             throw error;

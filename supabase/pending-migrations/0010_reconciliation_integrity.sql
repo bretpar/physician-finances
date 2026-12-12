@@ -5,7 +5,7 @@
 -- ── 0. Inspect existing records before enforcing anything ──────────────────
 DO $$
 DECLARE
-  v_owner int; v_nonpos int; v_dupe int; v_over int; v_tl_owner int; v_raw_over int;
+  v_owner int; v_nonpos int; v_dupe int; v_over int; v_tl_owner int; v_raw_over int; v_conv_dupe int;
 BEGIN
   SELECT count(*) INTO v_owner
     FROM public.income_entry_links l
@@ -49,9 +49,19 @@ BEGIN
      GROUP BY p.id, p.amount
     HAVING abs(p.amount) > 0
        AND round(sum(COALESCE(l.allocated_amount, abs(p.amount))) * 100) > round(abs(p.amount) * 100)) r;
-  IF v_owner + v_nonpos + v_dupe + v_over + v_tl_owner + v_raw_over > 0 THEN
-    RAISE EXCEPTION 'Existing link records conflict with the new rules (ownership %, non-positive allocations %, duplicate pairs %, over-allocated deposits %, payment-link ownership %, over-allocated bank transactions %). Nothing was changed; review them first.',
-      v_owner, v_nonpos, v_dupe, v_over, v_tl_owner, v_raw_over;
+  -- One live ledger record per planned occurrence (section 7).
+  SELECT (SELECT count(*) FROM (
+            SELECT 1 FROM public.income_entries
+             WHERE origin_planner_conversion_id IS NOT NULL AND status = 'received'
+             GROUP BY origin_planner_conversion_id HAVING count(*) > 1) a)
+       + (SELECT count(*) FROM (
+            SELECT 1 FROM public.transactions
+             WHERE origin_planner_conversion_id IS NOT NULL AND status = 'active'
+             GROUP BY origin_planner_conversion_id HAVING count(*) > 1) b)
+    INTO v_conv_dupe;
+  IF v_owner + v_nonpos + v_dupe + v_over + v_tl_owner + v_raw_over + v_conv_dupe > 0 THEN
+    RAISE EXCEPTION 'Existing link records conflict with the new rules (ownership %, non-positive allocations %, duplicate pairs %, over-allocated deposits %, payment-link ownership %, over-allocated bank transactions %, planned occurrences recorded twice %). Nothing was changed; review them first.',
+      v_owner, v_nonpos, v_dupe, v_over, v_tl_owner, v_raw_over, v_conv_dupe;
   END IF;
 END $$;
 
@@ -628,3 +638,16 @@ $$;
 
 REVOKE ALL ON FUNCTION public.allocate_deposit_atomic(uuid, jsonb) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.allocate_deposit_atomic(uuid, jsonb) TO authenticated;
+
+-- ── 7. One ledger record per planned occurrence ────────────────────────────
+-- A planned paycheck or bonus has exactly one conversion row (its stable
+-- identity). These make a second live ledger record for the same conversion
+-- impossible, whichever path writes it: overlapping requests, a retry, the
+-- daily job or a combined-deposit allocation.
+CREATE UNIQUE INDEX IF NOT EXISTS income_entries_one_per_planner_conversion
+  ON public.income_entries (origin_planner_conversion_id)
+  WHERE origin_planner_conversion_id IS NOT NULL AND status = 'received';
+
+CREATE UNIQUE INDEX IF NOT EXISTS transactions_one_per_planner_conversion
+  ON public.transactions (origin_planner_conversion_id)
+  WHERE origin_planner_conversion_id IS NOT NULL AND status = 'active';
