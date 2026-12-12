@@ -2695,6 +2695,10 @@ export type Database = {
         Args: { _role: string; _user_id: string }
         Returns: string
       }
+      allocate_deposit_atomic: {
+        Args: { _allocations: Json; _deposit_entry_id: string }
+        Returns: Json
+      }
       auto_link_expense_pair: {
         Args: {
           _confidence?: number
@@ -2758,6 +2762,15 @@ export type Database = {
         Returns: boolean
       }
       link_group_is_active: { Args: { _group_id: string }; Returns: boolean }
+      link_record_owned: {
+        Args: {
+          _link_org: string
+          _link_user: string
+          _row_org: string
+          _row_user: string
+        }
+        Returns: boolean
+      }
       raw_plaid_identity: { Args: { _linked_id: string }; Returns: string }
       reopen_company: {
         Args: { _company_id: string; _reopened_on: string }
