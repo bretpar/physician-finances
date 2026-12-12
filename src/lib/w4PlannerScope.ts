@@ -124,3 +124,44 @@ export function resolveRemainingPaychecks(input: {
     awaitingRecordOnly,
   };
 }
+
+export interface UnresolvedPaychecksSummary {
+  /** Planned paychecks whose date passed with nothing recorded — counted nowhere yet. */
+  awaitingRecordPaychecks: number;
+  awaitingRecordGross: number;
+  /** Planned paychecks that look received but whose match is not confirmed. */
+  pendingMatchPaychecks: number;
+  /**
+   * True when the uncounted planned pay is large enough to move the annual
+   * forecast: at least $500 and at least 1% of projected household income.
+   */
+  material: boolean;
+}
+
+/**
+ * Household summary of the W-4 calculation's own per-employer missing-paycheck
+ * and pending-match states (see `classifyPlannerOccurrence`). It only reports
+ * them: uncounted planned pay is never added to actual or projected income, so
+ * nothing is counted twice.
+ */
+export function summarizeUnresolvedPaychecks(
+  rows: ReadonlyArray<{ awaitingRecordPaychecks?: number; awaitingRecordGross?: number; receivedUnconfirmedPaychecks?: number }>,
+  projectedHouseholdGross: number,
+): UnresolvedPaychecksSummary {
+  let awaitingRecordPaychecks = 0;
+  let awaitingRecordGross = 0;
+  let pendingMatchPaychecks = 0;
+  for (const r of rows) {
+    awaitingRecordPaychecks += Math.max(0, Math.floor(Number(r.awaitingRecordPaychecks) || 0));
+    awaitingRecordGross += Math.max(0, Number(r.awaitingRecordGross) || 0);
+    pendingMatchPaychecks += Math.max(0, Math.floor(Number(r.receivedUnconfirmedPaychecks) || 0));
+  }
+  const household = Math.max(0, Number(projectedHouseholdGross) || 0);
+  const material = awaitingRecordPaychecks > 0 && awaitingRecordGross >= Math.max(500, household * 0.01);
+  return {
+    awaitingRecordPaychecks,
+    awaitingRecordGross: Math.round(awaitingRecordGross * 100) / 100,
+    pendingMatchPaychecks,
+    material,
+  };
+}

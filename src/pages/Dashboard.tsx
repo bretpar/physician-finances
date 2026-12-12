@@ -35,6 +35,7 @@ import { getCurrentQuarter } from "@/lib/quarters";
 import { useQuarterRecommendationInput } from "@/hooks/useQuarterRecommendationInput";
 import TaxDataUnavailable from "@/components/tax/TaxDataUnavailable";
 import UnclassifiedPaymentsNote from "@/components/tax/UnclassifiedPaymentsNote";
+import UnresolvedPaychecksNote from "@/components/tax/UnresolvedPaychecksNote";
 import { normalizeFilingType } from "@/lib/filingTypes";
 import { parseLocalDate } from "@/lib/localDate";
 
@@ -251,7 +252,7 @@ export default function Dashboard() {
   // and Tax Overview cannot drift on `recommendedPaymentToMake`.
   const sharedQrInput = useQuarterRecommendationInput();
   const duePaymentInput = useQuarterRecommendationInput({ taxYear: activePayment.year });
-  const { employerW4Recommendations, actionable: w4Actionable } = useW4Calculation();
+  const { employerW4Recommendations, actionable: w4Actionable, effectiveRows: w4Rows, projectedHouseholdGross: w4HouseholdGross, status: w4Status } = useW4Calculation();
   const w4Summary = selectW4SummaryPresentation(
     // Per-paycheck W-4 changes only exist for the running year.
     isCurrentYearView && w4Actionable !== false ? employerW4Recommendations : [],
@@ -439,6 +440,11 @@ export default function Dashboard() {
       )}
 
 
+      {/* Planned paychecks past their date with nothing recorded: the forecast may be low. */}
+      {isCurrentYearView && (w4Status === "ready" || w4Status === "provisional") && (
+        <UnresolvedPaychecksNote rows={w4Rows as any[]} projectedHouseholdGross={w4HouseholdGross} />
+      )}
+
       <div data-testid="dashboard-summary">
 
         <AnnualIncomeHero
@@ -524,6 +530,7 @@ export default function Dashboard() {
               annualTaxLiability={sharedQrInput.annualTaxLiability}
               federalIncomeTax={sharedQrInput.federalIncomeTax}
               selfEmploymentTax={sharedQrInput.selfEmploymentTax}
+              annualStateTaxLiability={sharedQrInput.annualStateTaxLiability}
               payments={sharedQrInput.payments ?? []}
               methodLabel={methodLabel}
               incomeEntries={sharedQrInput.incomeEntries ?? []}
@@ -554,9 +561,10 @@ export default function Dashboard() {
         if (!showDuePayment) return selectedYearTracker();
         return (
           <>
-          <UnclassifiedPaymentsNote amount={duePaymentInput.unclassifiedPayments} taxYear={duePaymentInput.taxYear} />
+          <UnclassifiedPaymentsNote amount={duePaymentInput.unclassifiedPayments} taxYear={duePaymentInput.taxYear} quarterly />
           <DashboardQuarterlyPaymentCallout
             annualTaxLiability={duePaymentInput.annualTaxLiability}
+            annualStateTaxLiability={duePaymentInput.annualStateTaxLiability}
             quarterMethod={duePaymentInput.quarterMethod}
             incomeEntries={duePaymentInput.incomeEntries}
             personalEntries={duePaymentInput.personalEntries}

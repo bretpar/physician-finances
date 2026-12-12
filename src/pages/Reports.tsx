@@ -42,6 +42,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from "@/components/ui/collapsible";
 import { Download, FileText, Building2, ChevronDown } from "lucide-react";
+import { resolveInputReadiness } from "@/lib/inputReadiness";
+import TaxDataUnavailable from "@/components/tax/TaxDataUnavailable";
 import { exportTaxPrepPdf, pct, FILING_STATUS_LABEL, type TransactionRow } from "@/lib/taxPrepPdf";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 
@@ -77,17 +79,26 @@ function getDateRange(quick: QuickRange): { from: string; to: string } {
 }
 
 export default function Reports() {
-  const { data: transactions = [] } = useTransactions();
-  const { data: incomeEntries = [] } = useIncomeEntries();
-  const { data: personalEntries = [] } = usePersonalIncomeEntries();
-  const { data: investmentEntries = [] } = useInvestmentIncomeEntries();
-  const { data: stockTransactions = [] } = useStockTransactions();
+  const txQ = useTransactions();
+  const { data: transactions = [] } = txQ;
+  const incQ = useIncomeEntries();
+  const { data: incomeEntries = [] } = incQ;
+  const piQ = usePersonalIncomeEntries();
+  const { data: personalEntries = [] } = piQ;
+  const invQ = useInvestmentIncomeEntries();
+  const { data: investmentEntries = [] } = invQ;
+  const stkQ = useStockTransactions();
+  const { data: stockTransactions = [] } = stkQ;
   const investmentDuplicateKeys = useInvestmentDuplicateConfirmations();
-  const { data: retirementContribs = [] } = useRetirementContributions();
-  const { data: transactionHistory } = useTransactionHistory();
-  const { data: taxPayments = [] } = useTaxPayments();
-  const { data: taxSavings = [] } = useTaxSavings();
-  const { companies, closureLookup } = useCompanies();
+  const retQ = useRetirementContributions();
+  const { data: retirementContribs = [] } = retQ;
+  const histQ = useTransactionHistory();
+  const { data: transactionHistory } = histQ;
+  const payQ = useTaxPayments();
+  const { data: taxPayments = [] } = payQ;
+  const savQ = useTaxSavings();
+  const { data: taxSavings = [] } = savQ;
+  const { companies, closureLookup, loadFailed: companiesLoadFailed, reload: reloadCompanies } = useCompanies();
 
   // Annual Tax Summary selection — declared first because the selected year
   // (not the calendar year) drives every record source below.
@@ -107,18 +118,45 @@ export default function Reports() {
   const cutoff = reportCutoff(taxYearNum, today);
 
   // Profit & Loss tab: every year, so the chosen date range (not today) picks the records.
-  const { data: allMileage = [] } = useMileageEntries();
-  const { data: allHomeOffice = [] } = useHomeOfficeDeductions();
-  const { data: reportMileage = [] } = useMileageYTD(taxYearNum);
-  const { data: hsaRows = [] } = useHsaContributions(taxYearNum);
-  const { data: homeOfficeDeductions = [] } = useHomeOfficeDeductions(taxYearNum);
+  const allMilQ = useMileageEntries();
+  const { data: allMileage = [] } = allMilQ;
+  const allHoQ = useHomeOfficeDeductions();
+  const { data: allHomeOffice = [] } = allHoQ;
+  const repMilQ = useMileageYTD(taxYearNum);
+  const { data: reportMileage = [] } = repMilQ;
+  const hsaQ = useHsaContributions(taxYearNum);
+  const { data: hsaRows = [] } = hsaQ;
+  const hoQ = useHomeOfficeDeductions(taxYearNum);
+  const { data: homeOfficeDeductions = [] } = hoQ;
   // Recorded-actuals estimate for the SELECTED year, from that year's rules.
-  const { actualEstimate: yearActualEstimate, actualDebug, isLoading: taxEstimateLoading, taxYearContext } = useTaxEstimate({ taxYear: taxYearNum });
+  const { actualEstimate: yearActualEstimate, actualDebug, isLoading: taxEstimateLoading, taxYearContext, inputsFailed: estimateInputsFailed, retryInputs: retryEstimateInputs } = useTaxEstimate({ taxYear: taxYearNum });
   // No estimate is shown for a year whose federal rules are not in the app.
   const actualEstimate = taxYearContext.rulesSupported ? yearActualEstimate : null;
-  const { data: taxSettings } = useTaxSettings();
+  const settingsQ = useTaxSettings();
+  const { data: taxSettings } = settingsQ;
   const quarterInputBase = useQuarterRecommendationInput({ taxYear: taxYearNum });
-  const { data: quarterStates } = useQuarterDashboardState();
+  const quarterStatesQ = useQuarterDashboardState();
+  const { data: quarterStates } = quarterStatesQ;
+
+  // ── Readiness (same rule as the tax pages) ───────────────────────────────
+  // A request that failed is not "no records": a failed payment request must
+  // never print as $0 paid. Each report is shown and exported only when every
+  // record it reads has loaded successfully.
+  const plQueries = [txQ, incQ, histQ, allMilQ, allHoQ];
+  const taxQueries = [...plQueries, piQ, invQ, stkQ, retQ, payQ, savQ, repMilQ, hsaQ, hoQ, settingsQ, quarterStatesQ];
+  const plReadiness = resolveInputReadiness(plQueries, { failed: companiesLoadFailed });
+  const taxReadiness = resolveInputReadiness(taxQueries, {
+    failed: companiesLoadFailed || !!estimateInputsFailed || quarterInputBase.inputsFailed,
+    loading: taxEstimateLoading || quarterInputBase.isLoading,
+  });
+  const plExportReady = plReadiness.status === "ready";
+  const taxExportReady = taxReadiness.status === "ready";
+  const retryReportInputs = () => {
+    for (const q of taxQueries) if (q.isError) void q.refetch();
+    retryEstimateInputs?.();
+    quarterInputBase.retryInputs?.();
+    if (companiesLoadFailed) void reloadCompanies();
+  };
 
 
   // Merge-lineage mappings confirmed in Link Review (same keys the tax estimate reads).
@@ -347,6 +385,7 @@ export default function Reports() {
         year: taxYearNum,
         quarter: q as 1 | 2 | 3 | 4,
         annualTaxLiability: quarterInputBase.annualTaxLiability,
+        annualStateTaxLiability: quarterInputBase.annualStateTaxLiability,
         quarterMethod: quarterInputBase.quarterMethod,
         incomeEntries: quarterInputBase.incomeEntries,
         personalEntries: quarterInputBase.personalEntries,
@@ -435,6 +474,7 @@ export default function Reports() {
 
   // ──── CSV Export (existing logic, reorganized) ────
   function exportPLCSV() {
+    if (!plExportReady) return;
     const companyLabel = plCompany === "all" ? "All Companies" : plCompany;
     let csv = `Profit & Loss Report\nCompany,${companyLabel}\nDate Range,${dateRange.from} to ${dateRange.to}\n\n`;
     csv += `Gross Income,${plData.grossIncome}\nTotal Expenses,${plData.totalExpenses}\nNet Profit/Loss,${plData.netProfit}\n\n`;
@@ -449,6 +489,7 @@ export default function Reports() {
   }
 
   function exportTaxCSV() {
+    if (!taxExportReady) return;
     logExportPayload("csv");
     const { companyLabel, income, business, k1Business, deductions: ded, retirement: ret, tax, quarters, investments: inv, reportNotes, businessWorksheets } = exportPayload;
     const na = (n: number | null | undefined) => (n === null || n === undefined ? "Not available" : n);
@@ -495,6 +536,7 @@ export default function Reports() {
   }
 
   function exportTaxPDF() {
+    if (!taxExportReady) return;
     // Open the review modal first so users can verify summary values
     // before the file is downloaded. Actual download happens in
     // confirmExportTaxPDF.
@@ -502,7 +544,7 @@ export default function Reports() {
   }
 
   function confirmExportTaxPDF() {
-    if (taxEstimateLoading) return;
+    if (taxEstimateLoading || !taxExportReady) return;
     logExportPayload("pdf");
     // Appendix uses the same eligible records as every total above.
     const appendixTxs: TransactionRow[] | undefined = includeAppendix ? dataset.appendix : undefined;
@@ -739,11 +781,19 @@ export default function Reports() {
                 <DateField value={customTo} onChange={setCustomTo} className="w-[150px]" />
               </div>
             )}
-            <Button variant="outline" size="sm" className="gap-1.5 ml-auto" onClick={exportPLCSV}>
+            <Button variant="outline" size="sm" className="gap-1.5 ml-auto" onClick={exportPLCSV} disabled={!plExportReady} data-testid="pl-export-csv">
               <Download className="h-3.5 w-3.5" /> Export CSV
             </Button>
           </div>
 
+          {plReadiness.failed ? (
+            <TaxDataUnavailable
+              subject="This report"
+              detail="Some of your saved records couldn't be loaded, so no totals are shown and the export is turned off."
+              onRetry={retryReportInputs}
+              testId="reports-pl-unavailable"
+            />
+          ) : (<>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <SummaryCard label="Gross Income" value={fmt(plData.grossIncome)} />
             <SummaryCard label="Total Expenses" value={fmt(plData.totalExpenses)} />
@@ -781,6 +831,7 @@ export default function Reports() {
             {plData.pendingReview.count > 0 && <> {plData.pendingReview.count} automatically converted Planner {plData.pendingReview.count === 1 ? "record" : "records"} ({fmt(plData.pendingReview.amount)}) awaiting review {plData.pendingReview.count === 1 ? "is" : "are"} not included.</>}
             {plData.refundsNeedingReview.count > 0 && <> {plData.refundsNeedingReview.count} expense {plData.refundsNeedingReview.count === 1 ? "refund" : "refunds"} ({fmt(plData.refundsNeedingReview.amount)}) larger than the same-year expenses in that category {plData.refundsNeedingReview.count === 1 ? "is" : "are"} not applied and {plData.refundsNeedingReview.count === 1 ? "needs" : "need"} review.</>}
           </p>
+          </>)}
         </TabsContent>
 
         {/* ══════════ ANNUAL TAX SUMMARY ══════════ */}
@@ -808,7 +859,7 @@ export default function Reports() {
             </div>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="outline" size="sm" className="gap-1.5 ml-auto">
+                <Button variant="outline" size="sm" className="gap-1.5 ml-auto" disabled={!taxExportReady} data-testid="tax-export-menu">
                   <Download className="h-3.5 w-3.5" /> Export <ChevronDown className="h-3.5 w-3.5" />
                 </Button>
               </DropdownMenuTrigger>
@@ -832,6 +883,14 @@ export default function Reports() {
             </DropdownMenu>
           </div>
 
+          {taxReadiness.failed ? (
+            <TaxDataUnavailable
+              subject="This report"
+              detail="Some of your saved records, such as tax payments, couldn't be loaded. No amounts are shown and exports are turned off, so a failed load never appears as $0."
+              onRetry={retryReportInputs}
+              testId="reports-tax-unavailable"
+            />
+          ) : (<>
           {/* Top-level summary cards */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <SummaryCard label="Total Gross Income" value={fmt(incomeSummary.total)} accent="primary" />
@@ -1256,6 +1315,7 @@ export default function Reports() {
               <> · State tax not enabled in Tax Profile.</>
             )}
           </p>
+          </>)}
         </TabsContent>
       </Tabs>
 
@@ -1323,7 +1383,7 @@ export default function Reports() {
             <Button variant="outline" onClick={() => setPdfPreviewOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={confirmExportTaxPDF} disabled={taxEstimateLoading}>
+            <Button onClick={confirmExportTaxPDF} disabled={taxEstimateLoading || !taxExportReady}>
               <Download className="h-3.5 w-3.5 mr-1.5" />
               {taxEstimateLoading ? "Loading latest data…" : "Download PDF"}
             </Button>

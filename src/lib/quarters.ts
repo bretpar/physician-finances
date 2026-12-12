@@ -80,3 +80,41 @@ export function getQuarterPayments<
     })
     .reduce((s, p) => s + Number(p.amount || 0), 0);
 }
+
+export interface QuarterPaymentsByJurisdiction {
+  /** Payments the user recorded as Federal. */
+  federal: number;
+  /** Payments the user recorded as State. */
+  state: number;
+  /** Payments not marked Federal or State. Never credited to either target. */
+  unknown: number;
+  /** Every recorded payment applied to the quarter. */
+  total: number;
+}
+
+/**
+ * Same quarter / tax-year selection as `getQuarterPayments`, split by the
+ * jurisdiction the user recorded. A missing or unrecognised jurisdiction is
+ * "unknown" — it is never assumed to be federal or state.
+ */
+export function getQuarterPaymentsByJurisdiction<
+  T extends {
+    quarter?: string;
+    applied_quarter?: string;
+    applied_tax_year?: number;
+    payment_date?: string;
+    amount: number | string;
+    jurisdiction?: string | null;
+  },
+>(payments: T[] | undefined, quarter: QuarterLabel, taxYear?: number): QuarterPaymentsByJurisdiction {
+  const of = (j: "federal" | "state" | "unknown") =>
+    getQuarterPayments(
+      (payments || []).filter((p) => (p.jurisdiction === "federal" || p.jurisdiction === "state" ? p.jurisdiction : "unknown") === j),
+      quarter,
+      taxYear,
+    );
+  const federal = of("federal");
+  const state = of("state");
+  const unknown = of("unknown");
+  return { federal, state, unknown, total: federal + state + unknown };
+}

@@ -28,7 +28,7 @@
  * Reserves are NEVER reported as paid.
  */
 import {
-  getQuarterPayments,
+  getQuarterPaymentsByJurisdiction,
   getCurrentQuarter,
   type QuarterLabel,
   type QuarterNumber,
@@ -77,7 +77,16 @@ export interface QuarterRecommendationInput {
     applied_tax_year?: number;
     payment_date?: string;
     amount: number | string;
+    /** "federal" | "state"; anything else is unclassified and credits no target. */
+    jurisdiction?: string | null;
   }>;
+  /**
+   * State tax (personal + business state) contained in `annualTaxLiability`.
+   * Splits the quarter target into a federal and a state part so a payment is
+   * credited only against its own jurisdiction. Omitted = the whole target is
+   * federal, so state payments credit nothing.
+   */
+  annualStateTaxLiability?: number;
   /** Optional manual `tax_savings` rows (counted toward "savedFromIncome"). */
   manualSavings?: Array<{ savings_date?: string; amount: number | string }>;
   /**
@@ -151,7 +160,25 @@ export interface QuarterRecommendation {
   // ── Money ─────────────────────────────────────────────────────────────────
   quarterTarget: number;
   paidFromWithholding: number;        // W-2 + 1099/K-1 federal withholding
-  estimatedPaymentsMade: number;      // logged tax_payments for this quarter
+  /**
+   * Estimated payments CREDITED to this quarter's target: federal payments
+   * against the federal part, state payments against the state part. State
+   * payments never cover federal tax (or the reverse) and unclassified
+   * payments cover neither.
+   */
+  estimatedPaymentsMade: number;
+  /** Every payment recorded for this quarter, whatever its jurisdiction. */
+  recordedPaymentsThisQuarter: number;
+  federalPaymentsThisQuarter: number;
+  statePaymentsThisQuarter: number;
+  /** Recorded but not marked Federal or State — credited to nothing. */
+  unclassifiedPaymentsThisQuarter: number;
+  /** Federal/state payments beyond their own part of the target (not credited). */
+  uncreditedClassifiedPaymentsThisQuarter: number;
+  /** Federal part of `quarterTarget` (income tax, SE tax and other federal tax). */
+  quarterFederalTarget: number;
+  /** State part of `quarterTarget` (0 when state tax is not in the target). */
+  quarterStateTarget: number;
   paidThisQuarter: number;            // paidFromWithholding + estimatedPaymentsMade
   savedFromIncome: number;            // additional_tax_reserve (W-2 + biz) + actual_withholding + manual tax_savings
   savedFromInvestments: number;       // investment actual_tax_saved
@@ -561,7 +588,32 @@ export function buildQuarterRecommendation(
     ensure("__manual_tax_savings__", "Manual tax savings").saved += manualTaxSavings;
   }
 
-  const estimatedPaymentsMade = getQuarterPayments(payments, label, year);
+  // ── Estimated payments, credited by jurisdiction ─────────────────────────
+  // The quarter target is one number made of a federal part and a state part.
+  // Each payment is credited only against its own part, after that part's own
+  // withholding; unclassified payments are credited to neither.
+  const paymentsByJurisdiction = getQuarterPaymentsByJurisdiction(payments, label, year);
+  const annualState = Math.max(0, Number(input.annualStateTaxLiability) || 0);
+  const stateShare = annualTaxLiability > 0 ? Math.min(1, annualState / annualTaxLiability) : 0;
+  const quarterStateTarget = quarterTarget * stateShare;
+  const quarterFederalTarget = quarterTarget - quarterStateTarget;
+  const stateWithholdingCredited = stateIncomeTaxIncludedInTarget ? stateWithheldThisQuarter : 0;
+  const federalWithholdingCredited = Math.max(
+    0,
+    w2WithheldThisQuarter + otherWithheldThisQuarter - stateWithholdingCredited,
+  );
+  const creditedStatePayments = Math.min(
+    paymentsByJurisdiction.state,
+    Math.max(0, quarterStateTarget - stateWithholdingCredited),
+  );
+  // With no state part in the target, federal payments are credited in full
+  // (an overpayment stays visible). With one, the excess cannot cover it.
+  const creditedFederalPayments =
+    quarterStateTarget > 0.005
+      ? Math.min(paymentsByJurisdiction.federal, Math.max(0, quarterFederalTarget - federalWithholdingCredited))
+      : paymentsByJurisdiction.federal;
+  const estimatedPaymentsMade = creditedFederalPayments + creditedStatePayments;
+  const recordedPaymentsThisQuarter = paymentsByJurisdiction.total;
   if (estimatedPaymentsMade > 0) {
     ensure("__estimated_payments__", `${label} estimated payments`).paid += estimatedPaymentsMade;
   }
@@ -573,7 +625,9 @@ export function buildQuarterRecommendation(
   const rawSavedThisQuarter = savedFromIncome + savedFromInvestments;
   // Double-count guard: once a reserve is logged as an estimated payment,
   // don't count those dollars as still-saved.
-  const savedThisQuarter = Math.max(0, rawSavedThisQuarter - estimatedPaymentsMade);
+  // Uses every recorded payment: money already sent is no longer a reserve,
+  // whichever jurisdiction it was (or was not) marked for.
+  const savedThisQuarter = Math.max(0, rawSavedThisQuarter - recordedPaymentsThisQuarter);
   const progressAmount = paidThisQuarter + savedThisQuarter;
 
   // ── Source-row reconciliation ────────────────────────────────────────────
@@ -732,6 +786,16 @@ export function buildQuarterRecommendation(
     quarterTarget,
     paidFromWithholding,
     estimatedPaymentsMade,
+    recordedPaymentsThisQuarter,
+    federalPaymentsThisQuarter: paymentsByJurisdiction.federal,
+    statePaymentsThisQuarter: paymentsByJurisdiction.state,
+    unclassifiedPaymentsThisQuarter: paymentsByJurisdiction.unknown,
+    uncreditedClassifiedPaymentsThisQuarter: Math.max(
+      0,
+      paymentsByJurisdiction.federal + paymentsByJurisdiction.state - estimatedPaymentsMade,
+    ),
+    quarterFederalTarget,
+    quarterStateTarget,
     paidThisQuarter,
     savedFromIncome,
     savedFromInvestments,

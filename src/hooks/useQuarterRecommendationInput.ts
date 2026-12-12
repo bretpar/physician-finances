@@ -68,6 +68,8 @@ export interface QuarterRecommendationSharedInput
   federalIncomeTax: number;
   /** Self-employment tax portion of the active tax-mode estimate. */
   selfEmploymentTax: number;
+  /** State tax (personal + business state) inside `annualTaxLiability`. */
+  annualStateTaxLiability: number;
   /** Full TaxPayment rows so consumers like QuarterlyTracker keep their typed shape. */
   payments: TaxPayment[];
   /** Tax year these inputs were calculated for. */
@@ -188,6 +190,7 @@ export function useQuarterRecommendationInput(
   const annualTaxLiability = Math.max(0, Number(baseEstimate?.totalTaxLiability || 0));
   const federalIncomeTax = Math.max(0, Number(baseEstimate?.federalTax || 0));
   const selfEmploymentTax = Math.max(0, Number(baseEstimate?.seTax?.total || 0));
+  const annualStateTaxLiability = Math.max(0, Number(baseEstimate?.stateTax || 0));
   const quarterMethod = rates?.quarterlyTrackerMethod ?? "even";
   const stateIncomeTaxIncludedInTarget = !!rates?.stateIncomeTaxEnabled;
 
@@ -252,6 +255,7 @@ export function useQuarterRecommendationInput(
     annualTaxLiability,
     federalIncomeTax,
     selfEmploymentTax,
+    annualStateTaxLiability,
     quarterMethod,
     incomeEntries: scopedIncomeEntries,
     personalEntries: scopedPersonalEntries,

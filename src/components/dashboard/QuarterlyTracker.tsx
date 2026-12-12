@@ -29,6 +29,8 @@ interface QuarterlyTrackerProps {
   federalIncomeTax?: number;
   /** Self-employment tax portion of the active tax estimate. */
   selfEmploymentTax?: number;
+  /** State tax inside `annualTaxLiability` — splits payment credits by jurisdiction. */
+  annualStateTaxLiability?: number;
   /** All tax payments — filtered internally by the displayed quarter + year. */
   payments: TaxPayment[];
   methodLabel?: string;
@@ -168,6 +170,7 @@ export default function QuarterlyTracker({
   annualTaxLiability,
   federalIncomeTax,
   selfEmploymentTax,
+  annualStateTaxLiability,
   payments,
   methodLabel,
   incomeEntries,
@@ -232,9 +235,10 @@ export default function QuarterlyTracker({
         projectedPaychecks,
         payments,
         manualSavings,
+        annualStateTaxLiability,
         frozenQuarterTarget: frozenTarget,
       }),
-    [annualTaxLiability, view.year, view.quarter, quarterMethod, incomeEntries, personalEntries, transactions, investmentEntries, projectedPaychecks, payments, manualSavings, frozenTarget],
+    [annualStateTaxLiability, annualTaxLiability, view.year, view.quarter, quarterMethod, incomeEntries, personalEntries, transactions, investmentEntries, projectedPaychecks, payments, manualSavings, frozenTarget],
   );
 
   const quarterTarget = recommendation.quarterTarget;
@@ -578,6 +582,18 @@ export default function QuarterlyTracker({
                     <span className="text-foreground/80 min-w-0 break-words">Estimated tax payments</span>
                     <span className="font-medium tabular-nums text-foreground/80 shrink-0">{fmt(recommendation.estimatedPaymentsMade)}</span>
                   </div>
+                  {recommendation.unclassifiedPaymentsThisQuarter > 0.005 && (
+                    <div className="flex items-center justify-between gap-3 px-3 py-2 pl-6" data-testid="quarter-unclassified-payments">
+                      <span className="text-muted-foreground min-w-0 break-words">Payments not marked Federal or State (not counted)</span>
+                      <span className="tabular-nums text-muted-foreground shrink-0">{fmt(recommendation.unclassifiedPaymentsThisQuarter)}</span>
+                    </div>
+                  )}
+                  {recommendation.uncreditedClassifiedPaymentsThisQuarter > 0.005 && (
+                    <div className="flex items-center justify-between gap-3 px-3 py-2 pl-6" data-testid="quarter-uncredited-payments">
+                      <span className="text-muted-foreground min-w-0 break-words">Federal or State payments beyond their own share (not counted)</span>
+                      <span className="tabular-nums text-muted-foreground shrink-0">{fmt(recommendation.uncreditedClassifiedPaymentsThisQuarter)}</span>
+                    </div>
+                  )}
                   <div className="flex items-center justify-between gap-3 px-3 py-2 pl-6">
                     <span className="text-foreground/80 min-w-0 break-words">Tax savings set aside</span>
                     <span className="font-medium tabular-nums text-foreground/80 shrink-0">{fmt(recommendation.savedThisQuarter)}</span>
