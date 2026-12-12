@@ -75,7 +75,8 @@ import { useTaxEstimate } from "@/hooks/useTaxEstimate";
 import { useCanonicalWithholding } from "@/hooks/useCanonicalWithholding";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
 import { useW4Calculation } from "@/hooks/useW4Calculation";
-import { decideW2PaycheckRecDisplay } from "@/lib/w2PaycheckRecMethod";
+import { resolveW2PaycheckGuide } from "@/lib/w2PaycheckRecMethod";
+import { reviewPaymentsPath } from "@/lib/reviewPaymentsLink";
 import { normalizeEmployerName } from "@/components/tax/W4PaycheckAdjustmentCard";
 
 const fmt = (n: number) =>
@@ -290,7 +291,7 @@ export default function PersonalIncome() {
   // recorded withholding and tax amounts stay Free.
   const { can: canFeatureAccess } = useFeatureAccess();
   const canAdvancedSavings = canFeatureAccess("advancedWithholdingGuide");
-  const { actualEstimate, currentPaceEstimate, forecastEstimate } = useTaxEstimate();
+  const { actualEstimate, currentPaceEstimate, forecastEstimate, isLoading: estimateLoading, inputsFailed: estimateUnavailable, retryInputs: retryEstimate } = useTaxEstimate();
   const needsReviewCount = useMemo(
     () => rawEntries.filter((e: any) => e.needs_review).length,
     [rawEntries],
@@ -542,6 +543,8 @@ export default function PersonalIncome() {
   // from the annual recommendation engine in useWithholdingRecommendation.
   const paycheckSavings = useMemo(() => {
     if (grossAmount <= 0 || !taxSettings) return null;
+    // No guidance from inputs that are still loading or failed to load.
+    if (estimateLoading || estimateUnavailable) return null;
 
     // 1. Rate for this paycheck comes from the CANONICAL annual allocation
     //    (federal ordinary + personal state share of the household liability),
@@ -666,6 +669,8 @@ export default function PersonalIncome() {
     currentPaceEstimate,
     forecastEstimate,
     entryIsFutureOpportunity,
+    estimateLoading,
+    estimateUnavailable,
   ]);
 
   /**
@@ -673,24 +678,19 @@ export default function PersonalIncome() {
    * liability: annual W-4 Step 4(c) extra withholding, or per-paycheck savings.
    * Never both — that would fund the same tax twice.
    */
-  const w2RecDisplay = useMemo(() => {
-    if (!isW2Type(form.income_type)) return null;
-    const method = taxSettings?.w2PaycheckRecMethod ?? "annual_w4";
-    const key = normalizeEmployerName(form.source_name || "");
-    const match = key
-      ? (w4.allocations ?? []).find((a: any) => normalizeEmployerName(a?.employerName ?? a?.company ?? "") === key)
-      : undefined;
-    const extraPerPaycheck = Number(
-      match?.step4cPerPaycheck ??
-        (w4.allocations ?? []).reduce((s: number, a: any) => s + Number(a?.step4cPerPaycheck || 0), 0),
-    ) || 0;
-    return decideW2PaycheckRecDisplay({
-      method,
-      isW2: true,
-      signedAnnualGap: w4.signedAnnualGap ?? 0,
-      extraPerPaycheck,
-    });
-  }, [form.income_type, form.source_name, taxSettings?.w2PaycheckRecMethod, w4.allocations, w4.signedAnnualGap]);
+  const w2Guide = useMemo(() => resolveW2PaycheckGuide({
+    method: taxSettings?.w2PaycheckRecMethod ?? "annual_w4",
+    isW2: isW2Type(form.income_type),
+    status: w4.status,
+    signedAnnualGap: w4.signedAnnualGap ?? 0,
+    excludedUnclassifiedPayments: w4.excludedUnclassifiedPayments,
+    employerName: form.source_name || "",
+    allocations: (w4.allocations ?? []) as any[],
+    rows: (w4.effectiveRows ?? []) as any[],
+    normalize: normalizeEmployerName,
+  }), [form.income_type, form.source_name, taxSettings?.w2PaycheckRecMethod, w4.status, w4.allocations, w4.effectiveRows, w4.signedAnnualGap, w4.excludedUnclassifiedPayments]);
+  // Guidance is withheld until every saved input has loaded successfully.
+  const guidanceBlocked = estimateLoading || estimateUnavailable;
 
 
 
@@ -1747,44 +1747,125 @@ export default function PersonalIncome() {
 
             {/* Per-paycheck profile-based savings guide — uses the SELECTED
                 tax profile effective rate (NOT annual remaining tax). */}
-            {grossAmount > 0 && paycheckSavings && (() => {
+            {grossAmount > 0 && (paycheckSavings || guidanceBlocked || (w2Guide && w2Guide.kind !== "single")) && (() => {
               const isW2 = isW2Type(form.income_type);
+              const guideBox = "rounded-md border border-border p-3 sm:p-4 bg-background space-y-2";
+              const unavailableBox = (onRetry: () => void) => (
+                <div className={guideBox} role="alert" data-testid="paycheck-guide-unavailable">
+                  <p className="text-sm font-semibold text-foreground">Withholding guidance isn&apos;t available right now</p>
+                  <p className="text-xs text-muted-foreground leading-relaxed">
+                    Some of your saved records couldn&apos;t be loaded, so no amount is shown. You can still save this paycheck.
+                  </p>
+                  <Button type="button" variant="outline" size="sm" onClick={onRetry}>Try again</Button>
+                </div>
+              );
+              const calculatingBox = (
+                <div className={guideBox} role="status" data-testid="paycheck-guide-calculating">
+                  <p className="text-xs text-muted-foreground">Calculating your withholding guidance…</p>
+                </div>
+              );
 
-              // W-2 paychecks: the delivery mechanism follows the user's
-              // w2PaycheckRecMethod setting. Under "annual_w4" the W-2 share of
-              // the canonical annual liability is funded through Step 4(c) extra
-              // withholding, so we must NOT also show a separate savings ask for
-              // the same dollars.
-              if (isW2 && w2RecDisplay) {
+              // W-2 paychecks under the annual W-4 method: the same readiness
+              // and unclassified-payment safeguards as the W-4 Calculator, and
+              // an amount only for ONE employer — never a sum across employers.
+              if (isW2 && w2Guide) {
+                if (w2Guide.kind === "unavailable" || estimateUnavailable) return unavailableBox(() => { w4.retry(); retryEstimate(); });
+                if (w2Guide.kind === "calculating" || estimateLoading) return calculatingBox;
+                if (w2Guide.kind === "single") {
+                  const w2RecDisplay = w2Guide.display;
+                  return (
+                    <div
+                      className="rounded-md border border-border p-3 sm:p-4 bg-background space-y-3"
+                      data-testid="w2-annual-w4-mode"
+                      data-w4-mode={w2RecDisplay.mode}
+                    >
+                      <p className="text-xs font-semibold text-muted-foreground">
+                        {w2RecDisplay.heading}
+                      </p>
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <p className="text-sm font-semibold text-foreground leading-snug">
+                            {w2RecDisplay.primary}
+                          </p>
+                          <p className="text-xs text-muted-foreground leading-relaxed">
+                            {w2RecDisplay.secondary}
+                          </p>
+                        </div>
+                        {w2RecDisplay.amount != null && (
+                          <div className="flex flex-col items-baseline sm:items-end gap-0.5 shrink-0">
+                            <p className="text-2xl sm:text-3xl font-bold tabular-nums whitespace-nowrap text-orange-600 dark:text-orange-400">
+                              {fmt(recommendationDisplayCents(w2RecDisplay.amount))}
+                            </p>
+                            <p className="text-[10px] sm:text-xs font-medium text-muted-foreground uppercase tracking-wide">
+                              {w2RecDisplay.rightLabel}
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                      <Button
+                        variant="link"
+                        size="sm"
+                        className="h-auto p-0 text-xs text-primary"
+                        onClick={() => navigate("/taxes#w4-calculator")}
+                      >
+                        Open the W-4 Calculator →
+                      </Button>
+                    </div>
+                  );
+                }
                 return (
                   <div
                     className="rounded-md border border-border p-3 sm:p-4 bg-background space-y-3"
                     data-testid="w2-annual-w4-mode"
-                    data-w4-mode={w2RecDisplay.mode}
+                    data-w4-mode={w2Guide.kind}
                   >
-                    <p className="text-xs font-semibold text-muted-foreground">
-                      {w2RecDisplay.heading}
-                    </p>
-                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                      <div className="min-w-0 flex-1 space-y-1">
+                    <p className="text-xs font-semibold text-muted-foreground">W-4 adjustment</p>
+                    {w2Guide.kind === "provisional" && (
+                      <div className="space-y-2" data-testid="paycheck-guide-unclassified">
                         <p className="text-sm font-semibold text-foreground leading-snug">
-                          {w2RecDisplay.primary}
+                          No W-4 amount yet
                         </p>
                         <p className="text-xs text-muted-foreground leading-relaxed">
-                          {w2RecDisplay.secondary}
+                          {fmt(Math.round(w2Guide.excludedUnclassifiedPayments))} in estimated tax payments is not marked Federal or State yet.
+                          Mark each payment and the amount will appear — don&apos;t change your W-4 until then.
+                        </p>
+                        <Button type="button" variant="outline" size="sm" onClick={() => navigate(reviewPaymentsPath(w4.taxYear))}>
+                          Review payments
+                        </Button>
+                      </div>
+                    )}
+                    {w2Guide.kind === "no_paychecks" && (
+                      <div className="space-y-1" data-testid="paycheck-guide-no-paychecks">
+                        <p className="text-sm font-semibold text-foreground leading-snug">No per-paycheck W-4 amount</p>
+                        <p className="text-xs text-muted-foreground leading-relaxed">
+                          {w2Guide.employer
+                            ? `${w2Guide.employer} has no paychecks left this year in your plan.`
+                            : "No paychecks are left this year in your plan."}
                         </p>
                       </div>
-                      {w2RecDisplay.amount != null && (
-                        <div className="flex flex-col items-baseline sm:items-end gap-0.5 shrink-0">
-                          <p className="text-2xl sm:text-3xl font-bold tabular-nums whitespace-nowrap text-orange-600 dark:text-orange-400">
-                            {fmt(recommendationDisplayCents(w2RecDisplay.amount))}
-                          </p>
-                          <p className="text-[10px] sm:text-xs font-medium text-muted-foreground uppercase tracking-wide">
-                            {w2RecDisplay.rightLabel}
-                          </p>
-                        </div>
-                      )}
-                    </div>
+                    )}
+                    {w2Guide.kind === "by_employer" && (
+                      <div className="space-y-2" data-testid="paycheck-guide-by-employer">
+                        <p className="text-sm font-semibold text-foreground leading-snug">
+                          {w2Guide.reason === "none_selected"
+                            ? "Choose an employer to see this paycheck's W-4 amount"
+                            : "No W-4 amount is calculated for this employer yet"}
+                        </p>
+                        <p className="text-xs text-muted-foreground leading-relaxed">
+                          Each amount goes on that employer&apos;s own Form W-4, Step 4(c). They are not added together.
+                        </p>
+                        <ul className="divide-y divide-border rounded-md border border-border">
+                          {w2Guide.employers.map((emp) => (
+                            <li key={emp.employer} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
+                              <span className="min-w-0 break-words text-foreground">{emp.employer}</span>
+                              <span className="shrink-0 font-semibold tabular-nums text-foreground">
+                                {fmt(emp.perPaycheck)} <span className="text-xs font-normal text-muted-foreground">per paycheck</span>
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                     <Button
                       variant="link"
                       size="sm"
@@ -1796,6 +1877,9 @@ export default function PersonalIncome() {
                   </div>
                 );
               }
+
+              if (estimateUnavailable) return unavailableBox(() => retryEstimate());
+              if (estimateLoading || !paycheckSavings) return calculatingBox;
 
               // W-2 paychecks: show only transaction-level savings guidance.
               // Annual W-4 planning lives in the W-4 Calculator tab on Taxes.

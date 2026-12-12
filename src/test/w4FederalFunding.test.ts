@@ -142,9 +142,10 @@ describe("3. Remaining paychecks", () => {
     expect(r).toMatchObject({ value: 4, calculated: 1, overridden: true });
   });
 
-  it("without a Planner paycheck it falls back to history, then frequency", () => {
-    expect(resolveRemainingPaychecks({ ...args, plannerPaychecks: 0 }).calculatedSource).toBe("history");
-    expect(resolveRemainingPaychecks({ ...args, plannerPaychecks: 0, lastPaycheckDate: null }).value).toBe(3);
+  it("without a Planner schedule it falls back to history, then frequency", () => {
+    // No Planner schedule for this employer: history, then frequency.
+    expect(resolveRemainingPaychecks({ ...args, hasPlannerStream: false, plannerPaychecks: 0 }).calculatedSource).toBe("history");
+    expect(resolveRemainingPaychecks({ ...args, hasPlannerStream: false, plannerPaychecks: 0, lastPaycheckDate: null }).value).toBe(3);
   });
 
   it("uses the Planner status and the date after overrides", () => {

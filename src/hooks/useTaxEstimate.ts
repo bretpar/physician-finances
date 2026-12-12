@@ -7,6 +7,7 @@ import { employerMatchFormulaByStream } from "@/lib/employerMatchPaycheck";
 import { readEmployerContributionFormula } from "@/lib/employerContributionFormula";
 import type { FilingStatus } from "@/lib/taxBrackets";
 import { closureWindowForYear } from "@/lib/companyClosure";
+import { resolveInputReadiness } from "@/lib/inputReadiness";
 import { useMemo, useCallback } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
@@ -135,6 +136,12 @@ export function sumOwnerHealthcareDeduction(
 export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   estimate: TaxEstimate | null;
   isLoading: boolean;
+  /** A saved input failed to load: no estimate is issued. Never read as zero. */
+  inputsFailed: boolean;
+  /** Every input loaded; some are being re-read in the background. */
+  inputsRefreshing: boolean;
+  /** Re-request the inputs that failed. */
+  retryInputs: () => void;
   taxMode: TaxMode;
   setTaxMode: (mode: TaxMode) => void;
   actualEstimate: TaxEstimate | null;
@@ -161,12 +168,16 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     setTaxModeRaw(mode);
   }, [setTaxModeRaw]);
 
-  const { data: incomeEntries, isLoading: incLoading } = useIncomeEntries();
-  const { data: personalEntries, isLoading: piLoading } = usePersonalIncomeEntries();
-  const { data: transactions, isLoading: txLoading } = useTransactions();
+  const incQ = useIncomeEntries();
+  const { data: incomeEntries, isLoading: incLoading } = incQ;
+  const piQ = usePersonalIncomeEntries();
+  const { data: personalEntries, isLoading: piLoading } = piQ;
+  const txQ = useTransactions();
+  const { data: transactions, isLoading: txLoading } = txQ;
   // Read-only lineage inputs: full history incl. merged rows + link tables.
-  const { data: transactionHistory, isLoading: histLoading } = useTransactionHistory();
-  const { data: incomeEntryLinks, isLoading: ielLoading } = useQuery({
+  const histQ = useTransactionHistory();
+  const { data: transactionHistory, isLoading: histLoading } = histQ;
+  const ielQ = useQuery({
     queryKey: ["income-entry-links", "history"],
     queryFn: async () => {
       const { data, error } = await supabase.from("income_entry_links").select("*");
@@ -174,7 +185,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       return (data || []) as any[];
     },
   });
-  const { data: transactionLinkRows, isLoading: tlrLoading } = useQuery({
+  const { data: incomeEntryLinks, isLoading: ielLoading } = ielQ;
+  const tlrQ = useQuery({
     queryKey: ["transaction-links", "history"],
     queryFn: async () => {
       const { data, error } = await supabase.from("transaction_links").select("*");
@@ -182,7 +194,9 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       return (data || []) as any[];
     },
   });
-  const { data: ratesRaw, isLoading: ratesLoading } = useTaxSettings();
+  const { data: transactionLinkRows, isLoading: tlrLoading } = tlrQ;
+  const ratesQ = useTaxSettings();
+  const { data: ratesRaw, isLoading: ratesLoading } = ratesQ;
   // One explicit tax year + local "today" for every calculation below.
   const taxCtx = buildTaxYearContext({ taxYear: options.taxYear ?? selectedFinancialYear });
   const currentYear = taxCtx.taxYear;
@@ -203,25 +217,38 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       : ratesRaw),
     [ratesRaw, currentYear],
   );
-  const { data: mileageEntries, isLoading: milLoading } = useMileageYTD(currentYear);
-  const { data: streams, isLoading: strLoading } = useProjectedStreams();
-  const { data: bonuses, isLoading: bonLoading } = useProjectedBonuses();
-  const { data: overrides, isLoading: ovrLoading } = useStreamOverrides();
-  const { data: plannerConversions, isLoading: convLoading } = usePlannerConversions();
-  const { data: stockTxs, isLoading: stkLoading } = useStockTransactions();
-  const { data: investmentEntries, isLoading: invLoading } = useInvestmentIncomeEntries();
-  const { data: retirementContribs, isLoading: retLoading } = useRetirementContributions();
-  const { data: taxPayments = [], isLoading: tpLoading } = useTaxPayments();
-  const { data: taxSavings = [], isLoading: tsLoading } = useTaxSavings();
-  const { data: hsaRows = [], isLoading: hsaLoading } = useHsaContributions(currentYear);
+  const milQ = useMileageYTD(currentYear);
+  const { data: mileageEntries, isLoading: milLoading } = milQ;
+  const strQ = useProjectedStreams();
+  const { data: streams, isLoading: strLoading } = strQ;
+  const bonQ = useProjectedBonuses();
+  const { data: bonuses, isLoading: bonLoading } = bonQ;
+  const ovrQ = useStreamOverrides();
+  const { data: overrides, isLoading: ovrLoading } = ovrQ;
+  const convQ = usePlannerConversions();
+  const { data: plannerConversions, isLoading: convLoading } = convQ;
+  const stkQ = useStockTransactions();
+  const { data: stockTxs, isLoading: stkLoading } = stkQ;
+  const invQ = useInvestmentIncomeEntries();
+  const { data: investmentEntries, isLoading: invLoading } = invQ;
+  const retQ = useRetirementContributions();
+  const { data: retirementContribs, isLoading: retLoading } = retQ;
+  const tpQ = useTaxPayments();
+  const { data: taxPayments = [], isLoading: tpLoading } = tpQ;
+  const tsQ = useTaxSavings();
+  const { data: taxSavings = [], isLoading: tsLoading } = tsQ;
+  const hsaQ = useHsaContributions(currentYear);
+  const { data: hsaRows = [], isLoading: hsaLoading } = hsaQ;
   // Single authoritative access decision: the same gate that shows/hides the
   // Itemized Deductions UI also decides whether its saved values may affect
   // the canonical tax calculation.
   const { accessStatus: featureAccessStatus } = useFeatureAccess();
   const itemizedDeductionsAllowed = featureAccessStatus("itemizedDeductions") === "allowed";
-  const { data: homeOfficeDeductions = [], isLoading: hoLoading } = useHomeOfficeDeductions(currentYear);
-  const { companies, closureLookup, loading: companiesLoading } = useCompanies();
-  const { data: ytdCatchups, isLoading: ytdLoading } = useYtdCatchupEntries();
+  const hoQ = useHomeOfficeDeductions(currentYear);
+  const { data: homeOfficeDeductions = [], isLoading: hoLoading } = hoQ;
+  const { companies, closureLookup, loading: companiesLoading, loadFailed: companiesLoadFailed, reload: reloadCompanies } = useCompanies();
+  const ytdQ = useYtdCatchupEntries();
+  const { data: ytdCatchups, isLoading: ytdLoading } = ytdQ;
   // Local calendar date (not UTC) so the year does not roll over early.
   const todayStr = taxCtx.today;
 
@@ -240,7 +267,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   // point at a `plaid_transactions.id` for personal Plaid-imported deposits
   // that never got promoted into the canonical `transactions` table. Those
   // are NOT orphans and must not be dropped by the reconciliation below.
-  const { data: plaidTxIds } = useQuery({
+  const plaidQ = useQuery({
     queryKey: ["plaid_transaction_ids_for_orphan_check"],
     queryFn: async () => {
       const { data, error } = await supabase.from("plaid_transactions").select("id");
@@ -249,6 +276,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     },
     staleTime: 60_000,
   });
+  const { data: plaidTxIds, isLoading: plaidLoading } = plaidQ;
 
   const reconciledIncomeEntries = useMemo(() => {
     if (!incomeEntries) return undefined;
@@ -432,7 +460,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   // Validate income links BEFORE any estimate/export uses them. Read-only.
   // Merge-lineage mappings the user has explicitly confirmed (Link Review).
   // Stored as review keys only — confirming never edits a financial record.
-  const { data: lineageConfirmationKeys } = useQuery({
+  const lineageQ = useQuery({
     queryKey: ["link-review-dismissals", "lineage"],
     queryFn: async () => {
       const { data, error } = await supabase.from("link_review_dismissals").select("item_key").like("item_key", "lineage-confirm:%");
@@ -440,6 +468,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       return (data ?? []).map((r) => r.item_key as string);
     },
   });
+  const { data: lineageConfirmationKeys, isLoading: lineageLoading } = lineageQ;
   const investmentDuplicateKeys = useInvestmentDuplicateConfirmations();
   const lineageConfirmations = useMemo(
     () => new Set((lineageConfirmationKeys ?? []).map((k) => k.slice("lineage-confirm:".length))),
@@ -762,12 +791,22 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   // estimate is produced: a Planner override or conversion arriving late used
   // to change an already-displayed recommendation. Background refetches do not
   // set these flags, so unchanged inputs keep a stable result.
-  const isLoading = !!(incLoading || piLoading || txLoading || ratesLoading || milLoading || strLoading || bonLoading || stkLoading || invLoading || retLoading || tpLoading || tsLoading || hoLoading
-    || ovrLoading || convLoading || hsaLoading || ytdLoading || histLoading || ielLoading || tlrLoading
-    || (companiesLoading && companies.length === 0));
+  // A failed request is never read as "no records": any failure withholds the
+  // estimate (unavailable + retry) instead of calculating with empty inputs.
+  const inputQueries = [incQ, piQ, txQ, histQ, ratesQ, milQ, strQ, bonQ, ovrQ, convQ, stkQ, invQ, retQ, tpQ, tsQ, hsaQ, hoQ, ytdQ, ielQ, tlrQ, plaidQ, lineageQ];
+  const inputReadiness = resolveInputReadiness(inputQueries, {
+    loading: companiesLoading && companies.length === 0,
+    failed: companiesLoadFailed,
+  });
+  const isLoading = inputReadiness.isLoading;
+  const inputsFailed = inputReadiness.failed;
+  const retryInputs = () => {
+    for (const q of inputQueries) if (q.isError) void q.refetch();
+    if (companiesLoadFailed) void reloadCompanies?.();
+  };
 
   const scopedBaseInputs = useMemo(() => {
-    if (isLoading || !rates || !reconciledIncomeEntries) return null;
+    if (isLoading || inputsFailed || !rates || !reconciledIncomeEntries) return null;
 
     // Aggregate YTD catch-up entries for the current tax year, bucketed by
     // source type. SAFEGUARD against double-counting: for each catch-up entry,
@@ -1466,7 +1505,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   // generateProjectedPaychecks inside buildInput. Omitting them froze the
   // headline Projected Income / Projected Taxes numbers after an occurrence
   // edit or a planner conversion.
-}, [isLoading, currentYear, explicitTaxYear, taxCtx.position, priorYearInput, investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup]);
+}, [isLoading, inputsFailed, currentYear, explicitTaxYear, taxCtx.position, priorYearInput, investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup]);
 
   const actualResult = useMemo(() => {
     if (!scopedBaseInputs) return null;
@@ -1555,7 +1594,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   registerTaxEstimateConsumer("useTaxEstimate", "forecast", forecastDebug);
 
   return {
-    estimate, isLoading, taxMode, setTaxMode,
+    estimate, isLoading, inputsFailed, inputsRefreshing: inputReadiness.refreshing, retryInputs, taxMode, setTaxMode,
     actualEstimate, currentPaceEstimate, forecastEstimate,
     actualDebug,
     currentPaceDebug,

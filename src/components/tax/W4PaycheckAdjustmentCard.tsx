@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { useCompanies } from "@/contexts/CompanyContext";
 import { useW4Calculation } from "@/hooks/useW4Calculation";
+import { reviewPaymentsPath } from "@/lib/reviewPaymentsLink";
 import { type ProjectedIncomeStream } from "@/hooks/useProjectedIncome";
 import { getFederalIncomeTaxWithheld } from "@/lib/federalWithholding";
 
@@ -689,6 +690,9 @@ export default function W4PaycheckAdjustmentCard() {
     excludedUnclassifiedPayments,
     isCalculating,
     provisional,
+    unavailable,
+    retry,
+    taxYear: w4TaxYear,
   } = useW4Calculation();
   const { updateCompany } = useCompanies();
 
@@ -733,6 +737,26 @@ export default function W4PaycheckAdjustmentCard() {
         !anyPartialEmployer,
     };
   }, [effectiveRows]);
+
+  // A failed request is not "no records": no amount, just a retry.
+  if (unavailable) {
+    return (
+      <Card>
+        <CardContent className="p-4 space-y-2" role="alert" data-testid="w4-unavailable">
+          <p className="text-sm font-medium text-foreground flex items-start gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-warning" />
+            <span>Your W-4 recommendation isn&apos;t available right now.</span>
+          </p>
+          <p className="text-xs text-muted-foreground">
+            Some of your saved records couldn&apos;t be loaded, so no amount is shown. Don&apos;t change your W-4 until this loads.
+          </p>
+          <Button size="sm" variant="outline" onClick={() => retry()} data-testid="w4-retry">
+            Try again
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
 
   // Never show an amount built from a partial set of saved inputs.
   if (isCalculating) {
@@ -827,7 +851,7 @@ export default function W4PaycheckAdjustmentCard() {
               recommendation will update — don&apos;t change your W-4 until then.
             </p>
             <Button asChild size="sm" variant="outline">
-              <Link to="/taxes#payment-history" data-testid="w4-classify-payments-link">
+              <Link to={reviewPaymentsPath(w4TaxYear)} data-testid="w4-classify-payments-link">
                 Review payments
               </Link>
             </Button>
@@ -851,6 +875,9 @@ export default function W4PaycheckAdjustmentCard() {
             {employerRecs.map(({ row: r, perPaycheck, annualForEmployer, change }) => {
               const slug = employerSlug(r.company);
               const onTrack = change.direction === "none";
+              // No eligible paycheck left this year: there is nothing to
+              // enter per paycheck, so no Step 4(c) amount is issued.
+              const noPaychecksLeft = !(Number(r.remainingPaychecks) > 0);
               return (
                 <Card key={`hero-${r.streamId}`} data-testid={`w4-hero-card-${slug}`}>
                   <CardContent className="p-4 space-y-4">
@@ -893,7 +920,22 @@ export default function W4PaycheckAdjustmentCard() {
                       }}
                     />
 
+                    {noPaychecksLeft && (
+                      <div
+                        className="rounded-lg border border-border bg-muted/30 p-3"
+                        data-testid={`w4-no-paychecks-${slug}`}
+                      >
+                        <p className="text-sm font-semibold text-foreground">No paychecks left this year</p>
+                        <p className="text-xs text-muted-foreground mt-0.5">
+                          {(r as any).plannerVerifiedZero
+                            ? "Your Income Planner has no remaining paychecks for this employer this year, so there is no per-paycheck W-4 amount."
+                            : "There is no per-paycheck W-4 amount for this employer."}
+                        </p>
+                      </div>
+                    )}
+
                     {/* Recommendation + adjustment */}
+                    {!noPaychecksLeft && (<>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="rounded-lg border border-border bg-muted/30 p-3">
                         <p className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
@@ -1007,6 +1049,7 @@ export default function W4PaycheckAdjustmentCard() {
                         {fmt(annualForEmployer)} extra this year.
                       </p>
                     )}
+                    </>)}
                     {capacityByEmployer.get(r.streamId) && capacityByEmployer.get(r.streamId) !== "ok" && (
                       <p
                         className="text-xs text-foreground rounded-md border border-warning/40 bg-warning/10 p-2"

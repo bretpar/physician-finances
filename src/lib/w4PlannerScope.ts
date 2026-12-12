@@ -32,6 +32,12 @@ export interface RemainingPaychecks {
   overridden: boolean;
   /** True when the Planner's scheduled paychecks decide the count. */
   plannerAuthoritative: boolean;
+  /**
+   * True when the employer HAS a Planner schedule and it holds no eligible
+   * paycheck in the tax year (for example every remaining one was moved into
+   * next year). A known zero — not a missing schedule.
+   */
+  verifiedZero: boolean;
 }
 
 /**
@@ -39,8 +45,11 @@ export interface RemainingPaychecks {
  *
  * A Planner stream with at least ONE scheduled, year-scoped paycheck is
  * authoritative — a single remaining paycheck is never replaced by a
- * frequency-derived estimate. An explicit user override always wins and is
- * reported as such, next to the calculated value it replaces.
+ * frequency-derived estimate. A Planner schedule with NO eligible paycheck
+ * left in the year is a verified zero and is kept as zero; history and pay
+ * frequency are fallbacks only for employers with no Planner schedule at all.
+ * An explicit user override always wins and is reported as such, next to the
+ * calculated value it replaces.
  */
 export function resolveRemainingPaychecks(input: {
   /** User override from Settings; null/undefined = none. */
@@ -48,7 +57,7 @@ export function resolveRemainingPaychecks(input: {
   /** Year-scoped active Planner paychecks for this employer. */
   plannerPaychecks: number;
   plannerGross: number;
-  /** False for employers known only from history or Settings. */
+  /** False for employers known only from history or Settings (schedule unavailable). */
   hasPlannerStream: boolean;
   lastPaycheckDate: string | null;
   hasSavedFrequency: boolean;
@@ -56,7 +65,8 @@ export function resolveRemainingPaychecks(input: {
   fromFrequency: () => number;
 }): RemainingPaychecks {
   const planner = Math.max(0, Math.floor(Number(input.plannerPaychecks) || 0));
-  const plannerAuthoritative = input.hasPlannerStream && planner >= 1 && Number(input.plannerGross) > 0;
+  const verifiedZero = input.hasPlannerStream && planner === 0;
+  const plannerAuthoritative = verifiedZero || (input.hasPlannerStream && planner >= 1 && Number(input.plannerGross) > 0);
   let calculated: number;
   let calculatedSource: RemainingPaychecksSource;
   if (plannerAuthoritative) { calculated = planner; calculatedSource = "planner"; }
@@ -71,5 +81,6 @@ export function resolveRemainingPaychecks(input: {
     calculatedSource,
     overridden,
     plannerAuthoritative,
+    verifiedZero,
   };
 }

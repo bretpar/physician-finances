@@ -72,6 +72,9 @@ interface CompanyContextValue {
   removeCompany: (id: string) => Promise<void>;
   mergeCompanies: (primaryId: string, duplicateIds: string[]) => Promise<void>;
   loading: boolean;
+  /** The latest company or closure request failed — settings are unknown, not empty. */
+  loadFailed: boolean;
+  reload: () => Promise<void>;
   refreshIncomeCounts: () => Promise<void>;
   /** All closure periods for visible companies (history included). */
   closurePeriods: ClosurePeriod[];
@@ -91,6 +94,8 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
   const [companies, setCompanies] = useState<Company[]>([]);
   const [incomeCountByCompanyName, setIncomeCountByCompanyName] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
+  const [companiesFailed, setCompaniesFailed] = useState(false);
+  const [closuresFailed, setClosuresFailed] = useState(false);
   const [closurePeriods, setClosurePeriods] = useState<ClosurePeriod[]>([]);
 
   const loadClosures = useCallback(async () => {
@@ -99,7 +104,8 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
       .from("company_closure_periods")
       .select("id, company_id, closed_on, reopened_on")
       .order("closed_on");
-    if (error) { console.error("Failed to load company closures", error); return; }
+    if (error) { console.error("Failed to load company closures", error); setClosuresFailed(true); return; }
+    setClosuresFailed(false);
     setClosurePeriods((data || []).map((r: any) => ({
       id: r.id, companyId: r.company_id, closedOn: r.closed_on, reopenedOn: r.reopened_on ?? null,
     })));
@@ -121,9 +127,11 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
 
     if (error) {
       console.error("Failed to load companies", error);
+      setCompaniesFailed(true);
       setLoading(false);
       return;
     }
+    setCompaniesFailed(false);
 
     setCompanies(
       (data || []).map((c: any) => ({
@@ -281,7 +289,7 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
   }, [companies, loadCompanies, refreshIncomeCounts]);
 
   return (
-    <CompanyContext.Provider value={{ companies, incomeCountByCompanyName, addCompany, updateCompany, removeCompany, mergeCompanies, loading, refreshIncomeCounts, closurePeriods, closedCompanyIds, closureLookup, closeCompany, reopenCompany }}>
+    <CompanyContext.Provider value={{ companies, incomeCountByCompanyName, addCompany, updateCompany, removeCompany, mergeCompanies, loading, loadFailed: companiesFailed || closuresFailed, reload: async () => { await Promise.all([loadCompanies(), loadClosures()]); }, refreshIncomeCounts, closurePeriods, closedCompanyIds, closureLookup, closeCompany, reopenCompany }}>
       {children}
     </CompanyContext.Provider>
   );

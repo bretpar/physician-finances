@@ -78,3 +78,77 @@ export function decideW2PaycheckRecDisplay(
     rightLabel: "Extra per paycheck",
   };
 }
+
+
+/** Readiness shared with the W-4 Calculator (`useW4Calculation().status`). */
+export type W4GuideStatus = "calculating" | "unavailable" | "provisional" | "ready";
+
+export interface W4GuideEmployerAmount {
+  employer: string;
+  perPaycheck: number;
+  remainingPaychecks: number;
+}
+
+export type W2PaycheckGuide =
+  | { kind: "calculating" }
+  | { kind: "unavailable" }
+  | { kind: "provisional"; excludedUnclassifiedPayments: number }
+  /** One employer's own amount (or the household "on track" message). */
+  | { kind: "single"; display: W2PaycheckRecDisplay }
+  /** The selected employer has no eligible paycheck left this year. */
+  | { kind: "no_paychecks"; employer: string | null }
+  /** No single employer applies: each employer's own amount, never a sum. */
+  | { kind: "by_employer"; reason: "none_selected" | "not_found"; employers: W4GuideEmployerAmount[] };
+
+/**
+ * What the Income paycheck guide may say under the annual W-4 method.
+ *
+ * Same safeguards as the W-4 Calculator: nothing while inputs load, an
+ * unavailable state when a request failed, no amount while payments are
+ * unclassified. A Step 4(c) amount belongs to ONE employer — amounts for
+ * different employers are listed separately and never added together.
+ */
+export function resolveW2PaycheckGuide(input: {
+  method: W2PaycheckRecMethod;
+  isW2: boolean;
+  status: W4GuideStatus;
+  signedAnnualGap: number;
+  excludedUnclassifiedPayments?: number;
+  /** Employer chosen on the paycheck form ("" when none). */
+  employerName: string;
+  /** Employers with at least one eligible paycheck left. */
+  allocations: ReadonlyArray<{ company?: string | null; employerName?: string | null; step4cPerPaycheck?: number; remainingPaychecks?: number }>;
+  /** Every W-2 employer the calculation knows, including ones with no paychecks left. */
+  rows: ReadonlyArray<{ company?: string | null; remainingPaychecks?: number }>;
+  normalize: (name: string) => string;
+}): W2PaycheckGuide | null {
+  if (!input.isW2 || input.method === "paycheck_target") return null;
+  if (input.status === "unavailable") return { kind: "unavailable" };
+  if (input.status === "calculating") return { kind: "calculating" };
+  if (input.status === "provisional") {
+    return { kind: "provisional", excludedUnclassifiedPayments: Number(input.excludedUnclassifiedPayments) || 0 };
+  }
+  const base = { method: input.method, isW2: true, signedAnnualGap: input.signedAnnualGap };
+  if (input.signedAnnualGap <= 0) {
+    return { kind: "single", display: decideW2PaycheckRecDisplay({ ...base, extraPerPaycheck: 0 })! };
+  }
+  const nameOf = (a: { company?: string | null; employerName?: string | null }) => String(a.employerName ?? a.company ?? "");
+  const key = input.normalize(input.employerName || "");
+  if (key) {
+    const match = input.allocations.find((a) => input.normalize(nameOf(a)) === key);
+    if (match) {
+      return { kind: "single", display: decideW2PaycheckRecDisplay({ ...base, extraPerPaycheck: Number(match.step4cPerPaycheck) || 0 })! };
+    }
+    const row = input.rows.find((r) => input.normalize(String(r.company ?? "")) === key);
+    if (row) return { kind: "no_paychecks", employer: String(row.company ?? input.employerName) };
+  }
+  const employers = input.allocations
+    .filter((a) => (Number(a.remainingPaychecks) || 0) > 0)
+    .map((a) => ({
+      employer: nameOf(a),
+      perPaycheck: Math.max(0, Math.round(Number(a.step4cPerPaycheck) || 0)),
+      remainingPaychecks: Math.max(0, Math.floor(Number(a.remainingPaychecks) || 0)),
+    }));
+  if (employers.length === 0) return { kind: "no_paychecks", employer: null };
+  return { kind: "by_employer", reason: key ? "not_found" : "none_selected", employers };
+}

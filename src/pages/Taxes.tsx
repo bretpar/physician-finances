@@ -51,7 +51,8 @@ import { normalizeFilingType } from "@/lib/filingTypes";
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
 import { selectW4SummaryPresentation } from "@/lib/w4SummaryPresentation";
-import { useFinancialYear, defaultQuarterForYear, financialYearOptions, FINANCIAL_YEAR_POSITION_LABEL } from "@/lib/financialYearStore";
+import { reviewYearFromSearch, REVIEW_YEAR_PARAM } from "@/lib/reviewPaymentsLink";
+import { setSelectedFinancialYear, useFinancialYear, defaultQuarterForYear, financialYearOptions, FINANCIAL_YEAR_POSITION_LABEL } from "@/lib/financialYearStore";
 import { getCurrentQuarter } from "@/lib/quarters";
 import { paymentAppliesToTaxYear } from "@/lib/taxPaymentYear";
 import { defaultPaymentApplication } from "@/lib/taxPaymentApplication";
@@ -167,6 +168,35 @@ export default function Taxes() {
       });
     }
   }, [location.hash, accessibleTabs]);
+
+  // "Review payments" names the tax year its warning is about: open that
+  // year's payment list whatever year the header had selected.
+  useEffect(() => {
+    const reviewYear = reviewYearFromSearch(location.search);
+    if (reviewYear == null) return;
+    setSelectedFinancialYear(reviewYear);
+    setActiveTab("overview");
+    setPendingScrollId("payment-history");
+    const params = new URLSearchParams(location.search);
+    params.delete(REVIEW_YEAR_PARAM);
+    const rest = params.toString();
+    navigate({ pathname: location.pathname, search: rest ? `?${rest}` : "", hash: location.hash }, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.search]);
+
+  // The year switch can briefly show the loading state, so scroll once the
+  // payment list is actually on the page.
+  const [pendingScrollId, setPendingScrollId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!pendingScrollId || isLoading || activeTab !== "overview") return;
+    const frame = requestAnimationFrame(() => {
+      const el = document.getElementById(pendingScrollId);
+      if (!el) return;
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      setPendingScrollId(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [pendingScrollId, isLoading, activeTab, selectedYear]);
 
   // Prefill the Log Payment dialog when navigated from the Dashboard
   // callout (e.g. /taxes?logPayment=Q2&amount=15000&year=2026#quarterly-estimator).

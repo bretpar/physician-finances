@@ -14,7 +14,7 @@ import { currentTaxYear } from "@/lib/taxYearContext";
  */
 import { closureWindowForYear } from "@/lib/companyClosure";
 import { getTodayLocalDateString } from "@/lib/localDate";
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { useTaxEstimate } from "@/hooks/useTaxEstimate";
 import { useTaxSettings, useUpdateTaxSettings } from "@/hooks/useTaxSettings";
 import { useTaxPayments } from "@/hooks/useTaxPayments";
@@ -127,14 +127,23 @@ export interface W4CalculationResult {
   isCalculating: boolean;
   /** True when payments applied to this year are not yet marked Federal or State. */
   provisional: boolean;
-  /** False while calculating or provisional: W-4 instructions must not be shown as final. */
+  /** False while calculating, unavailable or provisional: W-4 instructions must not be shown as final. */
   actionable: boolean;
+  /** A saved input failed to load: no recommendation, show unavailable + retry. */
+  unavailable: boolean;
+  /** One readiness state shared by the W-4 Calculator and the Income paycheck guide. */
+  status: "calculating" | "unavailable" | "provisional" | "ready";
+  /** Re-request the inputs that failed. */
+  retry: () => void;
+  /** Tax year this calculation (and its payment warning) is about. */
+  taxYear: number;
 }
 
 
 export function useW4Calculation(): W4CalculationResult {
-  const { actualEstimate, currentPaceEstimate, forecastEstimate, forecastDebug, actualDebug, currentPaceDebug, isLoading: estimateLoading } = useTaxEstimate({ taxYear: currentTaxYear() });
+  const { actualEstimate, currentPaceEstimate, forecastEstimate, forecastDebug, actualDebug, currentPaceDebug, isLoading: estimateLoading, inputsFailed, inputsRefreshing, retryInputs } = useTaxEstimate({ taxYear: currentTaxYear() });
   const taxYear = currentTaxYear();
+  const settledRef = useRef<W4CalculationResult | null>(null);
   const { data: settings, isLoading: settingsLoading } = useTaxSettings();
   const updateSettings = useUpdateTaxSettings();
   const { data: taxPayments, isLoading: paymentsLoading } = useTaxPayments();
@@ -149,6 +158,9 @@ export function useW4Calculation(): W4CalculationResult {
   const isCalculating = !!(estimateLoading || settingsLoading || paymentsLoading || streamsLoading || bonusesLoading
     || overridesLoading || conversionsLoading || incomeLoading || transactionsLoading
     || (companiesLoading && companies.length === 0));
+  // Every query above is also an input of the estimate, so its readiness
+  // covers them: a failed request is "unknown", never zero.
+  const unavailable = !!inputsFailed;
 
   // The annual estimate selected by the user's withholding method. Single
   // source for BOTH the canonical allocation and every rate below.
@@ -442,7 +454,7 @@ export function useW4Calculation(): W4CalculationResult {
         override: settings?.remainingOverride,
         plannerPaychecks: detectedPaychecks,
         plannerGross: r.remainingGross,
-        hasPlannerStream: !isYtdFallback,
+        hasPlannerStream: !isYtdFallback && Array.isArray((r as any).streamIds) && (r as any).streamIds.length > 0,
         lastPaycheckDate: r.lastPaycheckDate,
         hasSavedFrequency: !!settings?.payFrequency,
         fromLastPaycheckDate: () => paychecksFromLastDate(frequency, r.lastPaycheckDate as string),
@@ -530,7 +542,9 @@ export function useW4Calculation(): W4CalculationResult {
           || (Number((r as any).__ytdWithheldTotal) || ytd.withheld || 0) > 0
           || detectedPaychecks > 0,
         hasFutureProjection:
-          hasSavedFutureSettings || hasStreamProjection || remainingGross > 0,
+          hasSavedFutureSettings || hasStreamProjection || remainingGross > 0 || paycheckCount.verifiedZero,
+        // Planner schedule exists and holds no eligible paycheck this year.
+        plannerVerifiedZero: paycheckCount.verifiedZero,
         hasStreamProjection,
         settingsOnlyFuture: hasSavedFutureSettings && !hasStreamProjection,
         hasRecurringPlannerStream,
@@ -729,7 +743,8 @@ export function useW4Calculation(): W4CalculationResult {
   );
 
 
-  return {
+  const unclassified = paymentsByJurisdiction.unknown > 0.005;
+  const result: W4CalculationResult = {
     effectiveRows,
     allocations,
     employerW4Recommendations,
@@ -767,7 +782,22 @@ export function useW4Calculation(): W4CalculationResult {
     requiredFutureW2Withholding,
     hasNonW2Income,
     isCalculating,
-    provisional: !isCalculating && paymentsByJurisdiction.unknown > 0.005,
-    actionable: !isCalculating && !(paymentsByJurisdiction.unknown > 0.005),
+    provisional: !isCalculating && !unavailable && unclassified,
+    actionable: !isCalculating && !unavailable && !unclassified,
+    unavailable,
+    status: unavailable ? "unavailable" : isCalculating ? "calculating" : unclassified ? "provisional" : "ready",
+    retry: retryInputs,
+    taxYear,
   };
+
+  // Background refresh: related records are re-read one request at a time, so
+  // a calculation made halfway through mixes new and old inputs. Keep the last
+  // fully loaded result until every request has returned successfully.
+  const settled = !isCalculating && !unavailable && !inputsRefreshing;
+  if (settled) settledRef.current = result;
+  else if (unavailable) settledRef.current = null;
+  if (inputsRefreshing && !unavailable && !isCalculating && settledRef.current && settledRef.current.taxYear === taxYear) {
+    return { ...settledRef.current, setFundBusinessTaxThroughPayroll, setCountPlannedNonW2Reserves: handleToggleChange, retry: retryInputs };
+  }
+  return result;
 }
