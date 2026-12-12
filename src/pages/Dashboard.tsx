@@ -16,7 +16,7 @@ import { useW4Calculation } from "@/hooks/useW4Calculation";
 import { useTaxPayments } from "@/hooks/useTaxPayments";
 import { useTaxSavings } from "@/hooks/useTaxSavings";
 import { useCompanies } from "@/contexts/CompanyContext";
-import { useProjectedStreams, useProjectedBonuses, generateProjectedPaychecks, getMonthlyPlannerBreakdown, useStreamOverrides, usePlannerConversions, fsaConfigsByStream } from "@/hooks/useProjectedIncome";
+import { useProjectedStreams, useProjectedBonuses, generateYearScopedProjectedPaychecks, getMonthlyPlannerBreakdown, useStreamOverrides, usePlannerConversions, fsaConfigsByStream } from "@/hooks/useProjectedIncome";
 import { employerMatchFormulaByStream } from "@/lib/employerMatchPaycheck";
 import QuarterlyTracker from "@/components/dashboard/QuarterlyTracker";
 import { usePlaidItems, useSyncTransactions } from "@/hooks/usePlaid";
@@ -147,7 +147,7 @@ export default function Dashboard() {
   // Income Planner accordion. Without these, converted/skipped/matched
   // occurrences fall back to "active" and inflate chart Planned totals.
   const projectedPaychecks = useMemo(
-    () => generateProjectedPaychecks(
+    () => generateYearScopedProjectedPaychecks(
       streams || [],
       bonuses || [],
       incomeEntries,

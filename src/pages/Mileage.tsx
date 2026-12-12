@@ -64,7 +64,7 @@ import { useTaxEstimate } from "@/hooks/useTaxEstimate";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
 import {
   useProjectedStreams, useProjectedBonuses, useStreamOverrides, usePlannerConversionsFull,
-  generateProjectedPaychecks,
+  generateYearScopedProjectedPaychecks,
 } from "@/hooks/useProjectedIncome";
 import { computeRetirementRoomView } from "@/lib/retirementRoomView";
 import { aggregatePlannedBusinessExpenses } from "@/lib/plannedBusinessExpenses";
@@ -342,7 +342,7 @@ export default function Mileage() {
   const plannerOccurrences = useMemo(() => {
     if (!hasPlannerAccess || !plannerStreams) return [];
     try {
-      return generateProjectedPaychecks(
+      return generateYearScopedProjectedPaychecks(
         plannerStreams,
         plannerBonuses || [],
         incomeEntries || [],

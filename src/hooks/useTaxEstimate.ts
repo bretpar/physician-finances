@@ -1381,9 +1381,21 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       for (const p of projectedPaychecks) {
         if (p.matchStatus !== "active") continue;
         const stream = streamById.get(p.streamId);
-        if (normalizeFilingType(stream?.company_type || p.streamCompanyType) !== "w2") continue;
+        // S-corporation owner wages are W-2 wages of that corporation.
+        const projectedFiling = normalizeFilingType(stream?.company_type || p.streamCompanyType);
+        if (projectedFiling !== "w2" && projectedFiling !== "scorp_w2") continue;
         medicareEmployer(employerKey(stream?.source_id, stream?.company)).projectedWages +=
           Math.max(0, p.grossAmount - getProjectedTotals([p], streams || [], companies).section125Deductions);
+      }
+      // Employers forecast from Settings only (no Planner stream): the same
+      // remaining wages the household liability already counts. Companies with
+      // an active W-2 stream are excluded upstream, so nothing is counted twice.
+      for (const c of savedW2Addon.perCompany) {
+        medicareEmployer(employerKey(c.companyId, c.companyName)).projectedWages += Math.max(0, c.futureGross);
+      }
+      for (const row of onboardingForecast) {
+        if (row.bucket !== "w2") continue;
+        medicareEmployer(employerKey(row.companyId, row.companyName)).projectedWages += Math.max(0, row.historical);
       }
       const additionalMedicareWithholding = computeAdditionalMedicareWithholding([...medicareEmployers.values()]);
 

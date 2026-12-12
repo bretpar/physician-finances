@@ -31,7 +31,7 @@ import {
   useProjectedBonuses,
   useStreamOverrides,
   usePlannerConversions,
-  generateProjectedPaychecks,
+  generateYearScopedProjectedPaychecks,
   fsaConfigsByStream,
 } from "@/hooks/useProjectedIncome";
 import type { QuarterRecommendationInput } from "@/lib/quarterRecommendation";
@@ -158,7 +158,8 @@ export function useQuarterRecommendationInput(
         },
         excludeTransactionId,
         (matching) =>
-          generateProjectedPaychecks(
+          // Year decided by each occurrence's final date after overrides.
+          generateYearScopedProjectedPaychecks(
             streams || [],
             bonuses || [],
             matching.incomeEntries,
