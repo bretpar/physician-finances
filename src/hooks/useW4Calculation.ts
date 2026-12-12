@@ -19,7 +19,7 @@ import { useTaxEstimate } from "@/hooks/useTaxEstimate";
 import { useTaxSettings, useUpdateTaxSettings } from "@/hooks/useTaxSettings";
 import { useTaxPayments } from "@/hooks/useTaxPayments";
 import { buildPaymentsByJurisdiction } from "@/lib/federalCoverage";
-import { isRemainingPlannerOccurrence, resolveRemainingPaychecks, classifyPlannerOccurrence } from "@/lib/w4PlannerScope";
+import { isRemainingPlannerOccurrence, resolveRemainingPaychecks, classifyPlannerOccurrence, type UnresolvedPlannerOccurrence } from "@/lib/w4PlannerScope";
 import { useCompanies } from "@/contexts/CompanyContext";
 import {
   useProjectedStreams,
@@ -75,6 +75,8 @@ function isW2Stream(s: ProjectedIncomeStream): boolean {
 
 export interface W4CalculationResult {
   effectiveRows: any[];
+  /** Planned paychecks this year that still need a record, a confirmed match or a skip. Display only. */
+  unresolvedOccurrences: UnresolvedPlannerOccurrence[];
   allocations: Allocation[];
   signedAnnualGap: number;
   remainingW4Gap: number;
@@ -311,6 +313,7 @@ export function useW4Calculation(): W4CalculationResult {
       let awaitingRecordPaychecks = 0;
       let awaitingRecordGross = 0;
       let receivedUnconfirmedPaychecks = 0;
+      const unresolvedOccurrences: UnresolvedPlannerOccurrence[] = [];
       for (const p of allProjected) {
         if (!includedSet.has(p.streamId)) continue;
         const state = classifyPlannerOccurrence(p, taxYear);
@@ -320,9 +323,23 @@ export function useW4Calculation(): W4CalculationResult {
         } else if (state === "received_unconfirmed") {
           receivedUnconfirmedPaychecks += 1;
         }
+        if (state === "awaiting_record" || state === "received_unconfirmed") {
+          unresolvedOccurrences.push({
+            streamId: p.streamId,
+            date: p.date,
+            employer: g.company || p.label,
+            grossAmount: Number(p.grossAmount || 0),
+            state,
+            isBonus: p.type === "bonus",
+            suggestedIncomeId: p.suggestedIncomeId,
+            suggestedTransactionId: p.suggestedTransactionId,
+            suggestedBucket: p.suggestedBucket,
+          });
+        }
       }
 
       return {
+        unresolvedOccurrences,
         awaitingRecordPaychecks,
         awaitingRecordGross,
         receivedUnconfirmedPaychecks,
@@ -773,6 +790,9 @@ export function useW4Calculation(): W4CalculationResult {
   const unclassified = paymentsByJurisdiction.unknown > 0.005;
   const result: W4CalculationResult = {
     effectiveRows,
+    unresolvedOccurrences: sourceRows
+      .flatMap((r) => ((r as any).unresolvedOccurrences as UnresolvedPlannerOccurrence[] | undefined) || [])
+      .sort((x, y) => x.date.localeCompare(y.date)),
     allocations,
     employerW4Recommendations,
     signedAnnualGap,

@@ -697,15 +697,36 @@ export default function ProjectedIncome() {
         el.scrollIntoView({ behavior: "smooth", block: "center" });
       }
       // Clear the query param so the highlight is a one-shot.
-      const next = new URLSearchParams(searchParams);
-      next.delete("highlight");
-      setSearchParams(next, { replace: true });
+      setSearchParams((prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete("highlight");
+        return next;
+      }, { replace: true });
     }, 300);
     // Fade the highlight after a few seconds.
     const t2 = setTimeout(() => setHighlightKey(null), 3500);
     return () => { clearTimeout(t); clearTimeout(t2); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams.get("highlight")]);
+
+  // Deep-link from the unresolved-paycheck review: ?resolve=<streamId>:<date>:<record|reschedule>
+  // opens this page's own record / edit dialog for that one occurrence.
+  const resolveParam = searchParams.get("resolve");
+  useEffect(() => {
+    if (!resolveParam) return;
+    const [streamId, date, action] = resolveParam.split(":");
+    const entry = projectedPaychecks.find((p) => p.streamId === streamId && p.date === date);
+    if (!entry) return; // Planner still loading — retried when the occurrences arrive.
+    const stillOpen = entry.matchStatus === "past_due" || entry.matchStatus === "active" || entry.matchStatus === "suggested";
+    if (stillOpen && entry.type === "paycheck" && action === "reschedule") openOverrideEdit(entry);
+    else if (stillOpen && action === "record" && entry.matchStatus !== "suggested") openConvert(entry);
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete("resolve");
+      return next;
+    }, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resolveParam, projectedPaychecks]);
 
   // Deep-link from the notification center: /projected-income?add=1 opens the
   // Add Planned Income form directly. Display-only routing.

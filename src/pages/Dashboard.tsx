@@ -252,7 +252,7 @@ export default function Dashboard() {
   // and Tax Overview cannot drift on `recommendedPaymentToMake`.
   const sharedQrInput = useQuarterRecommendationInput();
   const duePaymentInput = useQuarterRecommendationInput({ taxYear: activePayment.year });
-  const { employerW4Recommendations, actionable: w4Actionable, effectiveRows: w4Rows, projectedHouseholdGross: w4HouseholdGross, status: w4Status } = useW4Calculation();
+  const { employerW4Recommendations, actionable: w4Actionable, effectiveRows: w4Rows, unresolvedOccurrences: w4Unresolved, projectedHouseholdGross: w4HouseholdGross, status: w4Status } = useW4Calculation();
   const w4Summary = selectW4SummaryPresentation(
     // Per-paycheck W-4 changes only exist for the running year.
     isCurrentYearView && w4Actionable !== false ? employerW4Recommendations : [],
@@ -442,7 +442,7 @@ export default function Dashboard() {
 
       {/* Planned paychecks past their date with nothing recorded: the forecast may be low. */}
       {isCurrentYearView && (w4Status === "ready" || w4Status === "provisional") && (
-        <UnresolvedPaychecksNote rows={w4Rows as any[]} projectedHouseholdGross={w4HouseholdGross} />
+        <UnresolvedPaychecksNote rows={w4Rows as any[]} occurrences={w4Unresolved} projectedHouseholdGross={w4HouseholdGross} />
       )}
 
       <div data-testid="dashboard-summary">

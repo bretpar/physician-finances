@@ -280,7 +280,7 @@ export default function Taxes() {
   // Shared input builder — keeps Tax Overview QuarterlyTracker aligned with
   // the Dashboard Q-payment callout. See useQuarterRecommendationInput.
   const sharedQrInput = useQuarterRecommendationInput();
-  const { employerW4Recommendations, actionable: w4Actionable, effectiveRows: w4Rows, projectedHouseholdGross: w4HouseholdGross, status: w4Status } = useW4Calculation();
+  const { employerW4Recommendations, actionable: w4Actionable, effectiveRows: w4Rows, unresolvedOccurrences: w4Unresolved, projectedHouseholdGross: w4HouseholdGross, status: w4Status } = useW4Calculation();
   const w4Summary = selectW4SummaryPresentation(
     // No per-paycheck W-4 change while calculating or while payments are unmarked.
     taxMode === "forecast" && isCurrentYearView && w4Actionable !== false ? employerW4Recommendations : [],
@@ -414,7 +414,7 @@ export default function Taxes() {
         <TabsContent value="overview" className="space-y-6 mt-0">
           {/* Planned paychecks past their date with nothing recorded: the forecast may be low. */}
           {isCurrentYearView && (w4Status === "ready" || w4Status === "provisional") && (
-            <UnresolvedPaychecksNote rows={w4Rows as any[]} projectedHouseholdGross={w4HouseholdGross} />
+            <UnresolvedPaychecksNote rows={w4Rows as any[]} occurrences={w4Unresolved} projectedHouseholdGross={w4HouseholdGross} />
           )}
       <IncomeLinkIssuesBanner issues={linkIssues} />
       <InvestmentIncompleteNotice />

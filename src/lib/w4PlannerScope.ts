@@ -165,3 +165,17 @@ export function summarizeUnresolvedPaychecks(
     material,
   };
 }
+
+/** One planned paycheck the user still has to record, match, reschedule or skip. */
+export interface UnresolvedPlannerOccurrence {
+  streamId: string;
+  /** Final (displayed) pay date, after any date change. */
+  date: string;
+  employer: string;
+  grossAmount: number;
+  state: "awaiting_record" | "received_unconfirmed";
+  isBonus: boolean;
+  suggestedIncomeId?: string;
+  suggestedTransactionId?: string;
+  suggestedBucket?: "personal" | "business";
+}
