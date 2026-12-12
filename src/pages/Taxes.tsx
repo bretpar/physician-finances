@@ -56,6 +56,8 @@ import { getCurrentQuarter } from "@/lib/quarters";
 import { paymentAppliesToTaxYear } from "@/lib/taxPaymentYear";
 import { defaultPaymentApplication } from "@/lib/taxPaymentApplication";
 import SafeHarborCard from "@/components/tax/SafeHarborCard";
+import { buildFederalCoverage, buildPaymentsByJurisdiction, unreviewedDraftFederalWithholding, PAYMENT_JURISDICTION_LABEL, type PaymentJurisdiction } from "@/lib/federalCoverage";
+import { localToday } from "@/lib/taxYearContext";
 
 const fmt = (n: number) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(n);
@@ -110,6 +112,8 @@ export default function Taxes() {
   const [paymentQuarter, setPaymentQuarter] = useState("Q1");
   /** Tax year the payment is applied to — explicit, never inferred on save. */
   const [paymentAppliedYear, setPaymentAppliedYear] = useState<number>(selectedYear);
+  /** Empty until chosen: a new payment is never classified for the user. */
+  const [paymentJurisdiction, setPaymentJurisdiction] = useState<PaymentJurisdiction | "">("");
   const [paymentNotes, setPaymentNotes] = useState("");
   const [paymentDeleteId, setPaymentDeleteId] = useState<string | null>(null);
 
@@ -261,6 +265,17 @@ export default function Taxes() {
   // Payments are listed under the tax year they are applied to.
   const yearPayments = useMemo(() => payments.filter((p) => paymentAppliesToTaxYear(p, selectedYear)), [payments, selectedYear]);
   const otherYearPaymentCount = payments.length - yearPayments.length;
+  // Actual federal coverage for the safe-harbor check: reviewed recorded
+  // federal withholding + payments marked Federal, through today.
+  const federalCoverage = useMemo(() => {
+    const today = localToday();
+    return buildFederalCoverage({
+      actualFederalWithheld: Number(actualDebug?.actualFederalWithheld || 0),
+      unreviewedDraftFederalWithheld: unreviewedDraftFederalWithholding([...(incomeEntries || []), ...(personalEntries || [])] as any[], selectedYear, today),
+      payments: buildPaymentsByJurisdiction(payments, selectedYear, today),
+      projectedFederalWithheld: yearPosition === "past" ? 0 : Number(forecastDebug?.projectedFederalWithheld || 0),
+    });
+  }, [actualDebug, forecastDebug, incomeEntries, personalEntries, payments, selectedYear, yearPosition]);
 
   const resetSavingsForm = () => { setSavingsDate(new Date()); setSavingsAmount(""); setSavingsSource("manual"); setSavingsNotes(""); setSavingsEditId(null); };
   const resetPaymentForm = () => {
@@ -273,6 +288,7 @@ export default function Taxes() {
     setPaymentQuarter(`Q${next.quarter}`);
     setPaymentAppliedYear(next.year);
     setPaymentNotes("");
+    setPaymentJurisdiction("");
     setPaymentEditId(null);
   };
 
@@ -289,7 +305,7 @@ export default function Taxes() {
 
   const handlePaymentSubmit = () => {
     const amt = Number(paymentAmount);
-    if (!amt || amt <= 0) return;
+    if (!amt || amt <= 0 || !paymentJurisdiction) return;
     // Applied quarter and year are saved explicitly on create and on edit; the
     // payment date is kept as entered and never decides the tax year.
     const payload = {
@@ -298,6 +314,7 @@ export default function Taxes() {
       quarter: paymentQuarter,
       applied_quarter: paymentQuarter,
       applied_tax_year: paymentAppliedYear,
+      jurisdiction: paymentJurisdiction,
       notes: paymentNotes,
     };
     if (paymentEditId) {
@@ -562,7 +579,7 @@ export default function Taxes() {
         <SafeHarborCard
           taxYear={selectedYear}
           currentYearFederalTax={Math.max(0, (e.federalTax || 0) + (e.seTax?.total || 0) + (e.niit || 0))}
-          federalPaid={Math.max(0, (e.federalWithheld || 0) + (debug.estimatedPaymentsMade || 0))}
+          coverage={federalCoverage}
           currentYearIsFinished={yearPosition === "past"}
         />
       )}
@@ -715,6 +732,7 @@ export default function Taxes() {
                 <TableRow>
                   <TableHead>Date</TableHead>
                   <TableHead>Applied to</TableHead>
+                  <TableHead>Paid to</TableHead>
                   <TableHead className="text-right">Amount</TableHead>
                   <TableHead>Notes</TableHead>
                   <TableHead className="w-[80px]" />
@@ -722,12 +740,13 @@ export default function Taxes() {
               </TableHeader>
               <TableBody>
                 {yearPayments.length === 0 && (
-                  <TableRow><TableCell colSpan={5} className="text-sm text-muted-foreground">No payments applied to {selectedYear}.</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={6} className="text-sm text-muted-foreground">No payments applied to {selectedYear}.</TableCell></TableRow>
                 )}
                 {yearPayments.map((p) => (
                   <TableRow key={p.id}>
                     <TableCell>{format(new Date(p.payment_date + "T00:00:00"), "MMM d, yyyy")}</TableCell>
                     <TableCell>{p.applied_quarter || p.quarter} {p.applied_tax_year}</TableCell>
+                    <TableCell className={p.jurisdiction === "unknown" ? "text-amber-700 dark:text-amber-400" : undefined}>{PAYMENT_JURISDICTION_LABEL[p.jurisdiction]}</TableCell>
                     <TableCell className="text-right font-medium">{fmt(Number(p.amount))}</TableCell>
                     <TableCell className="text-muted-foreground truncate max-w-[200px]">{p.notes}</TableCell>
                     <TableCell>
@@ -738,6 +757,7 @@ export default function Taxes() {
                           setPaymentAmount(String(p.amount));
                           setPaymentQuarter(p.applied_quarter || p.quarter);
                           setPaymentAppliedYear(p.applied_tax_year);
+                          setPaymentJurisdiction(p.jurisdiction);
                           setPaymentNotes(p.notes || "");
                           setPaymentOpen(true);
                         }}><Pencil className="h-4 w-4" /></Button>
@@ -834,10 +854,24 @@ export default function Taxes() {
               </p>
             </div>
             <div>
+              <Label>Paid to *</Label>
+              <Select value={paymentJurisdiction} onValueChange={(v) => setPaymentJurisdiction(v as PaymentJurisdiction)}>
+                <SelectTrigger aria-label="Paid to"><SelectValue placeholder="Choose federal or state" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="federal">Federal (IRS)</SelectItem>
+                  <SelectItem value="state">State</SelectItem>
+                  <SelectItem value="unknown">Not sure yet</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Only payments marked Federal count toward the federal safe-harbor check.
+              </p>
+            </div>
+            <div>
               <Label>Notes</Label>
               <Input value={paymentNotes} onChange={(ev) => setPaymentNotes(ev.target.value)} placeholder="Optional" />
             </div>
-            <Button className="w-full" onClick={handlePaymentSubmit} disabled={addPayment.isPending || updatePayment.isPending}>
+            <Button className="w-full" onClick={handlePaymentSubmit} disabled={!paymentJurisdiction || addPayment.isPending || updatePayment.isPending}>
               {paymentEditId ? "Update" : "Save"}
             </Button>
           </div>

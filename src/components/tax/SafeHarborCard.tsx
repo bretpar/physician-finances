@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useTaxSettings, useUpdateTaxSettings } from "@/hooks/useTaxSettings";
 import { computeSafeHarbor, resolvePriorYearTaxInput } from "@/lib/safeHarbor";
+import type { FederalCoverage } from "@/lib/federalCoverage";
 
 const fmt = (n: number) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(n);
@@ -17,14 +18,14 @@ const fmt = (n: number) =>
 export default function SafeHarborCard({
   taxYear,
   currentYearFederalTax,
-  federalPaid,
+  coverage,
   currentYearIsFinished,
 }: {
   taxYear: number;
   /** Federal income tax + self-employment tax + NIIT for `taxYear`. */
   currentYearFederalTax: number;
-  /** Federal withholding plus estimated payments applied to `taxYear`. */
-  federalPaid: number;
+  /** Actual federal coverage only — see buildFederalCoverage. */
+  coverage: FederalCoverage;
   currentYearIsFinished: boolean;
 }) {
   const { data: settings } = useTaxSettings();
@@ -44,7 +45,7 @@ export default function SafeHarborCard({
   const result = computeSafeHarbor({
     filingStatus: settings?.filingStatus,
     currentYearTax: currentYearFederalTax,
-    totalPaid: federalPaid,
+    totalPaid: coverage.actualFederalCoverage,
     prior,
   });
   const priorYear = taxYear - 1;
@@ -95,9 +96,34 @@ export default function SafeHarborCard({
 
         <p className="text-sm text-foreground" data-testid="safe-harbor-status">
           {result.totalMeetsRequiredAmount
-            ? `Withholding and payments for ${taxYear} (${fmt(result.totalPaid)}) reach this amount.`
-            : `Withholding and payments for ${taxYear} (${fmt(result.totalPaid)}) are ${fmt(result.shortfall)} below this amount.`}
+            ? `Recorded federal withholding and federal payments for ${taxYear} (${fmt(result.totalPaid)}) reach this amount.`
+            : `Recorded federal withholding and federal payments for ${taxYear} (${fmt(result.totalPaid)}) are ${fmt(result.shortfall)} below this amount.`}
         </p>
+
+        <div className="rounded-md border border-border p-3 text-sm space-y-1" data-testid="safe-harbor-coverage">
+          <div className="flex justify-between gap-3"><span className="text-muted-foreground">Recorded federal withholding</span><span className="tabular-nums">{fmt(coverage.actualFederalWithholding)}</span></div>
+          <div className="flex justify-between gap-3"><span className="text-muted-foreground">Federal estimated payments</span><span className="tabular-nums">{fmt(coverage.federalEstimatedPayments)}</span></div>
+          <div className="flex justify-between gap-3 font-semibold"><span>Actual federal coverage</span><span className="tabular-nums" data-testid="safe-harbor-actual-coverage">{fmt(coverage.actualFederalCoverage)}</span></div>
+          {coverage.projectedFederalWithholding > 0 && (
+            <div className="flex justify-between gap-3 pt-1 text-muted-foreground"><span>Projected federal withholding (planned, not yet received — not counted)</span><span className="tabular-nums" data-testid="safe-harbor-projected">{fmt(coverage.projectedFederalWithholding)}</span></div>
+          )}
+          {coverage.excludedStatePayments > 0 && (
+            <div className="flex justify-between gap-3 text-muted-foreground"><span>State estimated payments (not counted)</span><span className="tabular-nums">{fmt(coverage.excludedStatePayments)}</span></div>
+          )}
+          {coverage.excludedUnclassifiedPayments > 0 && (
+            <div className="flex justify-between gap-3 text-muted-foreground"><span>Payments not classified as federal or state (not counted)</span><span className="tabular-nums">{fmt(coverage.excludedUnclassifiedPayments)}</span></div>
+          )}
+          {coverage.excludedUnreviewedDraftWithholding > 0 && (
+            <div className="flex justify-between gap-3 text-muted-foreground"><span>Withholding on paychecks awaiting review (not counted)</span><span className="tabular-nums">{fmt(coverage.excludedUnreviewedDraftWithholding)}</span></div>
+          )}
+        </div>
+        {coverage.incomplete && (
+          <p className="text-sm text-amber-700 dark:text-amber-400" data-testid="safe-harbor-incomplete">
+            Federal coverage may be incomplete.
+            {coverage.excludedUnclassifiedPayments > 0 && ` ${coverage.excludedUnclassifiedCount} payment${coverage.excludedUnclassifiedCount === 1 ? "" : "s"} (${fmt(coverage.excludedUnclassifiedPayments)}) ${coverage.excludedUnclassifiedCount === 1 ? "has" : "have"} no federal or state designation — edit ${coverage.excludedUnclassifiedCount === 1 ? "it" : "them"} in the payment list below to classify.`}
+            {coverage.excludedUnreviewedDraftWithholding > 0 && " Some paychecks are still awaiting review."}
+          </p>
+        )}
 
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
@@ -119,7 +145,7 @@ export default function SafeHarborCard({
 
         <ul className="space-y-1 text-xs text-muted-foreground list-disc pl-4">
           {result.notes.map((n, i) => <li key={i}>{n}</li>)}
-          <li>Estimated payments are not recorded as federal or state separately; all payments applied to {taxYear} are counted here.</li>
+          <li>Only recorded federal withholding and payments marked Federal count here. State payments, unclassified payments, projected withholding and tax reserves do not.</li>
         </ul>
       </CardContent>
     </Card>

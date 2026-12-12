@@ -131,6 +131,10 @@ export interface TaxSummaryRows {
   reserveSaved: number;
   /** Actual estimated tax payments applied to the tax year. */
   paymentsMade: number;
+  /** Split of paymentsMade by recorded jurisdiction. */
+  paymentsFederal?: number;
+  paymentsState?: number;
+  paymentsUnclassified?: number;
   /** Liability less withholding and estimated payments. */
   remaining: number | null;
   /** Remaining balance not covered by saved reserves. */
@@ -372,7 +376,7 @@ function renderSummaryCards(doc: jsPDF, data: TaxPrepPdfInput) {
       emphasis: true,
     },
     { label: "Actual Withholding", value: fmtOrNA(data.tax.withheld) },
-    { label: "Estimated Payments Made", value: fmt(data.tax.paymentsMade) },
+    { label: "Estimated Payments Made (federal + state + not classified)", value: fmt(data.tax.paymentsMade) },
     {
       label: "Remaining Balance After Payments",
       value: fmtOrNA(data.tax.remaining),
@@ -753,7 +757,14 @@ function renderQuarterly(doc: jsPDF, data: TaxPrepPdfInput) {
     [bold("Estimated tax liability (before withholding and payments)"), boldR(fmtOrNA(data.tax.totalLiability))],
     ["Actual federal withholding", fmtOrNA(data.tax.federalWithheld ?? data.tax.withheld)],
     ...(data.tax.federalWithheld !== undefined ? [["Actual state withholding", fmtOrNA(data.tax.stateWithheld)]] : []),
-    ["Actual estimated tax payments (federal/state not recorded separately)", fmt(data.tax.paymentsMade)],
+    ["Actual estimated tax payments (federal + state + not classified)", fmt(data.tax.paymentsMade)],
+    ...(data.tax.paymentsFederal !== undefined
+      ? [
+          ["   Federal estimated payments", fmt(data.tax.paymentsFederal)],
+          ["   State estimated payments", fmt(data.tax.paymentsState ?? 0)],
+          ...((data.tax.paymentsUnclassified ?? 0) > 0 ? [["   Not classified (not counted as federal or state)", fmt(data.tax.paymentsUnclassified ?? 0)]] : []),
+        ]
+      : []),
     [bold("Estimated remaining balance after withholding and payments"), boldR(fmtOrNA(data.tax.remaining))],
     ["Tax reserves saved (set aside, not paid)", fmt(data.tax.reserveSaved)],
     [bold("Remaining funding gap after reserves"), boldR(fmtOrNA(data.tax.fundingGap))],

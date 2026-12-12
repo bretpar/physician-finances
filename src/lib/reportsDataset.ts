@@ -21,6 +21,7 @@ import { getMileageEntryDeduction } from "@/hooks/useMileage";
 import { inReportPeriod, isAwaitingActualReview } from "@/lib/reportsEligibility";
 import { applySameYearRefunds, HELD_REFUND_NOTE } from "@/lib/signedExpense";
 import { paymentAppliesToTaxYear } from "@/lib/taxPaymentYear";
+import { buildPaymentsByJurisdiction, type PaymentsByJurisdiction } from "@/lib/federalCoverage";
 
 type Row = Record<string, any>;
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -378,8 +379,12 @@ export interface ReportsTaxSummary {
   withheld: number | null;
   /** State withholding beyond the state liability — not credited against other taxes. */
   stateWithholdingNotCredited: number | null;
-  /** Estimated payments applied to the tax year. */
+  /** Estimated payments applied to the tax year — all jurisdictions combined. */
   paymentsMade: number;
+  /** Portions of paymentsMade by recorded jurisdiction (unclassified is never assumed federal). */
+  paymentsFederal: number;
+  paymentsState: number;
+  paymentsUnclassified: number;
   /** Gross liability − withholding credited − estimated payments. */
   remaining: number | null;
   /** Money set aside, not paid. */
@@ -401,13 +406,18 @@ export function buildReportsTaxSummary(args: {
     federalWithheld: number; stateWithheld: number;
   } | null;
   paymentsMade: number;
+  /** Split of paymentsMade; when omitted the whole amount is unclassified. */
+  paymentsByJurisdiction?: { federal: number; state: number; unknown: number } | null;
   reserveSaved: number;
 }): ReportsTaxSummary {
   const paymentsMade = r2(args.paymentsMade || 0);
+  const split = args.paymentsByJurisdiction;
+  const paymentsFederal = r2(split?.federal || 0), paymentsState = r2(split?.state || 0);
+  const paymentsUnclassified = split ? r2(split.unknown || 0) : paymentsMade;
   const reserveSaved = r2(args.reserveSaved || 0);
   const e = args.estimate;
   if (!e) {
-    return { available: false, totalLiability: null, federal: null, selfEmployment: null, niit: null, state: null, federalWithheld: null, stateWithheld: null, withheld: null, stateWithholdingNotCredited: null, paymentsMade, remaining: null, reserveSaved, fundingGap: null };
+    return { available: false, totalLiability: null, federal: null, selfEmployment: null, niit: null, state: null, federalWithheld: null, stateWithheld: null, withheld: null, stateWithholdingNotCredited: null, paymentsMade, paymentsFederal, paymentsState, paymentsUnclassified, remaining: null, reserveSaved, fundingGap: null };
   }
   const federal = r2(e.federalGross || 0), selfEmployment = r2(e.selfEmployment || 0), niit = r2(e.niit || 0), state = r2(e.stateGross || 0);
   const federalWithheld = r2(e.federalWithheld || 0), stateWithheld = r2(e.stateWithheld || 0);
@@ -419,7 +429,7 @@ export function buildReportsTaxSummary(args: {
   return {
     available: true, totalLiability, federal, selfEmployment, niit, state,
     federalWithheld, stateWithheld, withheld, stateWithholdingNotCredited: r2(stateWithheld - stateCredited),
-    paymentsMade, remaining, reserveSaved,
+    paymentsMade, paymentsFederal, paymentsState, paymentsUnclassified, remaining, reserveSaved,
     fundingGap: r2(Math.max(0, remaining - reserveSaved)),
   };
 }
@@ -431,8 +441,12 @@ export interface ReportsEstimatedPayments {
   /** Recorded for the year but with no quarter assigned. */
   unassignedQuarter: number;
   count: number;
+  /** Same payments split by recorded jurisdiction. */
+  byJurisdiction: PaymentsByJurisdiction;
 }
-export const PAYMENT_JURISDICTION_NOTE = "Estimated tax payments are not recorded as federal or state. The amounts shown may include either; confirm the jurisdiction of each payment before applying it.";
+/** Shown only when some recorded payments have no jurisdiction. */
+export const unclassifiedPaymentsNote = (amount: number, count: number) =>
+  `${count} recorded estimated ${count === 1 ? "payment" : "payments"} ($${amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}) ${count === 1 ? "is" : "are"} not classified as federal or state. ${count === 1 ? "It is" : "They are"} in the combined payment total but not counted as federal or state; classify ${count === 1 ? "it" : "them"} on Tax Overview before relying on a federal figure.`;
 export const HOUSEHOLD_ESTIMATE_NOTE = (company: string) => `A company filter (${company}) is selected, but the tax estimate, withholding, estimated payments and reserves are household-wide and are not limited to that company.`;
 
 /**
@@ -461,5 +475,6 @@ export function buildRecordedEstimatedPayments(payments: readonly Row[], taxYear
     total += amount; count += 1;
     if (q in byQuarter) byQuarter[q] += amount; else unassignedQuarter += amount;
   }
-  return { total: r2(total), byQuarter: { Q1: r2(byQuarter.Q1), Q2: r2(byQuarter.Q2), Q3: r2(byQuarter.Q3), Q4: r2(byQuarter.Q4) }, unassignedQuarter: r2(unassignedQuarter), count };
+  const byJurisdiction = buildPaymentsByJurisdiction(payments as any, taxYear, cutoff);
+  return { byJurisdiction, total: r2(total), byQuarter: { Q1: r2(byQuarter.Q1), Q2: r2(byQuarter.Q2), Q3: r2(byQuarter.Q3), Q4: r2(byQuarter.Q4) }, unassignedQuarter: r2(unassignedQuarter), count };
 }

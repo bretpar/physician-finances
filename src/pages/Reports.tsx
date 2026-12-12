@@ -7,7 +7,7 @@ import { useState, useMemo } from "react";
 import { useTransactions, useTransactionHistory } from "@/hooks/useTransactions";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { buildReportsDataset, buildReportsTaxSummary, buildRecordedEstimatedPayments, paymentReportCutoff, PAYMENT_JURISDICTION_NOTE, HOUSEHOLD_ESTIMATE_NOTE } from "@/lib/reportsDataset";
+import { buildReportsDataset, buildReportsTaxSummary, buildRecordedEstimatedPayments, paymentReportCutoff, unclassifiedPaymentsNote, HOUSEHOLD_ESTIMATE_NOTE } from "@/lib/reportsDataset";
 import { reportCutoff, inReportPeriod, isAwaitingActualReview } from "@/lib/reportsEligibility";
 import { getTodayLocalDateString } from "@/lib/localDate";
 import { useIncomeEntries } from "@/hooks/useIncome";
@@ -323,9 +323,10 @@ export default function Reports() {
           }
         : null,
       paymentsMade,
+      paymentsByJurisdiction: recordedPayments.byJurisdiction,
       reserveSaved,
     });
-  }, [actualEstimate, actualDebug, taxYearNum, cutoff, recordedPayments.total, taxSavings]);
+  }, [actualEstimate, actualDebug, taxYearNum, cutoff, recordedPayments, taxSavings]);
 
   // ──── Quarterly (Section 5) ────
   const quarterly = useMemo(() => {
@@ -369,7 +370,7 @@ export default function Reports() {
 
   // Disclosures shown identically in the preview, PDF and CSV.
   const taxDisclosures = useMemo(() => [
-    ...(recordedPayments.count > 0 ? [PAYMENT_JURISDICTION_NOTE] : []),
+    ...(recordedPayments.byJurisdiction.unknown > 0 ? [unclassifiedPaymentsNote(recordedPayments.byJurisdiction.unknown, recordedPayments.byJurisdiction.unknownCount)] : []),
     ...(recordedPayments.unassignedQuarter > 0 ? [`${fmt(recordedPayments.unassignedQuarter)} of recorded estimated payments has no quarter assigned; it is in the annual total but not in a quarter row.`] : []),
     ...((taxSummary.stateWithholdingNotCredited ?? 0) > 0 ? [`${fmt(taxSummary.stateWithholdingNotCredited!)} of state withholding exceeds the estimated state tax and is not credited against federal tax.`] : []),
     ...(taxCompany !== "all" ? [HOUSEHOLD_ESTIMATE_NOTE(taxCompany)] : []),
@@ -472,7 +473,7 @@ export default function Reports() {
     csv += `OWNER-LEVEL ADJUSTMENTS\nHSA Contributions (total),${ded.hsa}\nHSA Deductible,${ded.hsaDeductible}\nHSA Excess,${ded.hsaExcess}\nHSA Annual Limit,${ded.hsaLimit}\nSelf-Employed Health Insurance Recorded,${ded.healthcare}\nOwner-Level Adjustments Recorded (HSA deductible + self-employed health),${ded.ownerLevelTotal}\n`;
     csv += `STANDALONE EMPLOYEE PLAN CONTRIBUTIONS (recorded; deductibility not established; not in the total above; paycheck-linked records excluded)\nDated Records,${ded.retirement401k}\nFrom Recurring Schedules (deposits not confirmed),${ded.retirementScheduleDerived}\nPossible Payroll Duplicates (unresolved review item),${ded.retirementReview}\n`;
     csv += `Standard Mileage (already in business expenses),${ded.mileage}\nHome Office (already in business expenses),${ded.homeOffice}\nPre-Tax Payroll Health Premiums (already excluded from W-2 wages),${ded.payrollHealthPremiums}\n\n`;
-    csv += `TAX SUMMARY${taxCompany === "all" ? "" : " (household-wide; not limited to the selected company)"}\nFederal Income Tax Estimate,${na(tax.federal)}\nSelf-Employment Tax Estimate,${na(tax.selfEmployment)}\nNet Investment Income Tax Estimate,${na(tax.niit)}\nState Tax Estimate (before withholding),${na(tax.state)}\nEstimated Tax Liability (before withholding and payments),${na(tax.totalLiability)}\nActual Federal Withholding,${na(tax.federalWithheld)}\nActual State Withholding,${na(tax.stateWithheld)}\nActual Estimated Tax Payments (federal/state not recorded separately),${tax.paymentsMade}\nEstimated Remaining Balance After Withholding and Payments,${na(tax.remaining)}\nTax Reserves Saved,${tax.reserveSaved}\nRemaining Funding Gap After Reserves,${na(tax.fundingGap)}\n\n`;
+    csv += `TAX SUMMARY${taxCompany === "all" ? "" : " (household-wide; not limited to the selected company)"}\nFederal Income Tax Estimate,${na(tax.federal)}\nSelf-Employment Tax Estimate,${na(tax.selfEmployment)}\nNet Investment Income Tax Estimate,${na(tax.niit)}\nState Tax Estimate (before withholding),${na(tax.state)}\nEstimated Tax Liability (before withholding and payments),${na(tax.totalLiability)}\nActual Federal Withholding,${na(tax.federalWithheld)}\nActual State Withholding,${na(tax.stateWithheld)}\nActual Estimated Tax Payments (federal + state + not classified),${tax.paymentsMade}\nEstimated Payments - Federal,${tax.paymentsFederal}\nEstimated Payments - State,${tax.paymentsState}\nEstimated Payments - Not Classified (not counted as federal or state),${tax.paymentsUnclassified}\nEstimated Remaining Balance After Withholding and Payments,${na(tax.remaining)}\nTax Reserves Saved,${tax.reserveSaved}\nRemaining Funding Gap After Reserves,${na(tax.fundingGap)}\n\n`;
     csv += `INVESTMENTS\nShort-Term Realized Gain/Loss,${inv.shortTerm}\nLong-Term Realized Gain/Loss,${inv.longTerm}\nInterest,${inv.interest}\nDividends,${inv.dividends}\nQualified Dividends,${inv.qualifiedDividends}\nCapital-Loss Deduction Used,${inv.capitalLossDeduction}\nEstimated Capital-Loss Carryforward (not saved automatically),${inv.capitalLossCarryforward}\n\n`;
     csv += `RETIREMENT CONTRIBUTIONS RECORDED (payroll and standalone; counted once)\n`;
     if (ret.lines.length === 0) csv += `No retirement contributions recorded for this period\n`;
@@ -1068,13 +1069,16 @@ export default function Reports() {
               <KVRow label="Estimated Tax Liability (before withholding and payments)" value={fmtNA(taxSummary.totalLiability)} bold />
               <KVRow label="Actual Federal Withholding" value={fmtNA(taxSummary.federalWithheld)} accent="success" />
               <KVRow label="Actual State Withholding" value={fmtNA(taxSummary.stateWithheld)} accent="success" />
-              <KVRow label="Actual Estimated Tax Payments" value={fmt(taxSummary.paymentsMade)} accent="success" />
+              <KVRow label="Actual Estimated Tax Payments (all recorded)" value={fmt(taxSummary.paymentsMade)} accent="success" />
+              <KVRow label="— Federal estimated payments" value={fmt(taxSummary.paymentsFederal)} />
+              <KVRow label="— State estimated payments" value={fmt(taxSummary.paymentsState)} />
+              {taxSummary.paymentsUnclassified > 0 && <KVRow label="— Not classified (federal or state unknown)" value={fmt(taxSummary.paymentsUnclassified)} />}
               <KVRow label="Estimated Remaining Balance After Payments" value={fmtNA(taxSummary.remaining)} bold accent={(taxSummary.remaining ?? 0) > 0 ? "destructive" : "success"} />
               <KVRow label="Tax Reserves Saved (set aside, not paid)" value={fmt(taxSummary.reserveSaved)} />
               <KVRow label="Remaining Funding Gap After Reserves" value={fmtNA(taxSummary.fundingGap)} bold accent={(taxSummary.fundingGap ?? 0) > 0 ? "destructive" : "success"} />
             </div>
             <p className="text-xs text-muted-foreground mt-2">
-              Estimated payments are not recorded as federal or state separately, so they are shown as one amount.
+              The remaining balance uses all recorded payments together. Payments not classified as federal or state are shown separately and are not counted as either.
             </p>
           </SectionCard>
 
@@ -1294,7 +1298,7 @@ export default function Reports() {
                 emphasis: true,
               },
               { label: "Actual Withholding", value: fmtNA(exportPayload.tax.withheld) },
-              { label: "Estimated Payments Made", value: fmt(exportPayload.tax.paymentsMade) },
+              { label: "Estimated Payments Made (federal + state + not classified)", value: fmt(exportPayload.tax.paymentsMade) },
               {
                 label: "Remaining Balance After Payments",
                 value: fmtNA(exportPayload.tax.remaining),

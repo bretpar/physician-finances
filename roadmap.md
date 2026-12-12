@@ -82,3 +82,9 @@
 - [x] Profit & Loss follows the selected range for mileage and home office; refunds keep their sign.
 - [x] Quarterly planning estimate labelled as forecast-based and separated from recorded payments.
 - [x] Preview, PDF, CSV and worksheets share the new fields. 20 focused tests passed. No browser QA, no publishing (left for Codex).
+
+
+# Phase 2 final corrections (Dec 11)
+- [x] Estimated payments carry a federal/state/unknown jurisdiction (existing = unknown); federal safe harbor counts only reviewed federal withholding + federal payments; projected withholding shown separately.
+- [x] Dashboard quarterly payment amount and action wait for the saved-target lookup; nothing is frozen on failure.
+- [x] 10 focused tests. No browser QA, no publishing (left for Codex).

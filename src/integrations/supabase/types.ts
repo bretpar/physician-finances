@@ -1686,6 +1686,7 @@ export type Database = {
           applied_tax_year: number
           created_at: string
           id: string
+          jurisdiction: string
           notes: string | null
           organization_id: string | null
           payment_date: string
@@ -1700,6 +1701,7 @@ export type Database = {
           applied_tax_year?: number
           created_at?: string
           id?: string
+          jurisdiction?: string
           notes?: string | null
           organization_id?: string | null
           payment_date?: string
@@ -1713,6 +1715,7 @@ export type Database = {
           applied_tax_year?: number
           created_at?: string
           id?: string
+          jurisdiction?: string
           notes?: string | null
           organization_id?: string | null
           payment_date?: string

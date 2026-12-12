@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { getUserOrgId } from "@/hooks/useOrgId";
+import { normalizePaymentJurisdiction, type PaymentJurisdiction } from "@/lib/federalCoverage";
 
 export interface TaxPayment {
   id: string;
@@ -15,6 +16,8 @@ export interface TaxPayment {
   applied_quarter: string;
   /** Tax year the payment is intended to satisfy. Source of truth. */
   applied_tax_year: number;
+  /** Who the payment was made to. "unknown" until the user classifies it; never assumed federal. */
+  jurisdiction: PaymentJurisdiction;
   notes: string | null;
   created_at: string;
   updated_at: string;
@@ -40,6 +43,7 @@ export function useTaxPayments() {
       // Normalize: ensure applied_quarter / applied_tax_year are populated for older rows.
       return ((data || []) as any[]).map((p) => ({
         ...p,
+        jurisdiction: normalizePaymentJurisdiction(p.jurisdiction),
         applied_quarter: p.applied_quarter || p.quarter || "Q1",
         applied_tax_year:
           p.applied_tax_year ?? inferAppliedYear(p.payment_date, p.applied_quarter || p.quarter || "Q1"),
@@ -66,6 +70,7 @@ export function useAddTaxPayment() {
         quarter: appliedQuarter,
         applied_quarter: appliedQuarter,
         applied_tax_year: appliedYear,
+        jurisdiction: normalizePaymentJurisdiction(entry.jurisdiction),
         notes: entry.notes || "",
       } as any);
       if (error) throw error;

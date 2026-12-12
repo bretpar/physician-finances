@@ -43,6 +43,13 @@
       "when": 1797039066579,
       "tag": "0005_tax_settings_prior_year_tax_inputs",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797041277415,
+      "tag": "0006_tax_payments_jurisdiction",
+      "breakpoints": true
     }
   ]
 }

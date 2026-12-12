@@ -29,6 +29,18 @@ import {
 const fmt = (n: number) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(n);
 
+export type SavedTargetStatus = "pending" | "resolved" | "error";
+
+/**
+ * Whether the saved quarter-target lookup can be trusted yet. "resolved"
+ * covers a successful lookup that found no saved target. A failed lookup is
+ * "error" even when an older copy of the data is still held.
+ */
+export function savedTargetLookupStatus(q: { isSuccess: boolean; isError: boolean }): SavedTargetStatus {
+  if (q.isError) return "error";
+  return q.isSuccess ? "resolved" : "pending";
+}
+
 interface Props extends Omit<QuarterRecommendationInput, "year" | "quarter"> {
   onLogPayment?: () => void;
 }
@@ -44,6 +56,8 @@ export function QuarterlyPaymentCallout({
   onLogPayment,
   onDoneWithQuarter,
   nextQuarterLabel,
+  targetStatus = "resolved",
+  onRetry,
 }: {
   recommendation: QuarterRecommendation;
   overdue: boolean;
@@ -51,6 +65,13 @@ export function QuarterlyPaymentCallout({
   /** Present only once the next quarter's income period has begun. */
   onDoneWithQuarter?: () => void;
   nextQuarterLabel?: string;
+  /**
+   * State of the saved (frozen) quarter-target lookup. The amount and the
+   * payment action are shown only once it has resolved — a saved target can
+   * lower the amount, so anything earlier is unverified.
+   */
+  targetStatus?: SavedTargetStatus;
+  onRetry?: () => void;
 }) {
   const navigate = useNavigate();
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -89,9 +110,15 @@ export function QuarterlyPaymentCallout({
 
         {/* Centered amount */}
         <div className="text-center">
-          <p className="text-4xl font-bold tabular-nums text-foreground tracking-tight">
-            {fmt(recommendedRemaining)}
-          </p>
+          {targetStatus === "resolved" ? (
+            <p className="text-4xl font-bold tabular-nums text-foreground tracking-tight" data-testid="quarter-callout-amount">
+              {fmt(recommendedRemaining)}
+            </p>
+          ) : (
+            <p className="text-base font-medium text-muted-foreground" data-testid="quarter-callout-pending" role="status">
+              {targetStatus === "pending" ? "Checking your saved quarter target…" : "Couldn't confirm your saved quarter target, so no amount is shown."}
+            </p>
+          )}
           <p className="text-xs text-muted-foreground mt-1">
             Recommended estimated tax payment for the {recommendation.taxYear} tax year
           </p>
@@ -99,10 +126,15 @@ export function QuarterlyPaymentCallout({
 
         {/* Actions */}
         <div className="flex flex-col items-center gap-1">
-          <Button size="sm" onClick={goToLogPayment}>
+          <Button size="sm" onClick={goToLogPayment} disabled={targetStatus !== "resolved"}>
             Log {recommendation.quarterLabel} Payment
           </Button>
-          {onDoneWithQuarter && (
+          {targetStatus === "error" && onRetry && (
+            <button type="button" onClick={onRetry} className="text-xs text-primary underline underline-offset-2">
+              Try again
+            </button>
+          )}
+          {targetStatus === "resolved" && onDoneWithQuarter && (
             <>
               <button
                 type="button"
@@ -155,7 +187,10 @@ export default function DashboardQuarterlyPaymentCallout({
 }: Props & { fallback?: () => JSX.Element | null }) {
   const now = useMemo(() => input.now ?? new Date(), [input.now]);
   const active = useMemo(() => getActivePaymentTarget(now), [now]);
-  const { data: states } = useQuarterDashboardState();
+  const statesQuery = useQuarterDashboardState();
+  const targetStatus = savedTargetLookupStatus(statesQuery);
+  // Saved rows are used only from a successful lookup.
+  const states = targetStatus === "resolved" ? statesQuery.data : undefined;
   const dismiss = useDismissQuarterCallout();
   const freeze = useFreezeQuarterTarget();
   const state = findQuarterState(states, active.year, active.quarter);
@@ -180,7 +215,8 @@ export default function DashboardQuarterlyPaymentCallout({
   const frozeRef = useRef(false);
   useEffect(() => {
     if (!periodClosed) return;
-    if (!states) return;
+    // Never freeze a replacement target before the lookup has succeeded.
+    if (targetStatus !== "resolved" || !states) return;
     if (state?.frozen_quarter_target != null) return;
     if (frozeRef.current) return;
     if (!(recommendation.quarterTarget > 0)) return;
@@ -192,6 +228,7 @@ export default function DashboardQuarterlyPaymentCallout({
     });
   }, [
     periodClosed,
+    targetStatus,
     states,
     state?.frozen_quarter_target,
     recommendation.quarterTarget,
@@ -212,6 +249,8 @@ export default function DashboardQuarterlyPaymentCallout({
       overdue={recommendation.dashboardCalloutMode === "overdue"}
       onLogPayment={onLogPayment}
       nextQuarterLabel={nextQuarterLabel}
+      targetStatus={targetStatus}
+      onRetry={() => statesQuery.refetch()}
       onDoneWithQuarter={
         periodClosed
           ? () => dismiss.mutate({ taxYear: active.year, quarter: active.quarter })
