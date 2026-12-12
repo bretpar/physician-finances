@@ -17,7 +17,10 @@ const corsHeaders: Record<string, string> = {
 };
 
 const SEED_TAG = "[test-seed]";
-const SEED_PASSWORD = "TestSeed!2026";
+// Never a literal: taken from the TEST_SEED_PASSWORD secret, or generated
+// fresh for each run and returned only to the token-holding caller.
+const SEED_PASSWORD = Deno.env.get("TEST_SEED_PASSWORD") ||
+  `Seed-${crypto.randomUUID()}-${crypto.randomUUID().slice(0, 8)}!A1`;
 
 type Persona = {
   email: string;

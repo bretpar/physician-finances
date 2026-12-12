@@ -78,6 +78,13 @@
       "when": 1797109364935,
       "tag": "0010_reconciliation_integrity",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797112813343,
+      "tag": "0011_security_hardening_roles_closure",
+      "breakpoints": true
     }
   ]
 }

@@ -86,9 +86,8 @@ Deno.serve(async (req) => {
 
   const rawBody = await req.text();
 
-  // Verify Plaid's request signature. In sandbox without PLAID_CLIENT_ID we
-  // log and skip to avoid breaking local development, but production always
-  // enforces.
+  // Verify Plaid's request signature in every environment: an unsigned
+  // request is never trusted.
   const verificationToken = req.headers.get("plaid-verification") || "";
   if (verificationToken) {
     const ok = await verifyPlaidJwt(verificationToken, rawBody);
@@ -99,8 +98,8 @@ Deno.serve(async (req) => {
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
-  } else if (PLAID_ENV_RESOLVED === "production") {
-    console.warn("[plaid-webhook] missing plaid-verification header in production");
+  } else {
+    console.warn("[plaid-webhook] missing plaid-verification header");
     return new Response(JSON.stringify({ error: "Missing signature" }), {
       status: 401,
       headers: { ...corsHeaders, "Content-Type": "application/json" },

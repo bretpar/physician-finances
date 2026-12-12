@@ -27,8 +27,10 @@ const TABLES = [
 ] as const;
 
 // Pre-seeded personas from supabase/functions/test-seed-users.
-const USER_A = { email: "test-w2-1099@paycheckmd.test", password: "TestSeed!2026" };
-const USER_B = { email: "test-1099@paycheckmd.test",     password: "TestSeed!2026" };
+// Password comes from the seed run (TEST_SEED_PASSWORD), never from source.
+const SEED_PASSWORD = process.env.TEST_SEED_PASSWORD ?? "";
+const USER_A = { email: "test-w2-1099@paycheckmd.test", password: SEED_PASSWORD };
+const USER_B = { email: "test-1099@paycheckmd.test",     password: SEED_PASSWORD };
 
 async function clientFor(email: string, password: string): Promise<{ client: SupabaseClient; userId: string; orgId: string }> {
   const client = createClient(URL, ANON, { auth: { persistSession: false } });

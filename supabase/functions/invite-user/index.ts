@@ -34,10 +34,21 @@ serve(async (req) => {
       throw new Error("Missing required fields: email and organizationId");
     }
 
-    // Validate role - never allow inviting as owner
+    if (
+      typeof email !== "string" || email.length > 254 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+      typeof organizationId !== "string"
+    ) {
+      throw new Error("Missing required fields: valid email and organizationId");
+    }
+
+    // Validate role - never allow inviting as owner, and only known team roles
     const inviteRole = role || "member";
     if (inviteRole === "owner") {
       throw new Error("Cannot invite users with owner role");
+    }
+    if (!["member", "admin"].includes(inviteRole)) {
+      throw new Error("Missing required fields: unsupported role");
     }
 
     // Verify caller is admin/owner of the org

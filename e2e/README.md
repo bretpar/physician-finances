@@ -172,7 +172,7 @@ curl -X POST "$SUPABASE_URL/functions/v1/test-seed-users" \
 | `test-w2-1099@paycheckmd.test`     | W-2 + 1099     | Yes     | Both employers, mixed YTD + planner streams, investment entries                         |
 | `test-1099@paycheckmd.test`        | 1099 only      | Yes     | 1 business entity, 2 1099 deposits + YTD biz catch-up, planner stream, investment entries |
 
-All accounts share the password `TestSeed!2026`.
+All accounts share one password: the `TEST_SEED_PASSWORD` secret when set, otherwise a new one generated per run and returned in the response.
 Investment seeds always include short-term gain, long-term gain, qualified
 dividend, and a small short-term loss.
 

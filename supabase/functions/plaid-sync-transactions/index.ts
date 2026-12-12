@@ -681,7 +681,8 @@ Deno.serve(async (req) => {
       const { data: companies } = await adminClient
         .from("companies")
         .select("id, name")
-        .in("id", companyIds);
+        .in("id", companyIds)
+        .or(orgId ? `user_id.eq.${user.id},organization_id.eq.${orgId}` : `user_id.eq.${user.id}`);
       for (const c of (companies || [])) companyMap[c.id] = c.name;
     }
 
