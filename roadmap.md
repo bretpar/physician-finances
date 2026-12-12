@@ -1,3 +1,8 @@
+# Phase 1 — year-context correction (Codex review of a71278f0)
+- [x] Saved-employer forecast counts remaining paychecks in the selected tax year ($350,000 / $36,000 on both Dec 31, 2026 and Jan 1, 2027).
+- [x] Current Pace and reserve periods use the selected year's as-of date; a finished year is not re-annualized ($85,634.25, not $1,504,000.25).
+- [x] Targeted tests only; unpublished for Codex verification.
+
 # Phase 1 — tax-year architecture and 2027 foundation
 - [x] Explicit tax year + local as-of date threaded through the tax engine, shared estimate, breakdown, payroll/SE tax, savings rates, investments, Quick Estimate and retirement/HSA/FSA limits.
 - [x] Official 2027 federal parameters added (Rev. Proc. 2026-35, Notice 2026-66, Rev. Proc. 2026-24, SSA wage base, §164(b)(7) SALT); 2027 mileage rate marked unavailable ($0, no fallback).

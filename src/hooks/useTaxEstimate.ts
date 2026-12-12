@@ -21,7 +21,7 @@ import { useStockTransactions } from "@/hooks/useStocks";
 import { sumInvestmentActualTaxSaved, useInvestmentIncomeEntries, useInvestmentDuplicateConfirmations } from "@/hooks/useInvestmentIncome";
 import { computeInvestmentPosition, carryforwardForYear, personalNetInvestmentIncome } from "@/lib/investmentCalculation";
 import { isInTaxYear } from "@/lib/taxYearScope";
-import { buildTaxYearContext, type TaxYearContext } from "@/lib/taxYearContext";
+import { buildTaxYearContext, forecastFromDate, paceAnnualizationFactor, remainingReservePeriods, type TaxYearContext } from "@/lib/taxYearContext";
 import { useRetirementContributions, useAnnualizedContributions, annualizeContributionAmount } from "@/hooks/useRetirementContributions";
 import { computeRetirementOpportunity } from "@/lib/retirementOpportunityEngine";
 import { buildRetirementOpportunityInput, dedupeRetirementSources } from "@/lib/retirementCanonicalInput";
@@ -1023,11 +1023,10 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         .filter((t) => t.transaction_type === "income" && !isExcludedFromBusiness(t as any))
         .reduce((s, t) => s + Number(t.actual_withholding || 0), 0);
 
-      const now = new Date();
-      const monthsRemaining = 12 - now.getMonth();
+      // Reserve periods follow the selected tax year's as-of date, not the
+      // calendar month the page happens to be opened in.
       const receivedEntries = incomeEntriesClean.filter((e) => e.status === "received");
-      const avgEntriesPerMonth = receivedEntries.length > 0 ? receivedEntries.length / (now.getMonth() + 1) : 1;
-      const remainingPayPeriods = Math.max(1, Math.round(avgEntriesPerMonth * monthsRemaining));
+      const remainingPayPeriods = remainingReservePeriods(taxCtx, receivedEntries.length);
 
       // Only payments APPLIED to this tax year count (a January payment applied
       // to last year's Q4 is not a current-year credit, and vice versa).
@@ -1181,8 +1180,12 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           (ytdGrossByCompanyKey.get(key) || 0) + Number((e as any).paycheck_amount || 0),
         );
       }
+      // Remaining paychecks are counted in the selected tax year: the whole
+      // year when it has not started, none once it is finished.
+      const forecastFrom = forecastFromDate(taxCtx);
+      const forecastFromDay = forecastFrom ? new Date(`${todayStr}T00:00:00`) : null;
       const savedW2Addon =
-        incomeScope === "actualPlusPlanned"
+        incomeScope === "actualPlusPlanned" && forecastFromDay
           ? computeSavedW2CompanyProjectionAddon({
               // Onboarding history has its own bounded forecast path. Do not
               // restore deleted/stopped plans via the ordinary annual addon.
@@ -1197,7 +1200,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
               })),
               coveredCompanyIds: w2StreamSourceIds,
               ytdGrossByCompanyKey,
-              remainingPaychecksFor: (f) => defaultRemainingPaychecks(f || "biweekly"),
+              remainingPaychecksFor: (f) => defaultRemainingPaychecks(f || "biweekly", forecastFromDay, currentYear),
               closureWindowFor: (id) => closureWindowForYear(closureLookup.periods, id, todayStr, currentYear),
             })
           : { futureGross: 0, futureFederalWithheld: 0, perCompany: [] };
@@ -1403,7 +1406,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   // generateProjectedPaychecks inside buildInput. Omitting them froze the
   // headline Projected Income / Projected Taxes numbers after an occurrence
   // edit or a planner conversion.
-}, [currentYear, explicitTaxYear, investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup]);
+}, [currentYear, explicitTaxYear, taxCtx.position, investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup]);
 
   const actualResult = useMemo(() => {
     if (!scopedBaseInputs) return null;
@@ -1412,9 +1415,9 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
 
   const currentPaceResult = useMemo(() => {
     if (!scopedBaseInputs) return null;
-    const now = new Date();
-    const elapsedMonths = Math.max(1, now.getMonth() + 1);
-    const annualizationFactor = 12 / elapsedMonths;
+    // A finished year is already a full year; only the running year is
+    // annualized, from its own as-of month.
+    const annualizationFactor = paceAnnualizationFactor(taxCtx);
     const actual = scopedBaseInputs.actualOnlyTaxInputs;
     // SALT is recomputed by the engine against the ANNUALIZED canonical AGI.
     // The YTD-withholding-derived state income tax estimate is annualized too;
@@ -1461,7 +1464,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       includeProjectedIncome: false,
       rateSourceLabel: "actual/YTD income pace",
     });
-  }, [scopedBaseInputs, rates?.personalStateTaxAnnualEstimate]);
+  }, [scopedBaseInputs, rates?.personalStateTaxAnnualEstimate, taxCtx.position, taxCtx.today]);
 
   const forecastResult = useMemo(() => {
     if (!scopedBaseInputs) return null;

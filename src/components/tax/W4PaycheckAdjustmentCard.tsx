@@ -65,8 +65,19 @@ function isW2Stream(s: ProjectedIncomeStream): boolean {
   return ft === "w2" || ft === "scorp_w2";
 }
 
-export function defaultRemainingPaychecks(frequency: string, today: Date = new Date()): number {
-  const year = today.getFullYear();
+/**
+ * Scheduled paychecks still to come in a tax year. `taxYear` defaults to the
+ * calendar year of `today`; a later year counts the whole year (as of the day
+ * before it starts) and a finished year has none.
+ */
+export function defaultRemainingPaychecks(frequency: string, todayArg: Date = new Date(), taxYear?: number): number {
+  let today = todayArg;
+  if (taxYear != null && taxYear !== todayArg.getFullYear()) {
+    if (taxYear < todayArg.getFullYear()) return 0;
+    today = new Date(taxYear - 1, 11, 31);
+  }
+  const year = taxYear ?? today.getFullYear();
+  const startMonth = today.getFullYear() < year ? 0 : today.getMonth();
   const yearEnd = new Date(year, 11, 31);
   const msPerDay = 86_400_000;
   const daysLeft = Math.max(0, Math.ceil((yearEnd.getTime() - today.getTime()) / msPerDay));
@@ -78,7 +89,7 @@ export function defaultRemainingPaychecks(frequency: string, today: Date = new D
     case "semimonthly": {
       // Count remaining 15th and end-of-month dates
       let count = 0;
-      for (let m = today.getMonth(); m <= 11; m++) {
+      for (let m = startMonth; m <= 11; m++) {
         const mid = new Date(year, m, 15);
         const end = new Date(year, m + 1, 0);
         if (mid > today) count++;
@@ -89,7 +100,7 @@ export function defaultRemainingPaychecks(frequency: string, today: Date = new D
     case "monthly": {
       // Count remaining month-end paydates
       let count = 0;
-      for (let m = today.getMonth(); m <= 11; m++) {
+      for (let m = startMonth; m <= 11; m++) {
         const end = new Date(year, m + 1, 0);
         if (end > today) count++;
       }

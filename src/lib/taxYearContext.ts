@@ -63,3 +63,46 @@ export function buildTaxYearContext(args: { taxYear?: number | null; today?: str
   const rules = resolveTaxYearRules(taxYear);
   return { taxYear, today, yearStart, yearEnd, asOf, position, rulesYear: rules.rulesYear, rulesSupported: rules.supported };
 }
+
+/**
+ * Months of the tax year that have started as of the context's as-of date:
+ * a finished year → 12, the running year → the current month number,
+ * a year that has not started → 0.
+ */
+export function elapsedMonthsInTaxYear(ctx: TaxYearContext): number {
+  if (ctx.position === "past") return 12;
+  if (ctx.position === "future") return 0;
+  return Math.min(12, Math.max(1, Number(ctx.today.slice(5, 7)) || 1));
+}
+
+/**
+ * Factor that turns year-to-date actuals into a full-year pace. A finished
+ * year is already a full year (1), and a year that has not started has no
+ * actuals to scale (1) — only the running year is annualized.
+ */
+export function paceAnnualizationFactor(ctx: TaxYearContext): number {
+  return ctx.position === "current" ? 12 / elapsedMonthsInTaxYear(ctx) : 1;
+}
+
+/**
+ * Pay periods left in the tax year for spreading a remaining reserve.
+ * A finished year has none (0): nothing is spread across paychecks that no
+ * longer exist, and the caller keeps the outstanding balance visible.
+ */
+export function remainingReservePeriods(ctx: TaxYearContext, receivedEntryCount: number): number {
+  if (ctx.position === "past") return 0;
+  const elapsed = elapsedMonthsInTaxYear(ctx);
+  // The running month still counts as remaining, as it always has.
+  const monthsRemaining = ctx.position === "future" ? 12 : 12 - (elapsed - 1);
+  const avgPerMonth = receivedEntryCount > 0 && elapsed > 0 ? receivedEntryCount / elapsed : 1;
+  return Math.max(1, Math.round(avgPerMonth * monthsRemaining));
+}
+
+/**
+ * Date after which scheduled paychecks of the tax year are still to come:
+ * the running year → today, a year that has not started → the day before it
+ * starts (the whole year remains), a finished year → null (none remain).
+ */
+export function forecastFromDate(ctx: TaxYearContext): string | null {
+  return ctx.position === "past" ? null : ctx.asOf;
+}
