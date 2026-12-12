@@ -60,6 +60,7 @@ import SafeHarborCard from "@/components/tax/SafeHarborCard";
 import TaxDataUnavailable from "@/components/tax/TaxDataUnavailable";
 import UnclassifiedPaymentsNote from "@/components/tax/UnclassifiedPaymentsNote";
 import UnresolvedPaychecksNote from "@/components/tax/UnresolvedPaychecksNote";
+import UnconfirmedPayrollNote from "@/components/tax/UnconfirmedPayrollNote";
 import { buildFederalCoverage, buildPaymentsByJurisdiction, unreviewedDraftFederalWithholding, PAYMENT_JURISDICTION_LABEL, type PaymentJurisdiction } from "@/lib/federalCoverage";
 import { localToday } from "@/lib/taxYearContext";
 
@@ -416,6 +417,7 @@ export default function Taxes() {
           {isCurrentYearView && (w4Status === "ready" || w4Status === "provisional") && (
             <UnresolvedPaychecksNote rows={w4Rows as any[]} occurrences={w4Unresolved} projectedHouseholdGross={w4HouseholdGross} />
           )}
+          <UnconfirmedPayrollNote entries={personalEntries as any[]} taxYear={selectedYear} />
       <IncomeLinkIssuesBanner issues={linkIssues} />
       <InvestmentIncompleteNotice />
       {healthcareTreatmentUnsure.length > 0 && (

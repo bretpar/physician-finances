@@ -8,6 +8,7 @@ import type { InvestmentPosition } from "@/lib/investmentCalculation";
 import { getTotalFederalPaid } from "@/lib/federalWithholding";
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { isPersonalIncomeReportable } from "@/lib/personalIncomeReportability";
+import { isProvisionalPayroll } from "@/lib/payrollConfirmation";
 
 export interface DashboardSummary {
   businessIncome: number;
@@ -44,7 +45,8 @@ export function useDashboardSummary(
     // Business income and expenses from transactions.
     // CANONICAL RULE: personal / excluded / transfer rows are NEVER counted
     // toward business totals. See src/lib/businessExclusion.ts.
-    const txs = (transactions || []).filter((t) => !isExcludedFromBusiness(t as any));
+    // Unconfirmed Planner estimates are projections, not recorded actuals.
+    const txs = (transactions || []).filter((t) => !isExcludedFromBusiness(t as any) && !isProvisionalPayroll(t as any));
     const businessIncome = txs
       .filter((t) => t.transaction_type === "income")
       .reduce((s, t) => s + Math.abs(t.amount), 0);
@@ -56,7 +58,7 @@ export function useDashboardSummary(
     // Personal income from personal income entries. Filter through the
     // shared reportability rule so shadow rows (merged/unlinked imports)
     // never double-count against the canonical planner/manual paycheck.
-    const personal = (personalEntries || []).filter((e) => isPersonalIncomeReportable(e as any) && !investmentPosition?.personalIdsHandled.has(String(e.id)));
+    const personal = (personalEntries || []).filter((e) => isPersonalIncomeReportable(e as any) && !isProvisionalPayroll(e as any) && !investmentPosition?.personalIdsHandled.has(String(e.id)));
     const personalIncome = personal.reduce((s, e) => {
       const amt = Number(e.gross_amount);
       return s + (e.income_type === "loss" ? -Math.abs(amt) : amt);

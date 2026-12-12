@@ -1,3 +1,4 @@
+import { isProvisionalPayroll } from "@/lib/payrollConfirmation";
 import { readBusinessRelationship } from "@/lib/businessRelationships";
 import { applySameYearRefunds } from "@/lib/signedExpense";
 import { paycheckSection125 } from "@/lib/w2PayrollTax";
@@ -751,9 +752,17 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     // for matching/lineage, but never enter this year's estimate.
     const inYear = (d: string | null | undefined) => isInTaxYear(d, currentYear);
     const allTxs = replacementContext.transactions.filter((t) => inYear(t.transaction_date));
-    const actualTxs = allTxs.filter((t) => t.transaction_date <= todayStr);
+    // Provisional payroll (an unconfirmed Planner estimate saved to a ledger)
+    // is projected income: it stays in the full-year inputs exactly once and
+    // never enters the actual-only income or withholding totals.
+    const provisionalTxIds = new Set(
+      allTxs.filter((t) => isProvisionalPayroll(t as any)).map((t) => String(t.id)),
+    );
+    const actualTxs = allTxs.filter((t) => t.transaction_date <= todayStr && !provisionalTxIds.has(String(t.id)));
     const allIncomeRows = replacementContext.incomeEntries.filter((e) => inYear(e.income_date));
-    const actualIncomeRows = allIncomeRows.filter((e) => e.income_date <= todayStr);
+    const actualIncomeRows = allIncomeRows.filter(
+      (e) => e.income_date <= todayStr && !provisionalTxIds.has(String((e as any).linked_transaction_id ?? "")),
+    );
     // Personal-bucket rows can also belong to the transaction being edited
     // (a Business Activity income row whose income_entry was routed to the
     // personal ledger). Apply the SAME exclusion here, or the edited paycheck
@@ -763,7 +772,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       personalEntries || [],
       options.excludeTransactionId,
     ).filter((e) => e.include_in_tax_estimate !== false && inYear(e.income_date));
-    const actualPersonalRows = allPersonalRows.filter((e) => e.income_date <= todayStr);
+    const actualPersonalRows = allPersonalRows.filter((e) => e.income_date <= todayStr && !isProvisionalPayroll(e as any));
 
     const allStockRows = (stockTxs || []).filter((s) => inYear(s.sale_date));
     const actualStockRows = allStockRows.filter((s) => s.sale_date <= todayStr);

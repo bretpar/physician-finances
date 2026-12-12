@@ -1003,6 +1003,99 @@ export async function upsertBusinessIncomeMirror(args: {
   return { error };
 }
 
+/** The conversion row (if any) for one planned occurrence or bonus. */
+async function findPlannerConversion(input: { streamId: string; bonusEventId?: string | null; occurrenceDate: string }) {
+  const q = supabase.from("planner_conversions").select("id, status, income_entry_id, transaction_id");
+  const { data } = input.bonusEventId
+    ? await q.eq("bonus_event_id", input.bonusEventId).maybeSingle()
+    : await q.eq("stream_id", input.streamId).eq("occurrence_date", input.occurrenceDate).maybeSingle();
+  return (data as { id: string; status: string; income_entry_id: string | null; transaction_id: string | null } | null) ?? null;
+}
+
+/** True when a conversion is `converted` and its ledger record still exists. */
+export async function plannerConversionHasDestination(c: {
+  status: string; income_entry_id?: string | null; transaction_id?: string | null;
+}): Promise<boolean> {
+  if (c.status !== "converted") return false;
+  if (c.income_entry_id) {
+    const { data } = await supabase.from("income_entries").select("id").eq("id", c.income_entry_id).maybeSingle();
+    if (data) return true;
+  }
+  if (c.transaction_id) {
+    const { data } = await supabase.from("transactions").select("id").eq("id", c.transaction_id).maybeSingle();
+    if (data) return true;
+  }
+  return false;
+}
+
+/**
+ * Fresh closure check for one planned occurrence. Throws (nothing written)
+ * when closure dates cannot be read or the date falls in a closed period.
+ */
+export async function assertPlannerOccurrenceOpen(input: { sourceId: string | null; label: string; occurrenceDate: string }) {
+  const [closureResult, companyResult] = await Promise.all([
+    supabase.from("company_closure_periods").select("id, company_id, closed_on, reopened_on"),
+    input.sourceId ? Promise.resolve({ data: [], error: null }) : supabase.from("companies").select("id, name"),
+  ]);
+  if (closureResult.error || companyResult.error) {
+    throw new Error("Could not check company closure dates. Nothing was converted. Please try again.");
+  }
+  if (isOccurrenceClosed({
+    periods: (closureResult.data ?? []).map((p) => ({
+      id: p.id, companyId: p.company_id, closedOn: p.closed_on, reopenedOn: p.reopened_on,
+    })),
+    companies: companyResult.data ?? [],
+  }, { source_id: input.sourceId, company: input.label }, input.occurrenceDate)) {
+    throw new Error("This paycheck falls within a company closure period and cannot be converted. Nothing was changed.");
+  }
+}
+
+/**
+ * Personal Income ledger fields for a manually recorded planned occurrence —
+ * the same mapping `useManualPlannerConvert` saves, without ownership or
+ * conversion ids. Used by the atomic combined-deposit allocation so a planned
+ * bonus recorded there is exactly what the Planner would record.
+ */
+export function buildPlannedPersonalEntryFields(input: {
+  label: string; sourceId: string | null; incomeType: string; uiIncomeSubtype?: string | null; occurrenceDate: string;
+  grossAmount: number; taxesWithheld: number; preTaxDeductions: number; fsaDeductions?: Partial<Record<FsaKind, number>>;
+  retirement401k: number; employerRetirementContribution?: number; employerMatchEstimated?: boolean;
+  employerRetirementReducesPaycheck?: boolean; healthcareDeduction: number; hsaContribution: number;
+  federalWithholding: number; stateWithholding: number; ssWithholding: number; medicareWithholding: number;
+  additionalTaxReserve?: number; hasDetailedBreakdown?: boolean; stateSeparate?: boolean; isBonus: boolean;
+}): Record<string, unknown> {
+  const ledger = buildOccurrenceLedgerFields({
+    grossAmount: input.grossAmount,
+    taxesWithheld: input.taxesWithheld,
+    retirement401k: input.retirement401k,
+    employerRetirementContribution: input.employerRetirementContribution ?? 0,
+    employerMatchEstimated: input.employerMatchEstimated,
+    employerRetirementReducesPaycheck: input.employerRetirementReducesPaycheck,
+    preTaxDeductions: input.preTaxDeductions,
+    fsaDeductions: input.fsaDeductions,
+    healthcareDeduction: input.healthcareDeduction,
+    hsaContribution: input.hsaContribution,
+    federalWithholding: input.federalWithholding,
+    stateWithholding: input.stateWithholding,
+    ssWithholding: input.ssWithholding,
+    medicareWithholding: input.medicareWithholding,
+    additionalTaxReserve: input.additionalTaxReserve ?? 0,
+    hasDetailedBreakdown: input.hasDetailedBreakdown,
+    stateSeparate: input.stateSeparate,
+  });
+  return {
+    name: input.label,
+    company: input.label,
+    source_id: input.sourceId,
+    income_type: input.incomeType,
+    ui_income_subtype: input.uiIncomeSubtype ?? input.incomeType,
+    income_date: input.occurrenceDate,
+    ...ledger,
+    tax_category: "ordinary",
+    notes: `From planner${input.isBonus ? " (bonus)" : ""}`,
+  };
+}
+
 /**
  * Manually convert a planned paycheck into a freshly-created ledger row.
  * Creates the planner_conversions record FIRST (acquiring the unique slot),
@@ -1054,73 +1147,77 @@ export function useManualPlannerConvert() {
       if (!user) throw new Error("Not authenticated");
       const orgId = await getUserOrgId();
 
-      // Idempotent: if a conversion already exists, return it (skip creation).
-      let existingId: string | null = null;
-      if (input.bonusEventId) {
-        const { data } = await supabase
-          .from("planner_conversions")
-          .select("id")
-          .eq("bonus_event_id", input.bonusEventId)
-          .maybeSingle();
-        existingId = (data as any)?.id ?? null;
-      } else {
-        const { data } = await supabase
-          .from("planner_conversions")
-          .select("id")
-          .eq("stream_id", input.streamId)
-          .eq("occurrence_date", input.occurrenceDate)
-          .maybeSingle();
-        existingId = (data as any)?.id ?? null;
+      // Idempotent: a conversion that still has its ledger record is returned
+      // as it is. One that was handed back to the Planner (its ledger record
+      // was deleted) or never got a ledger record is REUSED, so the occurrence
+      // is never reported as converted while nothing exists in the ledger.
+      const existing = await findPlannerConversion(input);
+      let reuseConversion: { id: string; status: string } | null = null;
+      if (existing) {
+        if (await plannerConversionHasDestination(existing)) {
+          return { conversionId: existing.id, alreadyExisted: true };
+        }
+        if (existing.status !== "converted" && existing.status !== "cancelled") {
+          throw new Error("This planned income was set aside as a possible duplicate of an existing record. Resolve it in the Income Planner before recording it again.");
+        }
+        reuseConversion = { id: existing.id, status: existing.status };
       }
-      if (existingId) return { conversionId: existingId, alreadyExisted: true };
 
       // Read fresh closure history before acquiring a conversion slot or writing
       // any ledger row. Reopening never makes earlier closed dates eligible.
-      const [closureResult, companyResult] = await Promise.all([
-        supabase.from("company_closure_periods")
-          .select("id, company_id, closed_on, reopened_on"),
-        input.sourceId
-          ? Promise.resolve({ data: [], error: null })
-          : supabase.from("companies").select("id, name"),
-      ]);
-      if (closureResult.error || companyResult.error) {
-        throw new Error("Could not check company closure dates. Nothing was converted. Please try again.");
-      }
-      if (isOccurrenceClosed({
-        periods: (closureResult.data ?? []).map((p) => ({
-          id: p.id, companyId: p.company_id, closedOn: p.closed_on, reopenedOn: p.reopened_on,
-        })),
-        companies: companyResult.data ?? [],
-      }, { source_id: input.sourceId, company: input.label }, input.occurrenceDate)) {
-        throw new Error("This paycheck falls within a company closure period and cannot be converted. Nothing was changed.");
-      }
+      await assertPlannerOccurrenceOpen({ sourceId: input.sourceId, label: input.label, occurrenceDate: input.occurrenceDate });
 
-      // 1. Insert planner_conversions
-      const { data: conv, error: convErr } = await supabase
-        .from("planner_conversions")
-        .insert({
-          user_id: user.id,
-          organization_id: orgId,
-          stream_id: input.bonusEventId ? null : input.streamId,
-          bonus_event_id: input.bonusEventId ?? null,
-          occurrence_date: input.occurrenceDate,
-          ledger_bucket: input.ledgerBucket,
-          status: "converted",
-          needs_review_reason: "Manually converted from planner — please review",
-        } as any)
-        .select("id")
-        .single();
-      if (convErr) {
-        if ((convErr as any).code === "23505") {
-          // Race: someone else just converted it — fetch and return.
-          const lookup = input.bonusEventId
-            ? await supabase.from("planner_conversions").select("id").eq("bonus_event_id", input.bonusEventId).maybeSingle()
-            : await supabase.from("planner_conversions").select("id").eq("stream_id", input.streamId).eq("occurrence_date", input.occurrenceDate).maybeSingle();
-          return { conversionId: (lookup.data as any)?.id ?? null, alreadyExisted: true };
+      // 1. Acquire the conversion slot (insert, or reuse the released one).
+      let conversionId: string;
+      if (reuseConversion) {
+        const { error: reuseErr } = await supabase
+          .from("planner_conversions")
+          .update({
+            status: "converted",
+            ledger_bucket: input.ledgerBucket,
+            income_entry_id: null,
+            transaction_id: null,
+            needs_review_reason: "Manually converted from planner — please review",
+          } as any)
+          .eq("id", reuseConversion.id);
+        if (reuseErr) throw reuseErr;
+        conversionId = reuseConversion.id;
+      } else {
+        const { data: conv, error: convErr } = await supabase
+          .from("planner_conversions")
+          .insert({
+            user_id: user.id,
+            organization_id: orgId,
+            stream_id: input.bonusEventId ? null : input.streamId,
+            bonus_event_id: input.bonusEventId ?? null,
+            occurrence_date: input.occurrenceDate,
+            ledger_bucket: input.ledgerBucket,
+            status: "converted",
+            needs_review_reason: "Manually converted from planner — please review",
+          } as any)
+          .select("id")
+          .single();
+        if (convErr) {
+          if ((convErr as any).code === "23505") {
+            // Race: someone else just converted it — fetch and return.
+            const raced = await findPlannerConversion(input);
+            return { conversionId: raced?.id ?? null, alreadyExisted: true };
+          }
+          throw convErr;
         }
-        throw convErr;
+        conversionId = (conv as any).id as string;
       }
-      const conversionId = (conv as any).id as string;
+      // A failed ledger write must not leave the occurrence marked converted.
+      const releaseConversion = async () => {
+        if (reuseConversion) {
+          await supabase
+            .from("planner_conversions")
+            .update({ status: reuseConversion.status, income_entry_id: null, transaction_id: null } as any)
+            .eq("id", conversionId);
+        } else {
+          await supabase.from("planner_conversions").delete().eq("id", conversionId);
+        }
+      };
 
       // CANONICAL occurrence → ledger mapping. Splits the planner's aggregate
       // pre-tax amount into Health Insurance / HSA / Other Pre-Tax exactly once
@@ -1178,13 +1275,19 @@ export function useManualPlannerConvert() {
           .select("id")
           .single();
         if (error) {
-          await supabase.from("planner_conversions").delete().eq("id", conversionId);
+          await releaseConversion();
           throw error;
         }
-        await supabase
+        const { error: linkErr } = await supabase
           .from("planner_conversions")
           .update({ income_entry_id: (ie as any).id })
           .eq("id", conversionId);
+        if (linkErr) {
+          // Not verified as saved: undo the paycheck rather than leave it unowned.
+          await supabase.from("income_entries").delete().eq("id", (ie as any).id);
+          await releaseConversion();
+          throw linkErr;
+        }
       } else {
         let txId: string;
         // Net Received falls back to the real bank deposit when this occurrence
@@ -1208,7 +1311,7 @@ export function useManualPlannerConvert() {
             .select("id, amount")
             .single();
           if (exErr) {
-            await supabase.from("planner_conversions").delete().eq("id", conversionId);
+            await releaseConversion();
             throw exErr;
           }
           txId = (existingTx as any).id as string;
@@ -1239,7 +1342,7 @@ export function useManualPlannerConvert() {
             .select("id")
             .single();
           if (error) {
-            await supabase.from("planner_conversions").delete().eq("id", conversionId);
+            await releaseConversion();
             throw error;
           }
           txId = (tx as any).id as string;
@@ -1284,14 +1387,15 @@ export function useManualPlannerConvert() {
       }
       return { conversionId, alreadyExisted: false };
     },
-    onSuccess: () => {
+    onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ["planner_conversions"] }); qc.invalidateQueries({ queryKey: ["planner_conversions_full"] });
       qc.invalidateQueries({ queryKey: ["income_entries"] });
       qc.invalidateQueries({ queryKey: ["personal_income_entries"] });
       qc.invalidateQueries({ queryKey: ["transactions"] });
       qc.invalidateQueries({ queryKey: ["match-groups"] });
       qc.invalidateQueries({ queryKey: ["transaction-links"] });
-      toast.success("Converted to ledger");
+      if (res?.alreadyExisted) toast.info("This planned income is already recorded in your ledger.");
+      else toast.success("Converted to ledger");
     },
 
     onError: (e: Error) => toast.error(e.message),
@@ -1475,27 +1579,27 @@ export function useDeleteBonus() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (id: string) => {
-      const today = getTodayLocalDateString();
       const { data: bonus, error: readError } = await supabase
         .from("projected_bonus_events")
         .select("scheduled_date")
         .eq("id", id)
         .maybeSingle();
       if (readError) throw readError;
-      if (!bonus || (bonus as any).scheduled_date < today) {
-        throw new Error("Historical planned income can only be changed from its ledger.");
-      }
-      const { data: conversion, error: conversionError } = await supabase
+      if (!bonus) throw new Error("This bonus no longer exists.");
+      // A bonus is historical only while a ledger record made from it still
+      // exists. One whose ledger record was deleted (or never saved) has
+      // nothing to be changed "from its ledger", so it can be removed here.
+      const { data: conversions, error: conversionError } = await supabase
         .from("planner_conversions")
-        .select("id")
-        .eq("bonus_event_id", id)
-        .eq("status", "converted")
-        .maybeSingle();
+        .select("id, status, income_entry_id, transaction_id")
+        .eq("bonus_event_id", id);
       if (conversionError) throw conversionError;
-      if (conversion) {
-        throw new Error("Converted income can only be deleted from its ledger.");
+      for (const c of (conversions || []) as any[]) {
+        if (await plannerConversionHasDestination(c)) {
+          throw new Error("Converted income can only be deleted from its ledger.");
+        }
       }
-      // Future, unconverted Planner row only; no ledger or conversion cleanup.
+      // No ledger record exists; leftover conversion bookkeeping is removed with it.
       const { error } = await supabase
         .from("projected_bonus_events")
         .delete()

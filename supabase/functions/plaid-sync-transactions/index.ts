@@ -136,6 +136,8 @@ async function persistRawPlaidTxn(
   item: any,
   txn: any,
   accountMaskByPlaidId: Map<string, string | null>,
+  /** Bank account → the connection (item) it currently belongs to. */
+  accountItemByPlaidId: Map<string, string | null>,
 ): Promise<{ row: any | null; isNew: boolean; relinked: boolean; error: any }> {
   const baseRow = {
     user_id: user.id,
@@ -168,6 +170,43 @@ async function persistRawPlaidTxn(
     category: baseRow.category_raw,
   });
 
+  // Exact-ID replay: the row keeps its own identity. Its fingerprint is only a
+  // reconnect hint, so when another deposit already holds the plain value
+  // (a genuine twin: same day, amount and payor) this row keeps a suffixed one
+  // instead of failing the whole sync.
+  const writeRow = async (id: string) => {
+    let res = await adminClient
+      .from("plaid_transactions")
+      .update({ ...baseRow, dedupe_fingerprint: fingerprint })
+      .eq("id", id)
+      .select("*")
+      .single();
+    if (res.error?.code === "23505") {
+      res = await adminClient
+        .from("plaid_transactions")
+        .update({ ...baseRow, dedupe_fingerprint: `${fingerprint}|#${txn.transaction_id}` })
+        .eq("id", id)
+        .select("*")
+        .single();
+    }
+    return res;
+  };
+  const insertRow = async () => {
+    let res = await adminClient
+      .from("plaid_transactions")
+      .insert({ ...baseRow, dedupe_fingerprint: fingerprint })
+      .select("*")
+      .single();
+    if (res.error?.code === "23505") {
+      res = await adminClient
+        .from("plaid_transactions")
+        .insert({ ...baseRow, dedupe_fingerprint: `${fingerprint}|#${txn.transaction_id}` })
+        .select("*")
+        .single();
+    }
+    return res;
+  };
+
   // 1) Match by Plaid's transaction_id (same item, normal sync).
   const { data: byPlaidId } = await adminClient
     .from("plaid_transactions")
@@ -176,12 +215,7 @@ async function persistRawPlaidTxn(
     .maybeSingle();
 
   if (byPlaidId) {
-    const { data: updated, error } = await adminClient
-      .from("plaid_transactions")
-      .update({ ...baseRow, dedupe_fingerprint: fingerprint })
-      .eq("id", byPlaidId.id)
-      .select("*")
-      .single();
+    const { data: updated, error } = await writeRow(byPlaidId.id);
     return { row: updated, isNew: false, relinked: false, error };
   }
 
@@ -196,21 +230,7 @@ async function persistRawPlaidTxn(
       .eq("plaid_transaction_id", txn.pending_transaction_id)
       .maybeSingle();
     if (byPending) {
-      let { data: replaced, error } = await adminClient
-        .from("plaid_transactions")
-        .update({ ...baseRow, dedupe_fingerprint: fingerprint })
-        .eq("id", byPending.id)
-        .select("*")
-        .single();
-      if (error?.code === "23505") {
-        // Another deposit already holds this fingerprint: keep both rows distinct.
-        ({ data: replaced, error } = await adminClient
-          .from("plaid_transactions")
-          .update({ ...baseRow, dedupe_fingerprint: `${fingerprint}|#${txn.transaction_id}` })
-          .eq("id", byPending.id)
-          .select("*")
-          .single());
-      }
+      const { data: replaced, error } = await writeRow(byPending.id);
       if (error || !replaced) return { row: replaced, isNew: false, relinked: false, error };
       await refreshRoutedDeposit(adminClient, replaced);
       // Already routed while pending → nothing to route again. A pending row
@@ -220,46 +240,37 @@ async function persistRawPlaidTxn(
     }
   }
 
-  // 2) Match by stable fingerprint (reconnect / new item, same underlying txn).
-  //    Update plaid_transaction_id + plaid_account_id to the new identifiers
-  //    but preserve plaid_transactions.id so existing routed app rows
-  //    (transactions.plaid_transaction_ref, income_entries.linked_transaction_id)
-  //    stay linked and edits are preserved.
-  const { data: byFp } = await adminClient
+  // 2) Reconnect: the bank was disconnected and connected again, so Plaid
+  //    issued new transaction and account ids for a deposit we already hold.
+  //    The existing row keeps its id (routes, links and allocations survive)
+  //    and takes the new identifiers.
+  //
+  //    A row with the same date, amount and payor is that same deposit ONLY
+  //    when its bank account is no longer one of this connection's accounts.
+  //    A row on this account, or on another live account of this connection
+  //    (two accounts can share an institution and a mask), is a different,
+  //    genuine deposit and is always kept separate.
+  const { data: sameFacts } = await adminClient
     .from("plaid_transactions")
-    .select("id, plaid_account_id, plaid_transaction_id")
+    .select("id, plaid_account_id, dedupe_fingerprint")
     .eq("user_id", user.id)
-    .eq("dedupe_fingerprint", fingerprint)
-    .maybeSingle();
+    .eq("date", baseRow.date)
+    .eq("amount", baseRow.amount);
+  const stale = ((sameFacts || []) as any[])
+    .filter((r) => {
+      const fp = String(r.dedupe_fingerprint || "");
+      return fp === fingerprint || fp.startsWith(`${fingerprint}|#`);
+    })
+    .filter((r) => r.plaid_account_id !== txn.account_id && accountItemByPlaidId.get(r.plaid_account_id) !== item?.id)
+    .sort((x, y) => String(x.dedupe_fingerprint).length - String(y.dedupe_fingerprint).length || String(x.id).localeCompare(String(y.id)));
 
-  // Same bank account, different Plaid transaction: these are two real
-  // deposits that happen to share a date, amount and description (for example
-  // two separate $3,000 payments), not a reconnect. Keep both.
-  if (byFp && byFp.plaid_account_id === txn.account_id && byFp.plaid_transaction_id !== txn.transaction_id) {
-    const { data: inserted, error } = await adminClient
-      .from("plaid_transactions")
-      .insert({ ...baseRow, dedupe_fingerprint: `${fingerprint}|#${txn.transaction_id}` })
-      .select("*")
-      .single();
-    return { row: inserted, isNew: true, relinked: false, error };
-  }
-
-  if (byFp) {
-    const { data: relinked, error } = await adminClient
-      .from("plaid_transactions")
-      .update({ ...baseRow, dedupe_fingerprint: fingerprint })
-      .eq("id", byFp.id)
-      .select("*")
-      .single();
+  if (stale.length > 0) {
+    const { data: relinked, error } = await writeRow(stale[0].id);
     return { row: relinked, isNew: false, relinked: true, error };
   }
 
-  // 3) New transaction.
-  const { data: inserted, error } = await adminClient
-    .from("plaid_transactions")
-    .insert({ ...baseRow, dedupe_fingerprint: fingerprint })
-    .select("*")
-    .single();
+  // 3) New transaction (including a genuine twin of an existing deposit).
+  const { data: inserted, error } = await insertRow();
   return { row: inserted, isNew: true, relinked: false, error };
 }
 
@@ -657,6 +668,9 @@ Deno.serve(async (req) => {
     const accountMaskByPlaidId = new Map<string, string | null>(
       (userAccounts || []).map((a: any) => [a.plaid_account_id, a.account_mask || null]),
     );
+    const accountItemByPlaidId = new Map<string, string | null>(
+      (userAccounts || []).map((a: any) => [a.plaid_account_id, a.plaid_item_id || null]),
+    );
     const accountByPlaidId = new Map(accounts.map((a) => [a.plaid_account_id, a]));
     const ownedAccountIds = new Set(accounts.map((a) => a.plaid_account_id));
     const stats: Record<string, AccountStat> = {};
@@ -948,7 +962,7 @@ Deno.serve(async (req) => {
             }
 
             const { row: plaidTxRow, isNew, relinked, error: plaidTxError } =
-              await persistRawPlaidTxn(adminClient, user, orgId, item, txn, accountMaskByPlaidId);
+              await persistRawPlaidTxn(adminClient, user, orgId, item, txn, accountMaskByPlaidId, accountItemByPlaidId);
 
             if (plaidTxError || !plaidTxRow) {
               console.error("Persist raw plaid_transaction error:", { account_id: txn.account_id, transaction_id: txn.transaction_id, error: plaidTxError });
@@ -1000,7 +1014,7 @@ Deno.serve(async (req) => {
             }
 
             const { row: plaidRow, error: rawUpdateError } =
-              await persistRawPlaidTxn(adminClient, user, orgId, item, txn, accountMaskByPlaidId);
+              await persistRawPlaidTxn(adminClient, user, orgId, item, txn, accountMaskByPlaidId, accountItemByPlaidId);
 
             if (rawUpdateError || !plaidRow) {
               console.error("Persist modified raw plaid_transaction error:", { account_id: txn.account_id, transaction_id: txn.transaction_id, error: rawUpdateError });

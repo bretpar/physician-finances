@@ -54,6 +54,9 @@ import UnclassifiedPaymentsNote from "@/components/tax/UnclassifiedPaymentsNote"
 import { formatDate, formatDateShort, formatMonthYear, getTodayLocalDateString } from "@/lib/localDate";
 import { SimpleTaxReminderModal } from "@/components/SimpleTaxReminderModal";
 import { isPersonalIncomeReportable } from "@/lib/personalIncomeReportability";
+import { isProvisionalPayroll } from "@/lib/payrollConfirmation";
+import UnconfirmedPayrollNote from "@/components/tax/UnconfirmedPayrollNote";
+import ConfirmPayrollDetailsDialog from "@/components/ConfirmPayrollDetailsDialog";
 import { RecommendedSetAsideInfo } from "@/components/RecommendedSetAsideInfo";
 import { SourceEmployerCombobox, persistNewSourceIfRequested } from "@/components/SourceEmployerCombobox";
 import { useCreateIncomeSource, type SourceKind } from "@/hooks/useIncomeSources";
@@ -240,6 +243,7 @@ export default function PersonalIncome() {
   const { data: rawEntriesUnsafe = [], isLoading } = usePersonalIncomeEntries();
   const { companies } = useCompanies();
   const [filterReview, setFilterReview] = useState<"all" | "needs_review">("all");
+  const [confirmPayrollEntry, setConfirmPayrollEntry] = useState<PersonalIncomeEntry | null>(null);
   const [filterPlanner, setFilterPlanner] = useState<"all" | "from_planner">("all");
   // CANONICAL: defensive dedupe so a transient sync hiccup or replication lag
   // can never render two semantic income events for the same YTD catch-up.
@@ -491,9 +495,11 @@ export default function PersonalIncome() {
     // YTD catch-up mirror rows carry include_in_tax_estimate=false (so the tax
     // engine doesn't double-count the catch-up entry), but they ARE real income
     // shown in this ledger — they must be counted in the header totals.
+    // Unconfirmed Planner estimates are listed below but are not recorded
+    // actuals: they stay out of these totals until their payroll is confirmed.
     const reportableEntries = entries.filter(
       (e) =>
-        isPersonalIncomeReportable(e as any) ||
+        (isPersonalIncomeReportable(e as any) && !isProvisionalPayroll(e as any)) ||
         (e as any).entry_kind === "ytd_catchup",
     );
 
@@ -1140,6 +1146,7 @@ export default function PersonalIncome() {
       </div>
 
 
+      <UnconfirmedPayrollNote entries={rawEntries as any[]} className="mb-3" />
       <DepositDiscrepancyAlert
         records={depositDiscrepancies}
         onOpen={(rec) => {
@@ -1334,9 +1341,15 @@ export default function PersonalIncome() {
                       </DropdownMenuItem>
                     )}
                     {(entry as any).needs_review && (
-                      <DropdownMenuItem onClick={() => markReviewed.mutate(entry.id)}>
-                        <CheckCircle2 className="h-4 w-4 mr-2" /> Mark as reviewed
-                      </DropdownMenuItem>
+                      isProvisionalPayroll(entry as any) ? (
+                        <DropdownMenuItem onClick={() => setConfirmPayrollEntry(entry)}>
+                          <CheckCircle2 className="h-4 w-4 mr-2" /> Confirm payroll details
+                        </DropdownMenuItem>
+                      ) : (
+                        <DropdownMenuItem onClick={() => markReviewed.mutate(entry.id)}>
+                          <CheckCircle2 className="h-4 w-4 mr-2" /> Mark as reviewed
+                        </DropdownMenuItem>
+                      )
                     )}
                     <DropdownMenuItem
                       onClick={() => {
@@ -2180,6 +2193,11 @@ export default function PersonalIncome() {
       />
 
       {/* Combined payment: one deposit across several paychecks */}
+      <ConfirmPayrollDetailsDialog
+        entry={confirmPayrollEntry}
+        open={!!confirmPayrollEntry}
+        onOpenChange={(o) => { if (!o) setConfirmPayrollEntry(null); }}
+      />
       <DepositAllocationModal
         deposit={allocationDeposit}
         open={!!allocationDeposit}
@@ -2535,6 +2553,8 @@ export default function PersonalIncome() {
             needsReview={!!(e as any).needs_review}
             markReviewedPending={updateMutation.isPending}
             onMarkReviewed={() => {
+              // An unconfirmed Planner estimate is confirmed with its payroll details.
+              if (isProvisionalPayroll(e as any)) { const target = e; setDetailEntry(null); setConfirmPayrollEntry(target); return; }
               updateMutation.mutate(
                 { id: e.id, needs_review: false } as any,
                 {

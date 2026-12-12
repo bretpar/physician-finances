@@ -72,7 +72,10 @@ export function IncomeLinkModal({ entry, open, onOpenChange, onAllocate }: Props
             await supabase
               .from("income_entries")
               .update({ needs_review: false, reviewed_at: new Date().toISOString() } as any)
-              .in("id", [entry.id, selectedId]);
+              .in("id", [entry.id, selectedId])
+              // Linking confirms cash only: an unconfirmed Planner estimate stays
+              // provisional until its payroll details are confirmed.
+              .neq("origin_type", "planner_converted");
           } catch { /* non-fatal */ }
           toast.success("Income linked successfully. This paycheck will only be counted once.");
           setSelectedId(null);

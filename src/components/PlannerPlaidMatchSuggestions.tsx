@@ -79,7 +79,10 @@ export function PlannerPlaidMatchSuggestions({ entries, linkedEntryIds }: Props)
             await supabase
               .from("income_entries")
               .update({ needs_review: false, reviewed_at: new Date().toISOString() } as any)
-              .in("id", [planner.id, bank.id]);
+              .in("id", [planner.id, bank.id])
+              // Linking confirms cash only: an unconfirmed Planner estimate stays
+              // provisional until its payroll details are confirmed.
+              .neq("origin_type", "planner_converted");
           } catch { /* non-fatal */ }
           toast.success("Income linked. This paycheck will only be counted once.");
         },

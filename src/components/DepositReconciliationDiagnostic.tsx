@@ -28,14 +28,15 @@ export default function DepositReconciliationDiagnostic() {
   const { data, isLoading, error } = useQuery({
     queryKey: ["deposit-reconciliation-diagnostic"],
     queryFn: async () => {
-      const [transactions, transactionLinks, incomeEntries, incomeEntryLinks, plannerConversions] = await Promise.all([
-        selectAll("transactions", "id, vendor, amount, transaction_date, transaction_type, source_type, status, excluded_from_reports, linked_group_id, linked_plaid_amount, plaid_transaction_ref"),
-        selectAll("transaction_links", "id, linked_group_id, manual_transaction_id, plaid_transaction_record_id, status"),
-        selectAll("income_entries", "id, name, company, income_date, status, origin_type, gross_amount, deposited_amount, taxes_withheld, federal_withholding, state_withholding, ss_withholding, medicare_withholding, pre_tax_deductions, retirement_401k, hsa_contribution, healthcare_deduction, include_in_tax_estimate, linked_transaction_id"),
-        selectAll("income_entry_links", "id, linked_group_id, canonical_entry_id, merged_entry_id, status"),
-        selectAll("planner_conversions", "id, occurrence_date, income_entry_id, transaction_id, status"),
+      const [transactions, transactionLinks, incomeEntries, incomeEntryLinks, plannerConversions, plaidTransactions] = await Promise.all([
+        selectAll("transactions", "id, user_id, organization_id, vendor, amount, transaction_date, transaction_type, source_type, status, excluded_from_reports, linked_group_id, linked_plaid_amount, plaid_transaction_ref"),
+        selectAll("transaction_links", "id, user_id, organization_id, linked_group_id, manual_transaction_id, plaid_transaction_record_id, status"),
+        selectAll("income_entries", "id, user_id, organization_id, name, company, income_date, status, origin_type, origin_planner_conversion_id, needs_review, reviewed_at, gross_amount, paycheck_amount, deposited_amount, taxes_withheld, federal_withholding, state_withholding, ss_withholding, medicare_withholding, pre_tax_deductions, retirement_401k, hsa_contribution, healthcare_deduction, include_in_tax_estimate, linked_transaction_id"),
+        selectAll("income_entry_links", "id, user_id, organization_id, linked_group_id, canonical_entry_id, merged_entry_id, status, allocated_amount, allocation_expected_net"),
+        selectAll("planner_conversions", "id, occurrence_date, stream_id, bonus_event_id, ledger_bucket, income_entry_id, transaction_id, status"),
+        selectAll("plaid_transactions", "id, plaid_transaction_id, plaid_account_id, date, amount, name, pending, dedupe_fingerprint"),
       ]);
-      return { transactions, transactionLinks, incomeEntries, incomeEntryLinks, plannerConversions };
+      return { transactions, transactionLinks, incomeEntries, incomeEntryLinks, plannerConversions, plaidTransactions };
     },
   });
   const findings = useMemo(() => (data ? runDepositReconciliationDiagnostic(data) : []), [data]);
@@ -48,7 +49,7 @@ export default function DepositReconciliationDiagnostic() {
   return (
     <Card data-testid="deposit-reconciliation-diagnostic">
       <CardHeader>
-        <CardTitle className="text-sm">Multi-deposit reconciliation — dry run</CardTitle>
+        <CardTitle className="text-sm">Deposit reconciliation integrity — dry run</CardTitle>
         <CardDescription>
           Read-only. Lists this account&apos;s affected records and what a repair would change. Nothing is modified or reclassified.
         </CardDescription>

@@ -8,12 +8,12 @@ import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
-import { supabase } from "@/integrations/supabase/client";
 import { usePersonalIncomeEntries, type PersonalIncomeEntry } from "@/hooks/usePersonalIncome";
 import {
   isImportedCashIncomeRow, useConfirmDepositAllocation, useIncomeMatchGroups, useUnlinkIncomeMatchGroupItem,
+  type DepositAllocationInput,
 } from "@/hooks/useIncomeMatching";
-import { useManualPlannerConvert } from "@/hooks/useProjectedIncome";
+import { assertPlannerOccurrenceOpen, buildPlannedPersonalEntryFields } from "@/hooks/useProjectedIncome";
 import { usePlannerAllocationCandidates, type PlannedAllocationCandidate } from "@/hooks/useDepositAllocation";
 import { expectedNetFromRecord, fromCents, toCents } from "@/lib/depositReconciliation";
 import { checkAllocation, parseDollarsToCents, suggestAllocation } from "@/lib/depositAllocation";
@@ -59,7 +59,6 @@ export function DepositAllocationModal({ deposit, open, onOpenChange }: {
   const { data: groups } = useIncomeMatchGroups();
   const depositYear = deposit ? Number(String(deposit.income_date).slice(0, 4)) : null;
   const { candidates: planned, buildConvertInput } = usePlannerAllocationCandidates(open ? depositYear : null);
-  const convert = useManualPlannerConvert();
   const confirmAllocation = useConfirmDepositAllocation();
   const unlink = useUnlinkIncomeMatchGroupItem();
   const [selected, setSelected] = useState<string[]>([]);
@@ -199,30 +198,36 @@ export function DepositAllocationModal({ deposit, open, onOpenChange }: {
     if (!deposit || check.errors.length > 0) return;
     setSaving(true);
     try {
-      const allocations: Array<{ entryId: string; cents: number }> = [];
+      // Nothing is written here. Planned paychecks are only described; the
+      // single allocation step records them and saves every share together.
+      const allocations: DepositAllocationInput[] = [];
       for (const l of selectedLines) {
-        let entryId = l.entryId;
         if (l.kind === "planned" && l.planned) {
-          // Record the planned paycheck exactly as the Planner would. An
-          // occurrence that was already recorded returns its existing entry.
-          const res = await convert.mutateAsync(buildConvertInput(l.planned.occurrence));
-          if (!res?.conversionId) throw new Error(`Could not record ${l.label}. Nothing was allocated.`);
-          const { data } = await supabase
-            .from("planner_conversions")
-            .select("income_entry_id")
-            .eq("id", res.conversionId)
-            .maybeSingle();
-          entryId = (data as any)?.income_entry_id ?? undefined;
-          if (!entryId) throw new Error(`${l.label} is already recorded elsewhere. Open it in the Income Planner first.`);
+          const input = buildConvertInput(l.planned.occurrence);
+          await assertPlannerOccurrenceOpen({ sourceId: input.sourceId, label: input.label, occurrenceDate: input.occurrenceDate });
+          const entry = buildPlannedPersonalEntryFields(input);
+          allocations.push({
+            cents: centsOf(l),
+            expectedNet: Number((entry as any).deposited_amount) || fromCents(l.expectedCents),
+            planned: {
+              streamId: input.streamId,
+              bonusEventId: input.bonusEventId ?? null,
+              occurrenceDate: input.occurrenceDate,
+              entry,
+            },
+          });
+        } else if (l.entryId) {
+          allocations.push({ entryId: l.entryId, cents: centsOf(l), expectedNet: fromCents(l.expectedCents) });
         }
-        if (!entryId) continue;
-        allocations.push({ entryId, cents: centsOf(l) });
       }
-      await confirmAllocation.mutateAsync({ depositEntryId: deposit.id, allocations });
-      onOpenChange(false);
+      // The allocation reports its own result; the window closes only once it is saved.
+      await confirmAllocation.mutateAsync({ depositEntryId: deposit.id, allocations }).then(
+        () => onOpenChange(false),
+        () => undefined,
+      );
     } catch (e: any) {
-      // Mutations report their own errors; this covers the steps in between.
-      if (!confirmAllocation.isError && !convert.isError) toast.error(e?.message || "Could not save the allocation");
+      // Checks before the allocation step (e.g. a company closure period).
+      toast.error(e?.message || "Could not save the allocation");
     } finally {
       setSaving(false);
     }
@@ -336,7 +341,7 @@ export function DepositAllocationModal({ deposit, open, onOpenChange }: {
                       {diff !== 0 && (
                         <p className="text-xs text-muted-foreground">
                           {l.kind === "planned"
-                            ? "It will be recorded with the Planner's estimated gross and withholding and flagged for review — the net deposit is not treated as gross income."
+                            ? "It will be recorded with the Planner's estimated gross and withholding as unconfirmed payroll — the net deposit is not treated as gross income."
                             : "Gross pay and withholding stay as saved. This paycheck will be flagged so you can check its payroll breakdown."}
                         </p>
                       )}

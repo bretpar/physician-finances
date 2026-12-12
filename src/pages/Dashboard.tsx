@@ -36,6 +36,9 @@ import { useQuarterRecommendationInput } from "@/hooks/useQuarterRecommendationI
 import TaxDataUnavailable from "@/components/tax/TaxDataUnavailable";
 import UnclassifiedPaymentsNote from "@/components/tax/UnclassifiedPaymentsNote";
 import UnresolvedPaychecksNote from "@/components/tax/UnresolvedPaychecksNote";
+import UnconfirmedPayrollNote from "@/components/tax/UnconfirmedPayrollNote";
+import { isPersonalIncomeReportable } from "@/lib/personalIncomeReportability";
+import { isProvisionalPayroll } from "@/lib/payrollConfirmation";
 import { normalizeFilingType } from "@/lib/filingTypes";
 import { parseLocalDate } from "@/lib/localDate";
 
@@ -206,6 +209,7 @@ export default function Dashboard() {
       if (d && d.getFullYear() === currentYear) seen.add(d.getMonth());
     }
     for (const e of personalEntries || []) {
+      if (!isPersonalIncomeReportable(e as any)) continue;
       const d = parseLocalDate(e.income_date);
       if (d && d.getFullYear() === currentYear) seen.add(d.getMonth());
     }
@@ -229,7 +233,7 @@ export default function Dashboard() {
         createdAt: t.created_at,
         source: "business" as const,
       }));
-    const fromPersonal = (personalEntries || []).map((e) => ({
+    const fromPersonal = (personalEntries || []).filter((e) => isPersonalIncomeReportable(e as any)).map((e) => ({
       id: e.id,
       amount: Number(e.gross_amount || 0),
       date: e.income_date,
@@ -360,12 +364,16 @@ export default function Dashboard() {
       if (t.transaction_type !== "income") continue;
       if (isExcludedFromBusiness(t as any)) continue;
       if (!inYear(t.transaction_date)) continue;
-      months[monthOf(t.transaction_date)].actual += Math.abs(t.amount);
+      // An unconfirmed Planner estimate is still planned income, counted once.
+      months[monthOf(t.transaction_date)][isProvisionalPayroll(t as any) ? "planned" : "actual"] += Math.abs(t.amount);
     }
     for (const e of personalEntries || []) {
+      // Shared eligibility: a released or merged bank deposit stays visible for
+      // review on the Income page but is never income of its own here.
+      if (!isPersonalIncomeReportable(e as any)) continue;
       if (!inYear(e.income_date)) continue;
       if (investmentPosition.fullYear.personalIdsHandled.has(String(e.id))) continue;
-      months[monthOf(e.income_date)].actual += Number(e.gross_amount || 0);
+      months[monthOf(e.income_date)][isProvisionalPayroll(e as any) ? "planned" : "actual"] += Number(e.gross_amount || 0);
     }
     for (const r of investmentPosition.fullYear.records) {
       if (!inYear(r.date)) continue;
@@ -444,6 +452,8 @@ export default function Dashboard() {
       {isCurrentYearView && (w4Status === "ready" || w4Status === "provisional") && (
         <UnresolvedPaychecksNote rows={w4Rows as any[]} occurrences={w4Unresolved} projectedHouseholdGross={w4HouseholdGross} />
       )}
+
+      <UnconfirmedPayrollNote entries={personalEntries as any[]} taxYear={currentYear} />
 
       <div data-testid="dashboard-summary">
 
