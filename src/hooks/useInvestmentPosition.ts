@@ -5,6 +5,7 @@ import { usePersonalIncomeEntries } from "@/hooks/usePersonalIncome";
 import { useTaxSettings } from "@/hooks/useTaxSettings";
 import { isPersonalIncomeReportable } from "@/lib/personalIncomeReportability";
 import { getTodayLocalDateString } from "@/lib/localDate";
+import { useSelectedFinancialYear } from "@/lib/financialYearStore";
 import { computeInvestmentPosition, carryforwardForYear, type InvestmentRecord } from "@/lib/investmentCalculation";
 
 /**
@@ -19,7 +20,8 @@ export function useInvestmentPosition(options: { excludeInvestmentEntryId?: stri
   const { data: settings } = useTaxSettings();
   const confirmedDuplicateKeys = useInvestmentDuplicateConfirmations();
   const today = getTodayLocalDateString();
-  const taxYear = Number(today.slice(0, 4));
+  // Shared selected financial year (the current year unless the user changed it).
+  const taxYear = useSelectedFinancialYear();
   const { excludeInvestmentEntryId, extraRecords } = options;
 
   return useMemo(() => {

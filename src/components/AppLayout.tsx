@@ -18,6 +18,8 @@ import {
 } from "lucide-react";
 import { BrandLogo } from "@/components/BrandLogo";
 import InsightsBell from "@/components/insights/InsightsBell";
+import FinancialYearSelector from "@/components/FinancialYearSelector";
+import { resetSelectedFinancialYear } from "@/lib/financialYearStore";
 import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/button";
 import { usePlannerConversionFallback } from "@/hooks/usePlannerConversion";
@@ -74,6 +76,10 @@ const navGroups: NavGroup[] = [
     ],
   },
 ];
+
+// Pages whose figures follow the shared financial year. Reports keeps its own
+// existing Tax Year control, which reads and writes the same selection.
+const FINANCIAL_YEAR_ROUTES = new Set(["/", "/personal-income", "/business-activity", "/investments", "/taxes", "/projected-income", "/deductions"]);
 
 // Flat list used for header-title lookup and visibility filtering.
 const navItems: NavItem[] = navGroups.flatMap((group) => group.items);
@@ -217,6 +223,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               if (signingOut) return;
               setSigningOut(true);
               try {
+                resetSelectedFinancialYear();
                 await signOut();
               } catch (err) {
                 // Never trap the user on a protected page — even if the
@@ -258,6 +265,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               return item ? (useW2OnlyLabels && item.w2OnlyLabel ? item.w2OnlyLabel : item.label) : "Page";
             })()}
           </h2>
+          {FINANCIAL_YEAR_ROUTES.has(location.pathname) && (
+            <FinancialYearSelector allowFutureYear={can("incomePlannerForecastMode")} />
+          )}
           <InsightsBell />
         </header>
         <main

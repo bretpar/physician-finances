@@ -435,7 +435,21 @@ export interface ReportsEstimatedPayments {
 export const PAYMENT_JURISDICTION_NOTE = "Estimated tax payments are not recorded as federal or state. The amounts shown may include either; confirm the jurisdiction of each payment before applying it.";
 export const HOUSEHOLD_ESTIMATE_NOTE = (company: string) => `A company filter (${company}) is selected, but the tax estimate, withholding, estimated payments and reserves are household-wide and are not limited to that company.`;
 
-/** Estimated payments only — payroll withholding and reserves are never included. */
+/**
+ * Reporting cutoff for estimated tax payments: recorded through today.
+ * Deliberately NOT the income cutoff. A payment belongs to the tax year it
+ * is APPLIED to, so a January payment for last year's Q4 is dated after that
+ * year's Dec 31 income cutoff and still counts — once — in that year.
+ */
+export function paymentReportCutoff(today: string): string {
+  return today;
+}
+
+/**
+ * Estimated payments only — payroll withholding and reserves are never included.
+ * `cutoff` is the PAYMENT cutoff (see paymentReportCutoff), compared with the
+ * payment date; the tax year comes only from the applied year.
+ */
 export function buildRecordedEstimatedPayments(payments: readonly Row[], taxYear: number, cutoff: string): ReportsEstimatedPayments {
   const byQuarter = { Q1: 0, Q2: 0, Q3: 0, Q4: 0 };
   let total = 0, unassignedQuarter = 0, count = 0;

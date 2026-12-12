@@ -1,3 +1,4 @@
+import { currentTaxYear as currentCalendarTaxYear } from "@/lib/taxYearContext";
 import { IncomeLinkIssuesBanner } from "@/components/IncomeLinkIssuesBanner";
 import { useState } from "react";
 import { Download, Loader2 } from "lucide-react";
@@ -51,7 +52,7 @@ function okRows(d: DatasetResult | undefined): Record<string, unknown>[] | null 
 
 export default function TaxReconciliationExportCard() {
   const [busy, setBusy] = useState(false);
-  const est = useTaxEstimate();
+  const est = useTaxEstimate({ taxYear: currentCalendarTaxYear() });
   const actualBreakdown = useTaxBreakdown(undefined, "actual");
   const forecastBreakdown = useTaxBreakdown(undefined, "forecast");
   const loading = est.isLoading || actualBreakdown.isLoading || forecastBreakdown.isLoading;

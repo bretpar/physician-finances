@@ -110,7 +110,10 @@ export interface UnifiedTaxInput {
 
   // ── Settings ──
   filingStatus: FilingStatus;
+  /** Total tax of the year before `taxYear` (0 = not recorded). */
   lastYearTax: number;
+  /** AGI of the year before `taxYear`; null/omitted = not recorded. */
+  priorYearAgi?: number | null;
   standardDeductionOverride?: number | null;
   ssWageCap: number;
   /** Tax year whose federal rules apply. Omitted = legacy default year. */
@@ -444,6 +447,7 @@ export function computeUnifiedTaxEstimate(input: UnifiedTaxInput): UnifiedTaxRes
     taxesWithheld: combinedFederalWithheld,
     filingStatus,
     lastYearTax,
+    priorYearAgi: input.priorYearAgi ?? null,
     standardDeductionOverride,
     ssWageCap,
     taxYear: input.taxYear,

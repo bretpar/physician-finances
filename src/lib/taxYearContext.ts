@@ -106,3 +106,20 @@ export function remainingReservePeriods(ctx: TaxYearContext, receivedEntryCount:
 export function forecastFromDate(ctx: TaxYearContext): string | null {
   return ctx.position === "past" ? null : ctx.asOf;
 }
+
+/**
+ * Which calculated result each view should show for a tax year:
+ *  • finished year  → recorded actuals for every view (nothing is projected
+ *    or annualized after the year has closed);
+ *  • running year   → unchanged (actuals, annualized pace, planned forecast);
+ *  • future year    → the full-year projection also stands in for "current
+ *    pace", which would otherwise be a misleading $0.
+ */
+export function selectYearResults<T>(
+  position: TaxYearPosition,
+  results: { actual: T; pace: T; planned: T },
+): { actualResult: T; currentPaceResult: T; forecastResult: T } {
+  if (position === "past") return { actualResult: results.actual, currentPaceResult: results.actual, forecastResult: results.actual };
+  if (position === "future") return { actualResult: results.actual, currentPaceResult: results.planned, forecastResult: results.planned };
+  return { actualResult: results.actual, currentPaceResult: results.pace, forecastResult: results.planned };
+}

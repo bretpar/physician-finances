@@ -47,6 +47,12 @@ export interface QuarterRecommendationInputOptions {
    * Create mode passes nothing and is unchanged.
    */
   excludeTransactionId?: string | null;
+  /**
+   * Tax year whose liability, rules and Planner occurrences feed the quarter
+   * target. Omitted = the shared selected financial year. A quarter must
+   * always be priced from its own tax year (2026 Q4 from 2026, never 2027).
+   */
+  taxYear?: number;
 }
 
 export interface QuarterRecommendationSharedInput
@@ -59,6 +65,8 @@ export interface QuarterRecommendationSharedInput
   selfEmploymentTax: number;
   /** Full TaxPayment rows so consumers like QuarterlyTracker keep their typed shape. */
   payments: TaxPayment[];
+  /** Tax year these inputs were calculated for. */
+  taxYear: number;
   /** True when state income tax is part of the annual liability/target. */
   stateIncomeTaxIncludedInTarget: boolean;
   isLoading: boolean;
@@ -80,7 +88,9 @@ export function useQuarterRecommendationInput(
     currentPaceEstimate,
     forecastEstimate,
     isLoading: estLoading,
-  } = useTaxEstimate({ excludeTransactionId });
+    taxYearContext,
+  } = useTaxEstimate({ excludeTransactionId, taxYear: options.taxYear });
+  const taxYear = taxYearContext.taxYear;
   const { data: transactions, isLoading: txLoading } = useTransactions();
   const { data: incomeEntries, isLoading: incLoading } = useIncomeEntries();
   const { data: personalEntries, isLoading: piLoading } = usePersonalIncomeEntries();
@@ -128,8 +138,9 @@ export function useQuarterRecommendationInput(
         closureLookup,
         undefined,
         fsaConfigsByStream(streams || [], companies || []),
+        taxYear,
       ),
-    [streams, bonuses, incomeEntries, overrides, plannerConversions, businessTxsForMatching, closureLookup, companies],
+    [streams, bonuses, incomeEntries, overrides, plannerConversions, businessTxsForMatching, closureLookup, companies, taxYear],
   );
 
   const manualSavings = useMemo(
@@ -203,6 +214,7 @@ export function useQuarterRecommendationInput(
     investmentEntries: scopedInvestmentEntries,
     projectedPaychecks: projectedWithCoverage,
     payments,
+    taxYear,
     manualSavings,
     // Symmetry: state withholding may only be credited toward quarterly Paid
     // when state income tax is actually part of the target.

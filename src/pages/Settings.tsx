@@ -1,3 +1,4 @@
+import { currentTaxYear as currentCalendarTaxYear } from "@/lib/taxYearContext";
 import { settingsGroupForParams, type SettingsGroup } from "@/lib/settingsDeepLink";
 import { Link as RouterLink } from "react-router-dom";
 import { ArrowLeftRight, ShieldCheck, FileText, LayoutDashboard, LifeBuoy } from "lucide-react";
@@ -212,7 +213,7 @@ type WithholdingDraft = {
 
 function TaxWithholdingSection() {
   const { data } = useTaxSettings();
-  const { actualDebug, currentPaceDebug, currentPaceEstimate, isLoading: taxEstimateLoading } = useTaxEstimate();
+  const { actualDebug, currentPaceDebug, currentPaceEstimate, isLoading: taxEstimateLoading } = useTaxEstimate({ taxYear: currentCalendarTaxYear() });
   const updateMutation = useUpdateTaxSettings();
   const { isLocked: isLockedFeature } = useFeatureAccess();
   // Planner-dependent withholding mode requires the Premium Income Planner

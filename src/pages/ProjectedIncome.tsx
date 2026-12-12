@@ -1,3 +1,4 @@
+import { useFinancialYear } from "@/lib/financialYearStore";
 import { InvestmentIncompleteNotice } from "@/components/tax/InvestmentIncompleteNotice";
 import { FSA_KINDS, FSA_LABELS, fsaTotal, readPlannerFsa, plannerFsaNotes, projectFsa, readFsaConfigs, type FsaKind } from "@/lib/fsaDeductions";
 import { employerMatchFormulaByStream, isW2CompanyType, plannerEmployerInput, plannerEmployerNotes } from "@/lib/employerMatchPaycheck";
@@ -263,10 +264,11 @@ import { deriveOtherPreTax, pickExistingBankTransactionId } from "@/lib/plannerO
 
 
 
-const emptyForm = (monthIdx?: number): StreamForm => {
+const emptyForm = (monthIdx?: number, planYear?: number): StreamForm => {
   const now = new Date();
-  const year = now.getFullYear();
-  const month = monthIdx !== undefined ? monthIdx : now.getMonth();
+  // New plans default into the financial year being viewed.
+  const year = planYear ?? now.getFullYear();
+  const month = monthIdx !== undefined ? monthIdx : planYear != null && planYear !== now.getFullYear() ? 0 : now.getMonth();
   const dateStr = `${year}-${String(month + 1).padStart(2, "0")}-15`;
   return {
     company: "",
@@ -429,6 +431,8 @@ export default function ProjectedIncome() {
   const { data: businessTransactions } = useTransactions();
   const { data: taxSettings } = useTaxSettings();
   const { forecastEstimate, forecastDebug, onboardingForecast } = useTaxEstimate();
+  // The Planner shows the shared selected financial year.
+  const { year: planYear, position: planYearPosition } = useFinancialYear();
   // CANONICAL withholding — shared with Personal Income + Tax Overview.
   const canonicalWithholding = useCanonicalWithholding("ProjectedIncome");
 
@@ -563,8 +567,8 @@ export default function ProjectedIncome() {
   const projectedPaychecks = useMemo(() => {
     if (!streams || !bonuses) return [];
     return generateProjectedPaychecks(streams, bonuses, incomeEntriesForMatching, overrides || [], plannerConversions || [], businessTxsForMatching,
-      employerRetirementReducesByStream(streams, companies), closureLookup, employerMatchFormulaByStream(streams, companies), fsaConfigsByStream(streams, companies));
-  }, [streams, bonuses, incomeEntriesForMatching, overrides, plannerConversions, businessTxsForMatching, companies, closureLookup]);
+      employerRetirementReducesByStream(streams, companies), closureLookup, employerMatchFormulaByStream(streams, companies), fsaConfigsByStream(streams, companies), planYear);
+  }, [streams, bonuses, incomeEntriesForMatching, overrides, plannerConversions, businessTxsForMatching, companies, closureLookup, planYear]);
 
   const projectedTotals = useMemo(() => getProjectedTotals(projectedPaychecks, streams || []), [projectedPaychecks, streams]);
 
@@ -593,7 +597,7 @@ export default function ProjectedIncome() {
 
   const actualYTD = useMemo(() => {
     if (!incomeEntries) return { income: 0, withheld: 0, retirement: 0, deductions: 0 };
-    const year = new Date().getFullYear();
+    const year = planYear;
     const ytd = incomeEntries.filter((e) => e.income_date.startsWith(String(year)));
     return {
       income: ytd.reduce((s, e) => s + Number(e.paycheck_amount), 0),
@@ -607,7 +611,7 @@ export default function ProjectedIncome() {
       retirement: ytd.reduce((s, e) => s + Number(e.retirement_401k), 0),
       deductions: ytd.reduce((s, e) => s + Number(e.pre_tax_deductions), 0),
     };
-  }, [incomeEntries, canonicalWithholding]);
+  }, [incomeEntries, canonicalWithholding, planYear]);
 
   const byMonth = useMemo(() => {
     const map = new Map<number, ProjectedPaycheck[]>();
@@ -635,11 +639,11 @@ export default function ProjectedIncome() {
   /* ---- Presentation-only roll-ups (no new tax math) ---------------- */
   const ytdHsa = useMemo(() => {
     if (!incomeEntries) return 0;
-    const year = String(new Date().getFullYear());
+    const year = String(planYear);
     return incomeEntries
       .filter((e) => e.income_date.startsWith(year))
       .reduce((s, e) => s + Number((e as any).hsa_contribution || 0), 0);
-  }, [incomeEntries]);
+  }, [incomeEntries, planYear]);
   const projectedHsa = ytdHsa + (projectedTotals.hsaContribution || 0);
   const projectedTaxes = forecastEstimate?.totalTaxLiability || 0;
   const projectedTakeHome = Math.max(
@@ -650,7 +654,7 @@ export default function ProjectedIncome() {
     const r = Number(forecastEstimate?.effectiveRate ?? 0);
     return r <= 1 ? r * 100 : r;
   })();
-  const monthsRemaining = 12 - new Date().getMonth();
+  const monthsRemaining = planYearPosition === "past" ? 0 : planYearPosition === "future" ? 12 : 12 - new Date().getMonth();
 
   const visibleIncomeSubtypes = useMemo(() =>
     filterIncomeTypeOptions(INCOME_SUBTYPES, taxSettings?.householdIncomeStreams, form.ui_income_subtype),
@@ -814,7 +818,7 @@ export default function ProjectedIncome() {
 
 
   const resetForm = () => {
-    setForm(emptyForm());
+    setForm(emptyForm(undefined, planYear));
     setEditingId(null);
     setShowForm(false);
     setAdvancedOpen(false);
@@ -826,7 +830,7 @@ export default function ProjectedIncome() {
   };
 
   const openAddForMonth = (monthIdx: number) => {
-    setForm(emptyForm(monthIdx));
+    setForm(emptyForm(monthIdx, planYear));
     setEditingId(null);
     setAdvancedOpen(false);
     setUsingCompanyDefaults(false);
@@ -1228,7 +1232,9 @@ export default function ProjectedIncome() {
     );
   };
 
-  const currentMonth = new Date().getMonth();
+  // Month "today" sits in for the viewed year: every month is past in a
+  // finished year, none is past before the year starts.
+  const currentMonth = planYearPosition === "past" ? 12 : planYearPosition === "future" ? -1 : new Date().getMonth();
 
   if (streamsLoading || bonusesLoading) {
     return (
@@ -1517,7 +1523,7 @@ export default function ProjectedIncome() {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <p className="font-semibold text-foreground truncate">
-                        {monthName} {new Date().getFullYear()}
+                        {monthName} {planYear}
                       </p>
                       {isExpanded ? (
                         <ChevronDown className="h-4 w-4 text-muted-foreground shrink-0" />

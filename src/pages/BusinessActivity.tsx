@@ -1,3 +1,5 @@
+import { useFinancialYear } from "@/lib/financialYearStore";
+import { isInTaxYear } from "@/lib/taxYearScope";
 import { useState, useMemo, useEffect } from "react";
 import type { CoverageStatus } from "@/lib/catchUpRecommendation";
 import { ExpenseCategoryCombobox, mapLegacyCategory } from "@/components/ExpenseCategoryCombobox";
@@ -461,9 +463,14 @@ export default function Transactions() {
   // Company filter uses the canonical companies.id stored on transactions.source_id
   // (NOT the denormalized text in `entity`). This is the single source of truth
   // for which business a transaction belongs to.
+  // The shared financial year scopes the ledger unless the user set an
+  // explicit date range with the existing date filters (those win).
+  const { year: selectedYear, position: yearPosition } = useFinancialYear();
+  const hasExplicitDateRange = !!filterDateFrom || !!filterDateTo;
   const filtered = useMemo(() => {
     return transactions.filter((t) => {
       const txType = (t.transaction_type || "expense");
+      if (!hasExplicitDateRange && !isInTaxYear(t.transaction_date, selectedYear)) return false;
       // Hide account transfers when the toggle is on — but never hide
       // them if the user explicitly picked the Transfer tab (they're
       // trying to look at exactly these rows).
@@ -478,7 +485,7 @@ export default function Transactions() {
       if (filterDateTo && t.transaction_date > filterDateTo) return false;
       return true;
     });
-  }, [transactions, search, filterType, filterCompany, filterSource, filterReview, filterPlanner, filterDateFrom, filterDateTo, hideTransfers]);
+  }, [transactions, search, filterType, filterCompany, filterSource, filterReview, filterPlanner, filterDateFrom, filterDateTo, hideTransfers, selectedYear, hasExplicitDateRange]);
 
   const needsReviewCount = useMemo(() =>
     transactions.filter((t) => t.needs_review).length
@@ -1308,7 +1315,7 @@ export default function Transactions() {
   }
 
 
-  const { data: ytdMileage = [] } = useMileageYTD(new Date().getFullYear());
+  const { data: ytdMileage = [] } = useMileageYTD(selectedYear);
 
   const summaryStats = useMemo(() => {
     // CANONICAL EXCLUSION: personal / excluded / transfer rows never count
@@ -1416,6 +1423,11 @@ export default function Transactions() {
           >
             <span className="text-sm font-medium text-foreground">
               Filters &amp; Export
+              <p data-testid="business-year-scope" className="text-xs text-muted-foreground">
+                {hasExplicitDateRange
+                  ? "Showing the selected date range."
+                  : `Showing ${selectedYear}${yearPosition === "past" ? " · past year, recorded actuals" : yearPosition === "future" ? " · future year" : ""}. Set a date range in Filters to look across years.`}
+              </p>
               {activeFilterCount > 0 && (
                 <span className="ml-2 text-xs text-muted-foreground">· {activeFilterCount} active</span>
               )}

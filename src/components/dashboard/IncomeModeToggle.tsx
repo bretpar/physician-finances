@@ -11,7 +11,8 @@ interface Props {
 }
 
 export default function IncomeModeToggle({ alwaysShow = false, className }: Props) {
-  const { taxMode, setTaxMode } = useTaxEstimate();
+  const { taxMode, setTaxMode, taxYearContext } = useTaxEstimate();
+  const yearPosition = taxYearContext.position;
   const isPremium = true;
   const isMobile = useIsMobile();
   const [open, setOpen] = useState(false);
@@ -32,6 +33,19 @@ export default function IncomeModeToggle({ alwaysShow = false, className }: Prop
     document.addEventListener("mousedown", onDocClick);
     return () => document.removeEventListener("mousedown", onDocClick);
   }, []);
+
+  // A finished year is recorded actuals only and a year that has not started
+  // is a projection only, so there is nothing to switch between.
+  if (yearPosition !== "current") {
+    return (
+      <span
+        data-testid="income-mode-fixed"
+        className={cn("rounded-lg bg-muted/80 px-2.5 py-1 text-[11px] font-medium text-muted-foreground", className)}
+      >
+        {yearPosition === "past" ? "Recorded actuals" : "Full-year projection"}
+      </span>
+    );
+  }
 
   // Mobile compact dropdown
   if (isMobile) {

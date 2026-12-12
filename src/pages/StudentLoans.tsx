@@ -1,3 +1,4 @@
+import { currentTaxYear as currentCalendarTaxYear } from "@/lib/taxYearContext";
 import { useMemo, useState, useEffect, useRef } from "react";
 import { GraduationCap, Info, Scale, AlertTriangle, ChevronDown, Check } from "lucide-react";
 
@@ -129,7 +130,7 @@ function StudentLoansPlanner() {
   const { data: loans = [], isLoading: loansLoading } = useStudentLoans();
   const upsert = useUpsertStudentLoan();
   const del = useDeleteStudentLoan();
-  const { forecastEstimate } = useTaxEstimate() ?? { forecastEstimate: null };
+  const { forecastEstimate } = useTaxEstimate({ taxYear: currentCalendarTaxYear() }) ?? { forecastEstimate: null };
   const estimatorEnabled = settings?.studentLoanEstimatorEnabled !== false;
 
 

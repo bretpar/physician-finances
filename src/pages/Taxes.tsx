@@ -51,11 +51,15 @@ import { normalizeFilingType } from "@/lib/filingTypes";
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
 import { selectW4SummaryPresentation } from "@/lib/w4SummaryPresentation";
+import { useFinancialYear, defaultQuarterForYear, financialYearOptions, FINANCIAL_YEAR_POSITION_LABEL } from "@/lib/financialYearStore";
+import { getCurrentQuarter } from "@/lib/quarters";
+import { paymentAppliesToTaxYear } from "@/lib/taxPaymentYear";
+import { defaultPaymentApplication } from "@/lib/taxPaymentApplication";
+import SafeHarborCard from "@/components/tax/SafeHarborCard";
 
 const fmt = (n: number) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(n);
 
-const paymentYear = new Date().getFullYear();
 const PAYMENT_QUARTERS = [
   { key: "Q1", label: "Q1", dueLabel: "Apr 15" },
   { key: "Q2", label: "Q2", dueLabel: "Jun 15" },
@@ -67,6 +71,7 @@ export default function Taxes() {
   // Idempotent repair: restore any YTD catch-up rows whose ledger mirror
   // was lost to a previous timeout. Safe no-op when everything is intact.
   useRepairYtdCatchupMirrors();
+  const { year: selectedYear, context: financialYear, position: yearPosition, isCurrent: isCurrentYearView } = useFinancialYear();
   const { data: rates, isLoading: ratesLoading } = useTaxSettings();
   const { estimate, isLoading: estLoading, taxMode, setTaxMode, actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, currentPaceDebug, forecastDebug, linkIssues, healthcareTreatmentUnsure } = useTaxEstimate();
   // CANONICAL withholding — single source of truth shared with Paychecks and Withholding Guide.
@@ -103,6 +108,8 @@ export default function Taxes() {
   const [paymentDate, setPaymentDate] = useState<Date>(new Date());
   const [paymentAmount, setPaymentAmount] = useState("");
   const [paymentQuarter, setPaymentQuarter] = useState("Q1");
+  /** Tax year the payment is applied to — explicit, never inferred on save. */
+  const [paymentAppliedYear, setPaymentAppliedYear] = useState<number>(selectedYear);
   const [paymentNotes, setPaymentNotes] = useState("");
   const [paymentDeleteId, setPaymentDeleteId] = useState<string | null>(null);
 
@@ -167,6 +174,10 @@ export default function Taxes() {
     setPaymentEditId(null);
     setPaymentDate(new Date());
     setPaymentQuarter(q);
+    // The callout names the tax year the payment is for (e.g. a January
+    // payment for last year's Q4); fall back to the quarter that is due now.
+    const linkYear = Number(params.get("year"));
+    setPaymentAppliedYear(Number.isInteger(linkYear) && linkYear > 1900 ? linkYear : getActivePaymentTarget(new Date()).year);
     const amt = params.get("amount");
     if (amt) setPaymentAmount(amt);
     setPaymentNotes("");
@@ -234,20 +245,33 @@ export default function Taxes() {
   const sharedQrInput = useQuarterRecommendationInput();
   const { employerW4Recommendations } = useW4Calculation();
   const w4Summary = selectW4SummaryPresentation(
-    taxMode === "forecast" ? employerW4Recommendations : [],
+    taxMode === "forecast" && isCurrentYearView ? employerW4Recommendations : [],
     remainingTax,
   );
 
+
+  // Quarter the tracker opens on, always inside the selected tax year: the
+  // payment that is due now when it belongs to this year, otherwise today's
+  // quarter (running year), Q4 (finished year) or Q1 (year not started).
+  const trackerInitialView = useMemo(() => {
+    const active = getActivePaymentTarget(new Date());
+    if (active.year === selectedYear) return { year: selectedYear, quarter: active.quarter as 1 | 2 | 3 | 4 };
+    return { year: selectedYear, quarter: defaultQuarterForYear(financialYear, getCurrentQuarter(new Date()).quarter as 1 | 2 | 3 | 4) };
+  }, [selectedYear, financialYear]);
+  // Payments are listed under the tax year they are applied to.
+  const yearPayments = useMemo(() => payments.filter((p) => paymentAppliesToTaxYear(p, selectedYear)), [payments, selectedYear]);
+  const otherYearPaymentCount = payments.length - yearPayments.length;
 
   const resetSavingsForm = () => { setSavingsDate(new Date()); setSavingsAmount(""); setSavingsSource("manual"); setSavingsNotes(""); setSavingsEditId(null); };
   const resetPaymentForm = () => {
     // Default to the currently active estimated-tax quarter (matches the
     // quarter that QuarterlyTracker is showing). Previously this hard-coded
     // Q1 so the dialog always opened on the wrong quarter mid-year.
-    const active = getActivePaymentTarget(new Date());
+    const next = defaultPaymentApplication({ selectedYear, yearPosition, activeTarget: getActivePaymentTarget(new Date()) });
     setPaymentDate(new Date());
     setPaymentAmount("");
-    setPaymentQuarter(`Q${active.quarter}`);
+    setPaymentQuarter(`Q${next.quarter}`);
+    setPaymentAppliedYear(next.year);
     setPaymentNotes("");
     setPaymentEditId(null);
   };
@@ -266,7 +290,16 @@ export default function Taxes() {
   const handlePaymentSubmit = () => {
     const amt = Number(paymentAmount);
     if (!amt || amt <= 0) return;
-    const payload = { payment_date: format(paymentDate, "yyyy-MM-dd"), amount: amt, quarter: paymentQuarter, notes: paymentNotes };
+    // Applied quarter and year are saved explicitly on create and on edit; the
+    // payment date is kept as entered and never decides the tax year.
+    const payload = {
+      payment_date: format(paymentDate, "yyyy-MM-dd"),
+      amount: amt,
+      quarter: paymentQuarter,
+      applied_quarter: paymentQuarter,
+      applied_tax_year: paymentAppliedYear,
+      notes: paymentNotes,
+    };
     if (paymentEditId) {
       updatePayment.mutate({ id: paymentEditId, ...payload }, { onSuccess: () => { setPaymentOpen(false); resetPaymentForm(); } });
     } else {
@@ -303,6 +336,11 @@ export default function Taxes() {
             </p>
           </div>
           <InvestmentIncompleteNotice />
+          {!isCurrentYearView && (
+            <p data-testid="w4-current-year-note" className="rounded-lg border border-border bg-muted/30 px-4 py-3 text-sm text-muted-foreground">
+              The W-4 Calculator always works on the current year's remaining paychecks. It is not affected by viewing {selectedYear}.
+            </p>
+          )}
           <W4PaycheckAdjustmentCard />
         </TabsContent>
         )}
@@ -327,6 +365,7 @@ export default function Taxes() {
             {isW2Only ? "Household income, withholding, and projected refund or amount due" : "Current vs forecasted tax estimates"}
           </p>
         </div>
+        {isCurrentYearView ? (
         <div className="flex items-center gap-1 rounded-lg border border-border p-1 bg-muted/30">
           {canForecastMode && <button
             onClick={() => setTaxMode("forecast")}
@@ -351,6 +390,11 @@ export default function Taxes() {
             Actual Only
           </button>
         </div>
+        ) : (
+          <span data-testid="tax-year-position" className="rounded-lg border border-border bg-muted/30 px-3 py-1.5 text-sm font-medium text-muted-foreground">
+            {selectedYear} · {FINANCIAL_YEAR_POSITION_LABEL[yearPosition]}
+          </span>
+        )}
       </div>
 
       <div data-testid="tax-overview-summary" className="grid gap-4 md:grid-cols-3">
@@ -426,7 +470,7 @@ export default function Taxes() {
       {isW2Only && debug && (
         <Card>
           <CardContent className="p-5 space-y-3">
-            <h2 className="text-lg font-semibold text-foreground">Projected Refund / Amount Due</h2>
+            <h2 className="text-lg font-semibold text-foreground">{yearPosition === "past" ? `${selectedYear} Refund / Balance Due` : "Projected Refund / Amount Due"}</h2>
             <div className="grid gap-3 sm:grid-cols-3">
               <div><p className="text-xs text-muted-foreground">Estimated total tax</p><p className="mt-1 text-xl font-semibold tabular-nums text-foreground">{fmt(debug.totalEstimatedTax)}</p></div>
               <div><p className="text-xs text-muted-foreground">Withholding and payments</p><p className="mt-1 text-xl font-semibold tabular-nums text-foreground">{fmt(debug.countedCreditsTotal)}</p></div>
@@ -502,14 +546,26 @@ export default function Taxes() {
           breakdownTitle="This quarter by source"
           manualSavings={sharedQrInput.manualSavings}
           showRecommendedPayment
-          onLogPayment={() => {
-            const target = getActivePaymentTarget(new Date());
+          taxYear={selectedYear}
+          initialView={trackerInitialView}
+          onLogPayment={(target) => {
+            // Log against the quarter and tax year being shown.
             resetPaymentForm();
             setPaymentQuarter(`Q${target.quarter}`);
+            setPaymentAppliedYear(target.year);
             setPaymentOpen(true);
           }}
         />
       </section>}
+
+      {e && debug && financialYear.rulesSupported && (
+        <SafeHarborCard
+          taxYear={selectedYear}
+          currentYearFederalTax={Math.max(0, (e.federalTax || 0) + (e.seTax?.total || 0) + (e.niit || 0))}
+          federalPaid={Math.max(0, (e.federalWithheld || 0) + (debug.estimatedPaymentsMade || 0))}
+          currentYearIsFinished={yearPosition === "past"}
+        />
+      )}
 
       {/* ── Tax Calculation Details (compact, after the quarterly widget) ── */}
       {canAdvancedOverview && <Collapsible open={showCalcDetails} onOpenChange={setShowCalcDetails}>
@@ -546,7 +602,7 @@ export default function Taxes() {
                 </div>
                 <div className="border-t border-border my-1.5" />
                 <div className="flex justify-between font-semibold">
-                  <span>Remaining projected tax</span>
+                  <span>{yearPosition === "past" ? `${selectedYear} balance after withholding and payments` : "Remaining projected tax"}</span>
                   <span className={cn("tabular-nums", remainingTax > 0 ? "text-destructive" : "text-primary")}>{fmt(remainingTax)}</span>
                 </div>
               </CardContent>
@@ -644,24 +700,34 @@ export default function Taxes() {
 
       {/* ── Payment History ── */}
       {payments.length > 0 && (
-        <Card>
-          <CardHeader className="pb-2"><CardTitle className="text-base">Payment History</CardTitle></CardHeader>
+        <Card data-testid="payment-history">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">Payments applied to {selectedYear}</CardTitle>
+            {otherYearPaymentCount > 0 && (
+              <p className="text-xs text-muted-foreground">
+                {otherYearPaymentCount} payment{otherYearPaymentCount === 1 ? "" : "s"} applied to other tax years {otherYearPaymentCount === 1 ? "is" : "are"} listed under those years.
+              </p>
+            )}
+          </CardHeader>
           <CardContent className="p-0">
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead>Date</TableHead>
-                  <TableHead>Quarter</TableHead>
+                  <TableHead>Applied to</TableHead>
                   <TableHead className="text-right">Amount</TableHead>
                   <TableHead>Notes</TableHead>
                   <TableHead className="w-[80px]" />
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {payments.map((p) => (
+                {yearPayments.length === 0 && (
+                  <TableRow><TableCell colSpan={5} className="text-sm text-muted-foreground">No payments applied to {selectedYear}.</TableCell></TableRow>
+                )}
+                {yearPayments.map((p) => (
                   <TableRow key={p.id}>
                     <TableCell>{format(new Date(p.payment_date + "T00:00:00"), "MMM d, yyyy")}</TableCell>
-                    <TableCell>{p.quarter}</TableCell>
+                    <TableCell>{p.applied_quarter || p.quarter} {p.applied_tax_year}</TableCell>
                     <TableCell className="text-right font-medium">{fmt(Number(p.amount))}</TableCell>
                     <TableCell className="text-muted-foreground truncate max-w-[200px]">{p.notes}</TableCell>
                     <TableCell>
@@ -670,7 +736,8 @@ export default function Taxes() {
                           setPaymentEditId(p.id);
                           setPaymentDate(new Date(p.payment_date + "T00:00:00"));
                           setPaymentAmount(String(p.amount));
-                          setPaymentQuarter(p.quarter);
+                          setPaymentQuarter(p.applied_quarter || p.quarter);
+                          setPaymentAppliedYear(p.applied_tax_year);
                           setPaymentNotes(p.notes || "");
                           setPaymentOpen(true);
                         }}><Pencil className="h-4 w-4" /></Button>
@@ -742,13 +809,29 @@ export default function Taxes() {
               <Input type="number" min="0" step="0.01" value={paymentAmount} onChange={(ev) => setPaymentAmount(ev.target.value)} placeholder="0.00" />
             </div>
             <div>
-              <Label>Quarter *</Label>
-              <Select value={paymentQuarter} onValueChange={setPaymentQuarter}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
+              <Label>Applied tax year *</Label>
+              <Select value={String(paymentAppliedYear)} onValueChange={(v) => setPaymentAppliedYear(Number(v))}>
+                <SelectTrigger aria-label="Applied tax year"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  {PAYMENT_QUARTERS.map((q) => <SelectItem key={q.key} value={q.key}>{q.label} — Due {q.dueLabel}</SelectItem>)}
+                  {financialYearOptions(undefined, [paymentAppliedYear, selectedYear]).map((y) => <SelectItem key={y} value={String(y)}>{y}</SelectItem>)}
                 </SelectContent>
               </Select>
+            </div>
+            <div>
+              <Label>Applied quarter *</Label>
+              <Select value={paymentQuarter} onValueChange={setPaymentQuarter}>
+                <SelectTrigger aria-label="Applied quarter"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {PAYMENT_QUARTERS.map((q) => (
+                    <SelectItem key={q.key} value={q.key}>
+                      {q.label} {paymentAppliedYear} — Due {q.dueLabel}, {q.key === "Q4" ? paymentAppliedYear + 1 : paymentAppliedYear}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="mt-1 text-xs text-muted-foreground">
+                The payment counts toward {paymentQuarter} of the {paymentAppliedYear} tax year, whatever date it was paid.
+              </p>
             </div>
             <div>
               <Label>Notes</Label>

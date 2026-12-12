@@ -21,7 +21,9 @@ import { useStockTransactions } from "@/hooks/useStocks";
 import { sumInvestmentActualTaxSaved, useInvestmentIncomeEntries, useInvestmentDuplicateConfirmations } from "@/hooks/useInvestmentIncome";
 import { computeInvestmentPosition, carryforwardForYear, personalNetInvestmentIncome } from "@/lib/investmentCalculation";
 import { isInTaxYear } from "@/lib/taxYearScope";
-import { buildTaxYearContext, forecastFromDate, paceAnnualizationFactor, remainingReservePeriods, type TaxYearContext } from "@/lib/taxYearContext";
+import { buildTaxYearContext, forecastFromDate, paceAnnualizationFactor, remainingReservePeriods, selectYearResults, type TaxYearContext } from "@/lib/taxYearContext";
+import { useSelectedFinancialYear } from "@/lib/financialYearStore";
+import { resolvePriorYearTaxInput } from "@/lib/safeHarbor";
 import { useRetirementContributions, useAnnualizedContributions, annualizeContributionAmount } from "@/hooks/useRetirementContributions";
 import { computeRetirementOpportunity } from "@/lib/retirementOpportunityEngine";
 import { buildRetirementOpportunityInput, dedupeRetirementSources } from "@/lib/retirementCanonicalInput";
@@ -150,7 +152,9 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   /** Tax year, local as-of date and whether that year's federal rules are published. */
   taxYearContext: TaxYearContext;
 } {
-  const [taxMode, setTaxModeRaw] = useTaxModeStore();
+  const [storedTaxMode, setTaxModeRaw] = useTaxModeStore();
+  // The shared financial-year selection; an explicit option still wins.
+  const selectedFinancialYear = useSelectedFinancialYear();
 
   const setTaxMode = useCallback((mode: SharedTaxMode) => {
     setTaxModeRaw(mode);
@@ -179,9 +183,18 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   });
   const { data: ratesRaw, isLoading: ratesLoading } = useTaxSettings();
   // One explicit tax year + local "today" for every calculation below.
-  const taxCtx = buildTaxYearContext({ taxYear: options.taxYear });
+  const taxCtx = buildTaxYearContext({ taxYear: options.taxYear ?? selectedFinancialYear });
   const currentYear = taxCtx.taxYear;
-  const explicitTaxYear = options.taxYear;
+  // Planner occurrences are projected inside the calculated year.
+  const explicitTaxYear = currentYear;
+  // A finished year has only recorded actuals; a year that has not started
+  // has only projections. The saved Planned/Actual choice applies to the
+  // running year alone.
+  const taxMode: TaxMode = taxCtx.position === "past" ? "actual" : taxCtx.position === "future" ? "forecast" : storedTaxMode;
+  const priorYearInput = useMemo(
+    () => resolvePriorYearTaxInput({ taxYear: currentYear, byYear: ratesRaw?.priorYearTaxInputs, legacyLastYearTax: ratesRaw?.lastYearTax }),
+    [currentYear, ratesRaw?.priorYearTaxInputs, ratesRaw?.lastYearTax],
+  );
   // The statutory Social Security wage base follows the tax year being calculated.
   const rates = useMemo(
     () => (ratesRaw
@@ -1362,7 +1375,9 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         projectedSeRetirement: (projTotals as any).retirement401kSe ?? 0,
         projectedHealthInsuranceDeduction: projTotals.healthInsuranceDeduction,
         filingStatus: rates.filingStatus as FilingStatus,
-        lastYearTax: rates.lastYearTax,
+        // Prior-year figures for THIS tax year's safe-harbor test.
+        lastYearTax: priorYearInput.priorYearTax ?? 0,
+        priorYearAgi: priorYearInput.priorYearAgi,
         standardDeductionOverride: rates.standardDeductionOverride,
         ssWageCap: rates.ssWageCap,
         taxYear: currentYear,
@@ -1406,14 +1421,14 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   // generateProjectedPaychecks inside buildInput. Omitting them froze the
   // headline Projected Income / Projected Taxes numbers after an occurrence
   // edit or a planner conversion.
-}, [currentYear, explicitTaxYear, taxCtx.position, investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup]);
+}, [currentYear, explicitTaxYear, taxCtx.position, priorYearInput, investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup]);
 
   const actualResult = useMemo(() => {
     if (!scopedBaseInputs) return null;
     return computeUnifiedTaxEstimate({ ...scopedBaseInputs.actualOnlyTaxInputs, includeProjectedIncome: false });
   }, [scopedBaseInputs]);
 
-  const currentPaceResult = useMemo(() => {
+  const paceFromActuals = useMemo(() => {
     if (!scopedBaseInputs) return null;
     // A finished year is already a full year; only the running year is
     // annualized, from its own as-of month.
@@ -1466,10 +1481,17 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     });
   }, [scopedBaseInputs, rates?.personalStateTaxAnnualEstimate, taxCtx.position, taxCtx.today]);
 
-  const forecastResult = useMemo(() => {
+  const plannedResult = useMemo(() => {
     if (!scopedBaseInputs) return null;
     return computeUnifiedTaxEstimate({ ...scopedBaseInputs.includePlannedTaxInputs, includeProjectedIncome: true });
   }, [scopedBaseInputs]);
+
+  // Year position decides which figures are meaningful (see selectYearResults):
+  // a finished year reports recorded actuals everywhere, and a year that has
+  // not started uses the full-year projection instead of a $0 pace.
+  const { currentPaceResult, forecastResult } = selectYearResults(taxCtx.position, {
+    actual: actualResult, pace: paceFromActuals, planned: plannedResult,
+  });
 
   const actualEstimate = actualResult?.estimate ?? null;
   const currentPaceEstimate = currentPaceResult?.estimate ?? null;

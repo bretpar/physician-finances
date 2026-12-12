@@ -1,3 +1,5 @@
+import { useFinancialYear } from "@/lib/financialYearStore";
+import { useQuarterDashboardState, findQuarterState } from "@/hooks/useQuarterDashboardState";
 import { carryforwardForYear } from "@/lib/investmentCalculation";
 import { buildReportsIncomeSummary } from "@/lib/reportsIncomeSummary";
 import { useStockTransactions } from "@/hooks/useStocks";
@@ -5,7 +7,7 @@ import { useState, useMemo } from "react";
 import { useTransactions, useTransactionHistory } from "@/hooks/useTransactions";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { buildReportsDataset, buildReportsTaxSummary, buildRecordedEstimatedPayments, PAYMENT_JURISDICTION_NOTE, HOUSEHOLD_ESTIMATE_NOTE } from "@/lib/reportsDataset";
+import { buildReportsDataset, buildReportsTaxSummary, buildRecordedEstimatedPayments, paymentReportCutoff, PAYMENT_JURISDICTION_NOTE, HOUSEHOLD_ESTIMATE_NOTE } from "@/lib/reportsDataset";
 import { reportCutoff, inReportPeriod, isAwaitingActualReview } from "@/lib/reportsEligibility";
 import { getTodayLocalDateString } from "@/lib/localDate";
 import { useIncomeEntries } from "@/hooks/useIncome";
@@ -91,7 +93,11 @@ export default function Reports() {
   // (not the calendar year) drives every record source below.
   const currentYear = new Date().getFullYear();
   const today = getTodayLocalDateString();
-  const [taxYear, setTaxYear] = useState(String(currentYear));
+  // The Tax Year control here reads and writes the shared financial year, so
+  // the report, PDF and CSV always describe the same year as the other pages.
+  const { year: sharedYear, setYear: setSharedYear } = useFinancialYear();
+  const taxYear = String(sharedYear);
+  const setTaxYear = (v: string) => setSharedYear(Number(v));
   const [taxCompany, setTaxCompany] = useState("all");
   const [includeAppendix, setIncludeAppendix] = useState(false);
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
@@ -106,9 +112,13 @@ export default function Reports() {
   const { data: reportMileage = [] } = useMileageYTD(taxYearNum);
   const { data: hsaRows = [] } = useHsaContributions(taxYearNum);
   const { data: homeOfficeDeductions = [] } = useHomeOfficeDeductions(taxYearNum);
-  const { actualEstimate, actualDebug, isLoading: taxEstimateLoading } = useTaxEstimate();
+  // Recorded-actuals estimate for the SELECTED year, from that year's rules.
+  const { actualEstimate: yearActualEstimate, actualDebug, isLoading: taxEstimateLoading, taxYearContext } = useTaxEstimate({ taxYear: taxYearNum });
+  // No estimate is shown for a year whose federal rules are not in the app.
+  const actualEstimate = taxYearContext.rulesSupported ? yearActualEstimate : null;
   const { data: taxSettings } = useTaxSettings();
-  const quarterInputBase = useQuarterRecommendationInput();
+  const quarterInputBase = useQuarterRecommendationInput({ taxYear: taxYearNum });
+  const { data: quarterStates } = useQuarterDashboardState();
 
 
   // Merge-lineage mappings confirmed in Link Review (same keys the tax estimate reads).
@@ -282,16 +292,18 @@ export default function Reports() {
 
   // Recorded estimated payments: one rule (applied tax year + reporting cutoff)
   // for the annual total and the quarterly rows. Withholding is never included.
-  const recordedPayments = useMemo(() => buildRecordedEstimatedPayments(taxPayments as any[], taxYearNum, cutoff), [taxPayments, taxYearNum, cutoff]);
+  // Payments use their own cutoff (today), separate from the income cutoff: a
+  // January payment applied to last year's Q4 is dated after that year's
+  // Dec 31 income cutoff and must still be counted once, in that year.
+  const recordedPayments = useMemo(() => buildRecordedEstimatedPayments(taxPayments as any[], taxYearNum, paymentReportCutoff(today)), [taxPayments, taxYearNum, today]);
 
   // ──── Tax Summary (Section 4) ────
   // Liability, actual credits and saved reserves are three different things.
   const taxSummary = useMemo(() => {
-    const isCurrentYear = taxYearNum === currentYear;
     // Recorded activity only: the Actual Only estimate, never the Planner forecast.
-    const est = isCurrentYear ? actualEstimate : null;
+    const est = actualEstimate;
     const paymentsMade = recordedPayments.total;
-    const reserveSaved = isCurrentYear && actualDebug
+    const reserveSaved = est && actualDebug
       ? Number(actualDebug.taxSavingsSetAside || 0)
       : taxSavings
           .filter((e) => inReportPeriod(e.savings_date, taxYearNum, cutoff))
@@ -313,14 +325,13 @@ export default function Reports() {
       paymentsMade,
       reserveSaved,
     });
-  }, [actualEstimate, actualDebug, taxYearNum, currentYear, cutoff, recordedPayments.total, taxSavings]);
+  }, [actualEstimate, actualDebug, taxYearNum, cutoff, recordedPayments.total, taxSavings]);
 
   // ──── Quarterly (Section 5) ────
   const quarterly = useMemo(() => {
-    const isCurrentYear = taxYearNum === currentYear;
     const paidIn = (q: number) => recordedPayments.byQuarter[`Q${q}` as "Q1" | "Q2" | "Q3" | "Q4"] as number | undefined;
-    if (!isCurrentYear) {
-      // Past years: payments applied to each quarter. No recommendation exists, so none is shown.
+    if (!actualEstimate) {
+      // No estimate for this year: payments applied to each quarter only.
       return [1, 2, 3, 4].map((q) => ({
         quarter: `Q${q}` as "Q1" | "Q2" | "Q3" | "Q4",
         recommended: undefined as number | undefined,
@@ -342,6 +353,8 @@ export default function Reports() {
         projectedPaychecks: quarterInputBase.projectedPaychecks,
         payments: quarterInputBase.payments,
         manualSavings: quarterInputBase.manualSavings,
+        // A closed quarter keeps its saved target where one exists.
+        frozenQuarterTarget: findQuarterState(quarterStates, taxYearNum, q)?.frozen_quarter_target ?? null,
       });
       return {
         quarter: `Q${q}` as "Q1" | "Q2" | "Q3" | "Q4",
@@ -352,7 +365,7 @@ export default function Reports() {
         remaining: rec.recommendedPaymentToMake as number | undefined,
       };
     });
-  }, [taxYearNum, currentYear, quarterInputBase, recordedPayments]);
+  }, [taxYearNum, actualEstimate, quarterInputBase, recordedPayments, quarterStates]);
 
   // Disclosures shown identically in the preview, PDF and CSV.
   const taxDisclosures = useMemo(() => [
@@ -367,7 +380,7 @@ export default function Reports() {
   // never recompute totals for exports.
   const exportPayload = useMemo(() => {
     const companyLabel = taxCompany === "all" ? "All Companies" : taxCompany;
-    const est = taxYearNum === currentYear ? actualEstimate : null;
+    const est = actualEstimate;
     const reportNotes = [
       ...dataset.notes,
       ...(taxSummary.available ? [] : [`No in-app tax estimate exists for ${taxYear}: liability and withholding are shown as not available, not as $0.`]),
@@ -536,7 +549,7 @@ export default function Reports() {
 
   // Every year that has any saved record — not only business transactions.
   const years = useMemo(() => {
-    const yrs = new Set<string>([String(currentYear)]);
+    const yrs = new Set<string>([String(currentYear), taxYear]);
     const add = (d: unknown) => {
       const y = String(d ?? "").slice(0, 4);
       if (/^(19|20)\d\d$/.test(y)) yrs.add(y);
@@ -550,7 +563,7 @@ export default function Reports() {
     taxSavings.forEach((e) => add(e.savings_date));
     retirementContribs.forEach((c) => add(c.contribution_date || c.start_date));
     return [...yrs].sort().reverse();
-  }, [transactions, incomeEntries, personalEntries, investmentEntries, stockTransactions, taxPayments, taxSavings, retirementContribs, currentYear]);
+  }, [transactions, incomeEntries, personalEntries, investmentEntries, stockTransactions, taxPayments, taxSavings, retirementContribs, currentYear, taxYear]);
 
   const fmtNA = (n: number | null | undefined) => (n === null || n === undefined ? "Not available" : fmt(n));
 
@@ -1043,8 +1056,8 @@ export default function Reports() {
           <SectionCard title="4. Tax Summary" subtitle="Estimate from recorded activity, actual payments, and money set aside">
             {!taxSummary.available ? (
               <p className="text-sm text-muted-foreground mb-2">
-                The tax estimate and withholding are only available for the current tax year ({currentYear}).
-                For {taxYear}, estimated payments and saved reserves are shown; other amounts are marked not available.
+                PaycheckMD does not have the federal tax rules for {taxYear}, so no tax estimate is calculated for it.
+                Estimated payments and saved reserves are shown; other amounts are marked not available.
               </p>
             ) : null}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8">

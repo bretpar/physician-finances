@@ -1,3 +1,4 @@
+import { useFinancialYear } from "@/lib/financialYearStore";
 import { employerMatchFormulaByStream } from "@/lib/employerMatchPaycheck";
 import { readBusinessRelationship } from "@/lib/businessRelationships";
 import { readEmployerContributionFormula } from "@/lib/employerContributionFormula";
@@ -188,12 +189,13 @@ export default function Mileage() {
 
   // ─── Mileage state ───────────────────────────
   const [selectedMonth, setSelectedMonth] = useState(now.getMonth() + 1);
-  const [selectedYear, setSelectedYear] = useState(now.getFullYear());
+  // The year control on this page reads and writes the shared financial year.
+  const { year: selectedYear, setYear: setSelectedYear } = useFinancialYear();
   const { companies, closedCompanyIds, closureLookup } = useCompanies();
   const { data: monthEntries = [], isLoading } = useMileageEntries(selectedMonth, selectedYear);
   const { data: ytdEntries = [] } = useMileageYTD(selectedYear);
-  // Retirement always uses the CURRENT tax year's mileage, whatever year is selected.
-  const { data: currentYearMileage = [] } = useMileageYTD(new Date().getFullYear());
+  // Retirement uses the selected financial year's mileage.
+  const { data: currentYearMileage = [] } = useMileageYTD(selectedYear);
   const addMileage = useAddMileageEntry();
   const updateMileage = useUpdateMileageEntry();
   const deleteMileage = useDeleteMileageEntry();
@@ -238,17 +240,18 @@ export default function Mileage() {
   );
   const annualized = useAnnualizedContributions(
     contributions,
-    now.getFullYear(),
+    selectedYear,
     payFrequencyByCompany,
     closureLookup.periods,
   );
   // Read-only: used for the collapsed HSA summary line.
-  const { data: hsaContributions = [] } = useHsaContributions(now.getFullYear());
+  const { data: hsaContributions = [] } = useHsaContributions(selectedYear);
 
   // ─── Income-linked retirement data ────────────
   const { data: incomeEntries } = useIncomeEntries();
   const { data: transactions = [] } = useTransactions();
-  const currentYear = now.getFullYear();
+  // Retirement, HSA and home office all describe the selected financial year.
+  const currentYear = selectedYear;
   const { data: homeOfficeDeductions = [] } = useHomeOfficeDeductions(currentYear);
   const saveHomeOffice = useSaveHomeOfficeDeduction();
   const deleteHomeOffice = useDeleteHomeOfficeDeduction();
@@ -349,11 +352,13 @@ export default function Mileage() {
         undefined,
         closureLookup,
         employerMatchFormulaByStream(plannerStreams, companies),
+        undefined,
+        selectedYear,
       );
     } catch {
       return [];
     }
-  }, [hasPlannerAccess, plannerStreams, plannerBonuses, incomeEntries, plannerOverrides, plannerConversions, closureLookup, companies]);
+  }, [hasPlannerAccess, plannerStreams, plannerBonuses, incomeEntries, plannerOverrides, plannerConversions, closureLookup, companies, selectedYear]);
 
   const retirementStandaloneSources = useMemo(() => {
     const todayISO = new Date().toISOString().split("T")[0];
@@ -606,7 +611,7 @@ export default function Mileage() {
     availableBusinessProfit: availableProfitByCompany.get(homeOfficeForm.companyId) || 0,
   }), [homeOfficeForm, availableProfitByCompany]);
 
-  const yearOptions = Array.from({ length: 5 }, (_, i) => now.getFullYear() - 2 + i);
+  const yearOptions = [...new Set([...Array.from({ length: 5 }, (_, i) => now.getFullYear() - 2 + i), selectedYear])].sort((a, b) => a - b);
   const monthYearOptions = useMemo(() => {
     const opts: { value: string; label: string }[] = [];
     yearOptions.forEach((y) => {

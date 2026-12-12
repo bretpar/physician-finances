@@ -99,7 +99,7 @@ export function useInsights(): { insights: Insight[]; isReady: boolean; assistan
   const { data: homeOffice, isLoading: homeOfficeLoading } = useHomeOfficeDeductions(currentYear);
   const { data: ytdMileage = [], isLoading: mileageLoading } = useMileageYTD(currentYear);
   const { actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, forecastDebug, taxMode, isLoading: estLoading } =
-    useTaxEstimate();
+    useTaxEstimate({ taxYear: currentYear });
 
   const sharedQrInput = useQuarterRecommendationInput();
   const now = useMemo(() => new Date(), []);

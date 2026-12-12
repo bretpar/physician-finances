@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -59,7 +59,13 @@ interface QuarterlyTrackerProps {
    *  full quarter-target / paid / saved / remaining breakdown. Tax Overview. */
   showRecommendedPayment?: boolean;
   /** Optional CTA shown inside the recommended-payment card. */
-  onLogPayment?: () => void;
+  onLogPayment?: (target: { year: number; quarter: 1 | 2 | 3 | 4 }) => void;
+  /**
+   * Tax year the supplied annual liability belongs to. When set, the tracker
+   * stays inside that year: a quarter is never priced from another year's
+   * liability. Change the financial year to see another year's quarters.
+   */
+  taxYear?: number;
   /** Manual `tax_savings` rows; counted as Saved (not Paid) by the canonical
    *  recommendation helper. */
   manualSavings?: Array<{ savings_date?: string; amount: number | string }>;
@@ -185,6 +191,7 @@ export default function QuarterlyTracker({
   manualSavings = [],
   initialView,
   showPaceStatus = true,
+  taxYear,
 }: QuarterlyTrackerProps) {
   const navigate = useNavigate();
   const initial = useMemo(
@@ -192,6 +199,8 @@ export default function QuarterlyTracker({
     [initialView?.year, initialView?.quarter],
   );
   const [view, setView] = useState<{ year: number; quarter: 1 | 2 | 3 | 4 }>(initial);
+  // Follow a change of financial year / default quarter from the page.
+  useEffect(() => { setView(initial); }, [initial]);
 
   const q = useMemo(() => buildQuarter(view.year, view.quarter), [view]);
   const isCurrentQuarter = view.quarter === initial.quarter && view.year === initial.year;
@@ -360,8 +369,12 @@ export default function QuarterlyTracker({
   );
   const hasAny = rows.some((r) => r.paid > 0 || r.saved > 0);
 
-  const goPrev = () => setView(stepQuarter(view.year, view.quarter, -1));
-  const goNext = () => setView(stepQuarter(view.year, view.quarter, 1));
+  const prevTarget = stepQuarter(view.year, view.quarter, -1);
+  const nextTarget = stepQuarter(view.year, view.quarter, 1);
+  const canGoPrev = taxYear == null || prevTarget.year === taxYear;
+  const canGoNext = taxYear == null || nextTarget.year === taxYear;
+  const goPrev = () => { if (canGoPrev) setView(prevTarget); };
+  const goNext = () => { if (canGoNext) setView(nextTarget); };
 
   return (
     <Card
@@ -380,7 +393,7 @@ export default function QuarterlyTracker({
         <div className="flex items-center justify-between gap-2">
           <CardTitle className="text-base font-semibold flex items-center gap-2 min-w-0">
             <Icon className={cn("h-5 w-5 shrink-0", toneStyles.accent)} />
-            <span className="truncate">{q.label} Tax Progress</span>
+            <span className="truncate">{q.label} {q.year} Tax Progress</span>
           </CardTitle>
           {linkDeadlineToTaxOverview ? (
             <button
@@ -425,12 +438,12 @@ export default function QuarterlyTracker({
                   {fmt(recommendation.recommendedPaymentToMake)}
                 </p>
                 <p className="text-xs text-muted-foreground mt-1">
-                  Due date: {recommendation.deadlineLabel}, {recommendation.taxYear}
+                  Due date: {recommendation.deadlineLabel}, {q.deadline.getFullYear()} · {recommendation.taxYear} tax year
                 </p>
               </div>
             </div>
             {onLogPayment && (
-              <Button type="button" onClick={onLogPayment} className="w-full sm:w-auto">
+              <Button type="button" onClick={() => onLogPayment({ year: view.year, quarter: view.quarter })} className="w-full sm:w-auto">
                 Log {recommendation.quarterLabel} Payment
               </Button>
             )}
@@ -698,7 +711,8 @@ export default function QuarterlyTracker({
           <button
             type="button"
             onClick={goPrev}
-            className="h-7 w-7 inline-flex items-center justify-center rounded-md hover:bg-accent/50 hover:text-foreground transition-colors"
+            disabled={!canGoPrev}
+            className="h-7 w-7 inline-flex items-center justify-center rounded-md hover:bg-accent/50 hover:text-foreground transition-colors disabled:opacity-30 disabled:pointer-events-none"
             aria-label="Previous quarter"
           >
             <ChevronLeft className="h-4 w-4" />
@@ -709,7 +723,8 @@ export default function QuarterlyTracker({
           <button
             type="button"
             onClick={goNext}
-            className="h-7 w-7 inline-flex items-center justify-center rounded-md hover:bg-accent/50 hover:text-foreground transition-colors"
+            disabled={!canGoNext}
+            className="h-7 w-7 inline-flex items-center justify-center rounded-md hover:bg-accent/50 hover:text-foreground transition-colors disabled:opacity-30 disabled:pointer-events-none"
             aria-label="Next quarter"
           >
             <ChevronRight className="h-4 w-4" />

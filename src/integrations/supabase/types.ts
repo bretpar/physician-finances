@@ -1829,6 +1829,7 @@ export type Database = {
           personal_state_tax_annual_estimate: number
           personal_state_tax_mode: string
           personal_state_tax_rate: number
+          prior_year_tax_inputs: NonNullable<Json>
           qualifying_children_count: number
           quarterly_tracker_method: string
           salt_cap_override: number | null
@@ -1917,6 +1918,7 @@ export type Database = {
           personal_state_tax_annual_estimate?: number
           personal_state_tax_mode?: string
           personal_state_tax_rate?: number
+          prior_year_tax_inputs?: NonNullable<Json>
           qualifying_children_count?: number
           quarterly_tracker_method?: string
           salt_cap_override?: number | null
@@ -2004,6 +2006,7 @@ export type Database = {
           personal_state_tax_annual_estimate?: number
           personal_state_tax_mode?: string
           personal_state_tax_rate?: number
+          prior_year_tax_inputs?: NonNullable<Json>
           qualifying_children_count?: number
           quarterly_tracker_method?: string
           salt_cap_override?: number | null

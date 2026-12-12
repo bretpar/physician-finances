@@ -1,3 +1,5 @@
+import { useFinancialYear } from "@/lib/financialYearStore";
+import { isInTaxYear } from "@/lib/taxYearScope";
 import { paycheckFormulaForCompany, plannerEmployerNotes, resolvePaycheckEmployerAmount, type EmployerAmountMode } from "@/lib/employerMatchPaycheck";
 import { FSA_COLUMN, FSA_KINDS, FSA_LABELS, refreshFsaDefaults, fsaTotal, readFsaConfigs, type FsaKind } from "@/lib/fsaDeductions";
 import { useState, useMemo, useEffect } from "react";
@@ -238,13 +240,20 @@ export default function PersonalIncome() {
     () => dedupeYtdPersonalMirrors(rawEntriesUnsafe as unknown as Array<PersonalIncomeEntry & { linked_ytd_catchup_id?: string | null; created_at?: string | null }>) as unknown as PersonalIncomeEntry[],
     [rawEntriesUnsafe],
   );
+  // The ledger and its header totals show the shared selected financial year.
+  const { year: selectedYear, position: yearPosition } = useFinancialYear();
   const entries = useMemo(() => {
     return rawEntries.filter((e: any) => {
+      if (!isInTaxYear(e.income_date, selectedYear)) return false;
       if (filterReview === "needs_review" && !e.needs_review) return false;
       if (filterPlanner === "from_planner" && e.origin_type !== "planner_converted") return false;
       return true;
     });
-  }, [rawEntries, filterReview, filterPlanner]);
+  }, [rawEntries, filterReview, filterPlanner, selectedYear]);
+  const otherYearEntryCount = useMemo(
+    () => rawEntries.filter((e: any) => !isInTaxYear(e.income_date, selectedYear)).length,
+    [rawEntries, selectedYear],
+  );
   const fromPlannerCount = useMemo(
     () => rawEntries.filter((e: any) => e.origin_type === "planner_converted").length,
     [rawEntries],
@@ -1147,6 +1156,10 @@ export default function PersonalIncome() {
         />
       )}
 
+      <p data-testid="income-year-scope" className="text-xs text-muted-foreground">
+        Showing {selectedYear}{yearPosition === "past" ? " · past year, recorded actuals" : yearPosition === "future" ? " · future year" : ""}.
+        {otherYearEntryCount > 0 ? ` ${otherYearEntryCount} entr${otherYearEntryCount === 1 ? "y" : "ies"} in other years — change the year at the top to see them.` : ""}
+      </p>
       <div data-testid="paychecks-ledger" data-ledger-count={entries.length} className="rounded-xl border border-border bg-card overflow-hidden">
         <div className="hidden sm:grid sm:grid-cols-[90px_1fr_100px_100px_120px_80px_40px] gap-2 px-4 py-2.5 border-b border-border bg-muted/40 text-xs font-medium text-muted-foreground uppercase tracking-wide">
           <span>Date</span>

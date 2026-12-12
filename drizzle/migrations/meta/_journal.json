@@ -36,6 +36,13 @@
       "when": 1796501100142,
       "tag": "0004_add_capital_loss_carryforward",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797039066579,
+      "tag": "0005_tax_settings_prior_year_tax_inputs",
+      "breakpoints": true
     }
   ]
 }

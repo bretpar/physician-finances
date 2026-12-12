@@ -1,3 +1,4 @@
+import type { PriorYearTaxInputsByYear } from "@/lib/safeHarbor";
 import type { HsaCoveragePeriod } from "@/lib/hsaLimits";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
@@ -82,6 +83,8 @@ export interface TaxRates {
   /** ISO date (yyyy-mm-dd). Drives age-based retirement catch-up limits. */
   dateOfBirth: string | null;
   lastYearTax: number;
+  /** Year-specific prior-year tax and AGI for the safe-harbor test (see safeHarbor.ts). */
+  priorYearTaxInputs: PriorYearTaxInputsByYear;
   standardDeductionOverride: number | null;
   ssWageCap: number;
   /**
@@ -182,6 +185,7 @@ const DEFAULT_RATES: TaxRates = {
   filingStatus: "single",
   dateOfBirth: null,
   lastYearTax: 0,
+  priorYearTaxInputs: {},
   standardDeductionOverride: null,
   ssWageCap: SS_WAGE_BASE,
   customSsWageCapEnabled: false,
@@ -337,6 +341,7 @@ function mapTaxSettingsRow(data: any): TaxRates {
     filingStatus: (data.filing_status as TaxRates["filingStatus"]) || "single",
     dateOfBirth: d.date_of_birth ? String(d.date_of_birth).slice(0, 10) : null,
     lastYearTax: Number(data.last_year_tax) || 0,
+    priorYearTaxInputs: (d.prior_year_tax_inputs && typeof d.prior_year_tax_inputs === "object" ? d.prior_year_tax_inputs : {}) as PriorYearTaxInputsByYear,
     standardDeductionOverride: data.standard_deduction_override != null ? Number(data.standard_deduction_override) : null,
     ssWageCap: resolveEffectiveSsWageCap(data.ss_wage_cap, data.custom_ss_wage_cap_enabled),
     customSsWageCapEnabled: !!data.custom_ss_wage_cap_enabled,
@@ -434,6 +439,7 @@ export function useUpdateTaxSettings() {
       if (rest.filingStatus !== undefined) payload.filing_status = rest.filingStatus;
       if (rest.dateOfBirth !== undefined) payload.date_of_birth = rest.dateOfBirth || null;
       if (rest.lastYearTax !== undefined) payload.last_year_tax = rest.lastYearTax;
+      if (rest.priorYearTaxInputs !== undefined) payload.prior_year_tax_inputs = rest.priorYearTaxInputs;
       if (rest.standardDeductionOverride !== undefined) payload.standard_deduction_override = rest.standardDeductionOverride;
       if (rest.ssWageCap !== undefined) payload.ss_wage_cap = rest.ssWageCap;
       if ((rest as any).customSsWageCapEnabled !== undefined) payload.custom_ss_wage_cap_enabled = (rest as any).customSsWageCapEnabled;

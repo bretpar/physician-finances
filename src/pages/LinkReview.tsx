@@ -1,3 +1,4 @@
+import { currentTaxYear as currentCalendarTaxYear } from "@/lib/taxYearContext";
 import { actionableLinkIssues, LINK_ISSUE_LABEL } from "@/components/IncomeLinkIssuesBanner";
 import { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -72,7 +73,7 @@ export default function LinkReview() {
   const { data: incomeEntries = [], isLoading: ieLoading } = useIncomeEntries();
   const { data: links = [] } = useAllLinks();
   const { data: dismissed = new Set<string>() } = useDismissals();
-  const { recordSelection, mergeLineageFindings, linkIssues } = useTaxEstimate();
+  const { recordSelection, mergeLineageFindings, linkIssues } = useTaxEstimate({ taxYear: currentCalendarTaxYear() });
   const checkIssues = actionableLinkIssues(linkIssues ?? []);
   const suggestions = useSuggestedMatches(transactions as any, incomeEntries as any);
   const linkPair = useLinkTransactions();

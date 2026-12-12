@@ -1,3 +1,13 @@
+# Phase 2 — financial-year selection and historical tax reporting
+- [x] Shared financial-year control (header; Reports and Tax Savings year controls read/write the same selection); Dashboard, Income, Business, Planner, Tax Savings, Tax Overview and Reports follow it.
+- [x] Finished year = recorded actuals only (no annualizing, no remaining paychecks, balance shown); future year = full-year projection.
+- [x] Reports/PDF/CSV use the selected year's own estimate; payments counted by applied year with their own cutoff ($500 Jan 15, 2027 → 2026 Q4 once).
+- [x] Tax Overview payment form saves applied year and quarter explicitly on create and edit; Dashboard link initializes both.
+- [x] A due quarter is priced from its own tax year (2026 Q4 never from 2027); tracker stays inside its year; saved closed-quarter targets respected.
+- [x] Safe harbor: prior-year tax and prior-year AGI per tax year, 100%/110%, $75,000 MFS threshold, estimate vs filed return, no penalty guarantee.
+- [x] 28 focused tests; related suites run; signed-in browser check of the year control. Unpublished.
+- Later (not in this phase): Annual Financial Setup; employer/paycheck settings by year; W-4 for a future year; 2027 mileage rate; default dates for new entries when viewing another year; prior-year figures prefilled from the app's own estimate.
+
 # Phase 1 — year-context correction (Codex review of a71278f0)
 - [x] Saved-employer forecast counts remaining paychecks in the selected tax year ($350,000 / $36,000 on both Dec 31, 2026 and Jan 1, 2027).
 - [x] Current Pace and reserve periods use the selected year's as-of date; a finished year is not re-annualized ($85,634.25, not $1,504,000.25).

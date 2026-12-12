@@ -46,6 +46,8 @@ import { Button } from "@/components/ui/button";
 import { selectW4SummaryPresentation } from "@/lib/w4SummaryPresentation";
 
 import { useMileageYTD, getIrsMileageRate } from "@/hooks/useMileage";
+import { useFinancialYear, useSelectedFinancialYear, defaultQuarterForYear, FINANCIAL_YEAR_POSITION_LABEL } from "@/lib/financialYearStore";
+import { getActivePaymentTarget } from "@/lib/quarterRecommendation";
 
 export default function Dashboard() {
   const { user } = useAuth();
@@ -135,6 +137,8 @@ export default function Dashboard() {
       }));
   }, [transactions]);
 
+  // Planned occurrences are generated for the shared selected financial year.
+  const projectionYear = useSelectedFinancialYear();
   // IMPORTANT: pass overrides + planner conversions + business transactions so
   // the chart's "Planned" total uses the same matchStatus tagging as the
   // Income Planner accordion. Without these, converted/skipped/matched
@@ -151,13 +155,20 @@ export default function Dashboard() {
       closureLookup,
       employerMatchFormulaByStream(streams || [], companies),
       fsaConfigsByStream(streams || [], companies),
+      projectionYear,
     ),
-    [streams, bonuses, incomeEntries, overrides, plannerConversions, businessTxsForMatching, closureLookup, companies],
+    [streams, bonuses, incomeEntries, overrides, plannerConversions, businessTxsForMatching, closureLookup, companies, projectionYear],
   );
 
   const now = useMemo(() => new Date(), []);
-  const currentMonth = now.getMonth();
-  const currentYear = now.getFullYear();
+  // Every figure below belongs to the shared selected financial year.
+  const { year: currentYear, context: financialYear, position: yearPosition, isCurrent: isCurrentYearView } = useFinancialYear();
+  // Month "today" sits in: December for a finished year, January before a year starts.
+  const currentMonth = yearPosition === "past" ? 11 : yearPosition === "future" ? 0 : now.getMonth();
+  const defaultQuarter = defaultQuarterForYear(financialYear, getCurrentQuarter(now).quarter as 1 | 2 | 3 | 4);
+  // The payment that is due now can belong to another tax year (January's
+  // Q4 payment is for the year that just ended). Price it from its own year.
+  const activePayment = useMemo(() => getActivePaymentTarget(now), [now]);
 
   // "+ this month" — sum of business income (transactions) + personal income entries dated in current month.
   const earnedThisMonth = useMemo(() => {
@@ -237,15 +248,17 @@ export default function Dashboard() {
   // Canonical recommendation input — shared with Tax Overview so Dashboard
   // and Tax Overview cannot drift on `recommendedPaymentToMake`.
   const sharedQrInput = useQuarterRecommendationInput();
+  const duePaymentInput = useQuarterRecommendationInput({ taxYear: activePayment.year });
   const { employerW4Recommendations } = useW4Calculation();
   const w4Summary = selectW4SummaryPresentation(
-    employerW4Recommendations,
+    // Per-paycheck W-4 changes only exist for the running year.
+    isCurrentYearView ? employerW4Recommendations : [],
     forecastDebug?.remainingTaxDue ?? 0,
   );
   const manualSavingsRows = sharedQrInput.manualSavings ?? [];
   const quarterRecommendation = useMemo(
-    () => buildQuarterRecommendation({ ...sharedQrInput, now }),
-    [sharedQrInput, now],
+    () => buildQuarterRecommendation({ ...sharedQrInput, now, year: currentYear, quarter: defaultQuarter }),
+    [sharedQrInput, now, currentYear, defaultQuarter],
   );
   const { data: ytdMileageDashboard = [] } = useMileageYTD(currentYear);
 
@@ -378,6 +391,11 @@ export default function Dashboard() {
           </span>
         </div>
         <p className="text-xs text-muted-foreground/80">Here's your money at a glance.</p>
+        {!isCurrentYearView && (
+          <p data-testid="dashboard-year-label" className="mt-1 text-xs font-medium text-foreground/80">
+            {currentYear} · {FINANCIAL_YEAR_POSITION_LABEL[yearPosition]}
+          </p>
+        )}
       </header>
 
       <InvestmentIncompleteNotice />
@@ -409,7 +427,11 @@ export default function Dashboard() {
 
         <AnnualIncomeHero
           amount={annualIncomeValue}
-          modeLabel={projection ? "Includes planned/future income" : "Income received so far this year"}
+          modeLabel={
+            yearPosition === "past" ? `Income recorded for ${currentYear}`
+              : yearPosition === "future" ? `Projected income for ${currentYear}`
+              : projection ? "Includes planned/future income" : "Income received so far this year"
+          }
           subtext={methodLabel}
           toggle={<IncomeModeToggle alwaysShow={isW2Only} />}
         />
@@ -479,18 +501,8 @@ export default function Dashboard() {
         </section>
       )}
 
-      {!isW2Only && (
-        <DashboardQuarterlyPaymentCallout
-          annualTaxLiability={sharedQrInput.annualTaxLiability}
-          quarterMethod={sharedQrInput.quarterMethod}
-          incomeEntries={sharedQrInput.incomeEntries}
-          personalEntries={sharedQrInput.personalEntries}
-          transactions={sharedQrInput.transactions}
-          investmentEntries={sharedQrInput.investmentEntries}
-          projectedPaychecks={sharedQrInput.projectedPaychecks}
-          payments={sharedQrInput.payments}
-          manualSavings={sharedQrInput.manualSavings}
-          fallback={() => (
+      {!isW2Only && (() => {
+        const selectedYearTracker = () => (
             <QuarterlyTracker
               showPaceStatus={canFeature("quarterlySavingsPace")}
               annualTaxLiability={sharedQrInput.annualTaxLiability}
@@ -514,14 +526,31 @@ export default function Dashboard() {
               showQuarterNavigation={false}
               linkDeadlineToTaxOverview
               manualSavings={sharedQrInput.manualSavings}
-              initialView={{
-                year: new Date().getFullYear(),
-                quarter: getCurrentQuarter(new Date()).quarter as 1 | 2 | 3 | 4,
-              }}
+              taxYear={currentYear}
+              initialView={{ year: currentYear, quarter: defaultQuarter }}
             />
-          )}
-        />
-      )}
+        );
+        // The due-now callout is shown while tracking the running year (even
+        // when the payment belongs to the year that just ended) or while
+        // viewing the year the payment belongs to. It is always priced from
+        // its own tax year's liability, never the selected year's.
+        const showDuePayment = isCurrentYearView || currentYear === activePayment.year;
+        if (!showDuePayment) return selectedYearTracker();
+        return (
+          <DashboardQuarterlyPaymentCallout
+            annualTaxLiability={duePaymentInput.annualTaxLiability}
+            quarterMethod={duePaymentInput.quarterMethod}
+            incomeEntries={duePaymentInput.incomeEntries}
+            personalEntries={duePaymentInput.personalEntries}
+            transactions={duePaymentInput.transactions}
+            investmentEntries={duePaymentInput.investmentEntries}
+            projectedPaychecks={duePaymentInput.projectedPaychecks}
+            payments={duePaymentInput.payments}
+            manualSavings={duePaymentInput.manualSavings}
+            fallback={selectedYearTracker}
+          />
+        );
+      })()}
 
       <IncomeBreakdownCards
         businessProfit={businessProfitValue}
@@ -536,14 +565,15 @@ export default function Dashboard() {
         ytdIncome={ytdActualIncome}
       />
 
-      <FinancialScore
+      {/* The score rates this year's habits (recent activity, pace); it has no meaning for another year. */}
+      {isCurrentYearView && <FinancialScore
         taxProgressPct={taxProgressPct}
         monthsWithIncome={monthsWithIncome}
         monthsElapsed={monthsElapsed}
         recentTxCount={recentTxCount}
         remainingTaxThisQuarter={remainingTaxThisQuarter}
         userId={user?.id}
-      />
+      />}
 
       <PaycheckConfetti userId={user?.id} recentIncome={recentIncome} />
     </div>

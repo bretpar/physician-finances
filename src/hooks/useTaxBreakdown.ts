@@ -25,6 +25,7 @@
 // in `taxEngine.ts` / `taxCalculationService.ts` so every screen sees it.
 // ============================================================================
 
+import { useSelectedFinancialYear } from "@/lib/financialYearStore";
 import { currentTaxYear } from "@/lib/taxYearContext";
 import { useMemo } from "react";
 import { logTaxBreakdown } from "@/lib/taxBreakdownDebug";
@@ -249,7 +250,7 @@ export function useTaxBreakdown(
   const { data: streams = [], isLoading: stLoading } = useProjectedStreams();
   const { data: bonuses = [], isLoading: bLoading } = useProjectedBonuses();
   const { data: overrides = [], isLoading: oLoading } = useStreamOverrides();
-  const currentYear = currentTaxYear();
+  const currentYear = useSelectedFinancialYear();
   const { data: mileageEntries = [] } = useMileageYTD(currentYear);
   const { data: homeOfficeDeductions = [], isLoading: hoLoading } = useHomeOfficeDeductions(currentYear);
   const investmentPositions = useInvestmentPosition();

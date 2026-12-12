@@ -115,7 +115,7 @@ export interface W4CalculationResult {
 
 
 export function useW4Calculation(): W4CalculationResult {
-  const { actualEstimate, currentPaceEstimate, forecastEstimate, forecastDebug, actualDebug, currentPaceDebug } = useTaxEstimate();
+  const { actualEstimate, currentPaceEstimate, forecastEstimate, forecastDebug, actualDebug, currentPaceDebug } = useTaxEstimate({ taxYear: currentTaxYear() });
   const { data: settings } = useTaxSettings();
   const { data: streams } = useProjectedStreams();
   const { data: bonuses } = useProjectedBonuses();

@@ -72,7 +72,7 @@ export function QuarterlyPaymentCallout({
         {/* Header row */}
         <div className="flex items-center justify-between gap-2">
           <p className="font-semibold text-foreground">
-            {recommendation.quarterLabel} Payment
+            {recommendation.quarterLabel} {recommendation.taxYear} Payment
           </p>
           <button
             type="button"
@@ -93,7 +93,7 @@ export function QuarterlyPaymentCallout({
             {fmt(recommendedRemaining)}
           </p>
           <p className="text-xs text-muted-foreground mt-1">
-            Recommended estimated tax payment
+            Recommended estimated tax payment for the {recommendation.taxYear} tax year
           </p>
         </div>
 

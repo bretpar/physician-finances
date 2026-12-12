@@ -17,6 +17,7 @@ import {
 } from "@/lib/taxBrackets";
 import { buildTaxAdjustmentPipeline, type TaxAdjustment } from "@/lib/taxPipeline";
 import { computeStudentLoanInterestDeduction } from "@/lib/studentLoanInterestDeduction";
+import { computeSafeHarbor } from "@/lib/safeHarbor";
 import { resolveCanonicalDeduction, type EngineItemizedInputs } from "@/lib/saltDeduction";
 
 import {
@@ -229,11 +230,15 @@ export function calculateTimeBasedTracking(params: {
   annualTax: number;
   totalPaid: number; // all taxes paid/withheld/saved
   lastYearTax: number;
+  /** Current-year AGI. No longer used for the safe-harbor threshold. */
   agi: number;
+  /** Prior-year AGI (decides 100% vs 110%); null/omitted = not recorded. */
+  priorYearAgi?: number | null;
+  filingStatus?: FilingStatus;
   /** Tax year being tracked. Omitted = the calendar year of today. */
   taxYear?: number;
 }): TimeBasedTracking {
-  const { annualTax, totalPaid, lastYearTax, agi } = params;
+  const { annualTax, totalPaid, lastYearTax } = params;
 
   const now = new Date();
   const trackedYear = params.taxYear ?? now.getFullYear();
@@ -271,12 +276,18 @@ export function calculateTimeBasedTracking(params: {
   const suggestedMonthlyPayment = remainingTax / monthsRemaining;
 
   // Safe harbor: min of 90% current year or 100%/110% of last year
-  const safeHarbor90 = annualTax * 0.9;
-  const safeHarborLastYear = agi > 150000 ? lastYearTax * 1.1 : lastYearTax;
-  const safeHarborTarget = lastYearTax > 0 ? Math.min(safeHarbor90, safeHarborLastYear) : safeHarbor90;
+  // Prior-year tax and PRIOR-year AGI (never this year's) — see safeHarbor.ts.
+  const safeHarborTarget = computeSafeHarbor({
+    filingStatus: params.filingStatus,
+    currentYearTax: annualTax,
+    totalPaid,
+    prior: { priorYearTax: lastYearTax > 0 ? lastYearTax : null, priorYearAgi: params.priorYearAgi ?? null, basis: "estimated" },
+  }).requiredAnnualPayment;
   const safeHarborProgress = safeHarborTarget > 0 ? Math.min(100, (totalPaid / safeHarborTarget) * 100) : 100;
   const safeHarborMet = totalPaid >= safeHarborTarget;
-  const safeHarborLabel = safeHarborMet ? "Safe from penalties" : "May owe at filing";
+  // Totals only: payment timing and eligibility are not checked, so no
+  // penalty protection is promised.
+  const safeHarborLabel = safeHarborMet ? "Meets the safe-harbor amount" : "Below the safe-harbor amount";
 
   // Progress bar: % of expected taxes paid
   const paidVsExpectedPercent = expectedTaxToDate > 0 ? Math.min(200, (totalPaid / expectedTaxToDate) * 100) : 100;
@@ -529,6 +540,8 @@ export function calculateFullEstimate(params: {
   taxesWithheld: number;
   filingStatus: FilingStatus;
   lastYearTax: number;
+  /** Prior-year AGI for the safe-harbor 100%/110% test; null = not recorded. */
+  priorYearAgi?: number | null;
   standardDeductionOverride?: number | null;
   ssWageCap?: number;
   remainingPayPeriods?: number;
@@ -595,7 +608,7 @@ export function calculateFullEstimate(params: {
     healthInsuranceDeduction = 0,
     studentLoanInterestPaid = 0,
     businessDeductions, mileageDeduction, taxesWithheld, filingStatus,
-    lastYearTax, standardDeductionOverride, ssWageCap: ssWageCapParam,
+    lastYearTax, priorYearAgi, standardDeductionOverride, ssWageCap: ssWageCapParam,
     remainingPayPeriods = 12, additionalTaxPaid = 0,
     deductionType = "standard",
     itemizedDeductionAmount = 0,
@@ -774,9 +787,12 @@ export function calculateFullEstimate(params: {
   const marginalRate = getMarginalRate(taxableIncome, brackets);
 
   // Safe harbor (legacy compat)
-  const safeHarbor90 = totalTaxLiability * 0.9;
-  const safeHarborHighIncome = agi > 150000 ? lastYearTax * 1.1 : lastYearTax;
-  const safeHarborTarget = lastYearTax > 0 ? Math.min(safeHarbor90, safeHarborHighIncome) : safeHarbor90;
+  const safeHarborTarget = computeSafeHarbor({
+    filingStatus,
+    currentYearTax: totalTaxLiability,
+    totalPaid,
+    prior: { priorYearTax: lastYearTax > 0 ? lastYearTax : null, priorYearAgi: priorYearAgi ?? null, basis: "estimated" },
+  }).requiredAnnualPayment;
   const correctedStatus: TaxEstimate["safeHarborStatus"] =
     safeHarborTarget <= 0 ? "on_track"
     : totalPaid >= safeHarborTarget ? "ahead"
@@ -803,6 +819,8 @@ export function calculateFullEstimate(params: {
     totalPaid,
     lastYearTax,
     agi,
+    priorYearAgi,
+    filingStatus,
     taxYear,
   });
 
