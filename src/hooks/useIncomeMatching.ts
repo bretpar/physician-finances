@@ -12,6 +12,8 @@ import {
 export interface IncomeMatchGroupItem {
   itemId: string;
   entry: PersonalIncomeEntry;
+  /** True for the one accounting record the group keeps for this paycheck. */
+  isCanonical?: boolean;
 }
 
 /**
@@ -53,7 +55,7 @@ export function useIncomeMatchGroups() {
           if (!eid || seen.has(eid)) continue;
           const entry = byId.get(eid);
           if (!entry) continue;
-          arr.push({ itemId: entry.id, entry });
+          arr.push({ itemId: entry.id, entry, isCanonical: eid === link.canonical_entry_id });
           seen.add(entry.id);
         }
         map.set(groupId, arr);
@@ -179,6 +181,28 @@ function pickCanonicalIncomeEntry(entries: PersonalIncomeEntry[]): PersonalIncom
   return scored[0].e;
 }
 
+const DEPOSIT_CLAIMED_MESSAGE =
+  "That deposit is already linked to another paycheck or payment. Unlink it there first.";
+
+/** Database guard (one active claim per deposit) → a plain explanation. */
+function friendlyLinkError(err: any): Error {
+  const msg = String(err?.message || "");
+  // The same bank deposit cannot be matched on both income pages: it would be counted twice.
+  if (/claimed by a (Personal Income paycheck|Business Activity payment)/i.test(msg)) {
+    return new Error("That deposit is already linked to a Business Activity payment. A deposit can be matched on one income page only — unlink it there first.");
+  }
+  if (err?.code === "23505" || /already (belongs|claimed|linked)/i.test(msg)) return new Error(DEPOSIT_CLAIMED_MESSAGE);
+  return err instanceof Error ? err : new Error(msg || "Could not link entries");
+}
+
+/**
+ * Link Personal Income entries into one paycheck group, or ADD entries to a
+ * paycheck that is already linked (a second or third bank deposit).
+ *
+ * The canonical paycheck keeps every saved value: linking never writes gross,
+ * Net Received, withholding, retirement, deductions or reserves. Cash received
+ * is read from the linked deposits themselves (`depositReconciliation.ts`).
+ */
 export function useCreateIncomeMatchGroup() {
   const qc = useQueryClient();
   return useMutation({
@@ -197,73 +221,65 @@ export function useCreateIncomeMatchGroup() {
         throw new Error("Some entries no longer exist. Please refresh.");
       }
 
-      // Block if any selected entry is already in an active user-created link.
+      // Active user-created links any selected entry already belongs to.
       const { data: existing } = await supabase
         .from("income_entry_links")
-        .select("canonical_entry_id, merged_entry_id")
+        .select("linked_group_id, canonical_entry_id, merged_entry_id")
         .eq("status", "linked")
         .eq("created_by_user", true)
         .or(
           `canonical_entry_id.in.(${entryIds.join(",")}),merged_entry_id.in.(${entryIds.join(",")})`,
         );
-      const already = new Set<string>();
-      for (const l of (existing || []) as any[]) {
-        if (l.canonical_entry_id) already.add(l.canonical_entry_id);
-        if (l.merged_entry_id) already.add(l.merged_entry_id);
-      }
-      if (already.size > 0) {
-        throw new Error("One or more entries are already linked. Unlink them first.");
+      const existingLinks = (existing || []) as any[];
+      const touchedGroups = Array.from(new Set(existingLinks.map((l) => l.linked_group_id as string)));
+      if (touchedGroups.length > 1) {
+        throw new Error("These entries belong to different linked paychecks. Unlink one of them first.");
       }
 
-      const canonical = pickCanonicalIncomeEntry(rows as PersonalIncomeEntry[]);
-      const mergedEntries = (rows as PersonalIncomeEntry[]).filter((r) => r.id !== canonical.id);
+      let groupId: string;
+      let canonicalId: string;
+      let mergedEntries: PersonalIncomeEntry[];
+
+      if (touchedGroups.length === 1) {
+        // Incremental: add the not-yet-linked entries to the existing group.
+        // The group's canonical paycheck (and any Planner conversion pointing
+        // at it) is kept exactly as it is.
+        groupId = touchedGroups[0];
+        canonicalId = existingLinks[0].canonical_entry_id as string;
+        const already = new Set<string>();
+        for (const l of existingLinks) {
+          if (l.canonical_entry_id) already.add(l.canonical_entry_id);
+          if (l.merged_entry_id) already.add(l.merged_entry_id);
+        }
+        mergedEntries = (rows as PersonalIncomeEntry[]).filter((r) => !already.has(r.id));
+        if (mergedEntries.length === 0) throw new Error("These entries are already linked together.");
+      } else {
+        const canonical = pickCanonicalIncomeEntry(rows as PersonalIncomeEntry[]);
+        groupId = crypto.randomUUID();
+        canonicalId = canonical.id;
+        mergedEntries = (rows as PersonalIncomeEntry[]).filter((r) => r.id !== canonical.id);
+      }
       const mergedIds = mergedEntries.map((r) => r.id);
 
-      const groupId = crypto.randomUUID();
       const linkRows = mergedIds.map((mid) => ({
         user_id: user.id,
         organization_id: orgId,
         linked_group_id: groupId,
-        canonical_entry_id: canonical.id,
+        canonical_entry_id: canonicalId,
         merged_entry_id: mid,
         status: "linked",
         created_by_user: true,
       }));
       const { error: iErr } = await supabase.from("income_entry_links").insert(linkRows as any);
-      if (iErr) throw iErr;
-
-      // Backfill canonical deposited_amount from the imported cash sibling.
-      // Plaid/imported is the cashflow source of truth for Net Received once
-      // linked. We NEVER touch gross_amount/paycheck_amount, withholding,
-      // 401(k), HSA, healthcare, pre-tax, company, source, type, or notes.
-      try {
-        const imported =
-          mergedEntries.find((e) => isImportedCashIncomeRow(e)) ?? null;
-        if (imported) {
-          const importedDeposit =
-            Number((imported as any).deposited_amount) ||
-            Number(imported.gross_amount) ||
-            Number((imported as any).paycheck_amount) ||
-            0;
-          if (importedDeposit > 0 && canPlaidOverwriteCanonicalDeposit(canonical)) {
-            await supabase
-              .from("income_entries")
-              .update({ deposited_amount: importedDeposit } as any)
-              .eq("id", canonical.id);
-          }
-        }
-      } catch (err) {
-        console.warn("[LinkIncome] deposited_amount backfill skipped:", err);
-      }
+      if (iErr) throw friendlyLinkError(iErr);
 
       // Soft-merge sibling entries so totals count the group once. Also
-      // re-enable include_in_tax_estimate on the (soon-to-be-)merged rows so
-      // if the link is dissolved later the shadow rule (set on unlink) is
-      // applied cleanly rather than left over from a prior state.
+      // re-enable include_in_tax_estimate on the merged rows so if the link
+      // is dissolved later the shadow rule (set on unlink) is applied cleanly.
       if (mergedIds.length > 0) {
         const { error: uErr } = await supabase
           .from("income_entries")
-          .update({ status: "merged", include_in_tax_estimate: true } as any)
+          .update({ status: "merged", include_in_tax_estimate: true, needs_review: false } as any)
           .in("id", mergedIds);
         if (uErr) throw uErr;
       }
@@ -284,10 +300,6 @@ export function useCreateIncomeMatchGroup() {
       return groupId;
     },
     onSuccess: async () => {
-      // Await personal + transactions refetch so Dashboard / Tax Overview
-      // reconcile before the mutation Promise resolves. Transactions must
-      // be refetched because excludeLinkedTransactionForIncomeEntry flipped
-      // excluded_from_reports on the underlying Plaid row.
       await Promise.all([
         qc.refetchQueries({ queryKey: ["personal_income_entries"] }),
         qc.refetchQueries({ queryKey: ["transactions"] }),
@@ -388,15 +400,33 @@ export function useUnlinkIncomeMatchGroupItem() {
           .in("id", canonicalIds);
       }
       if (importedIds.length > 0) {
+        // Released deposit: visible, waiting for review, and NOT separate
+        // taxable income — the paycheck it was linked to already represents
+        // that payment. The user counts it as separate income explicitly
+        // (`useClassifyReleasedIncomeDeposit`) or links it elsewhere.
         await supabase
           .from("income_entries")
           .update({
             status: "received",
             include_in_tax_estimate: false,
             include_in_cash_flow: false,
+            needs_review: true,
+            reviewed_at: null,
           } as any)
           .in("id", importedIds);
       }
+
+      // The group held an accounting record (the paycheck itself). That record
+      // still represents the payment, so a released deposit's bank transaction
+      // stays out of income totals until the user classifies it.
+      const { data: participantRows } = await supabase
+        .from("income_entries")
+        .select("*")
+        .in("id", participantIds.length > 0 ? participantIds : removedIds);
+      const paymentStillRepresented = ((participantRows || []) as any as PersonalIncomeEntry[]).some(
+        (r) => !isImportedCashIncomeRow(r),
+      );
+      if (paymentStillRepresented) return;
 
       // 5. For each removed entry that references a Plaid deposit, restore
       //    the underlying transaction reportability — but only if no OTHER
@@ -468,7 +498,13 @@ export function useSuggestedIncomeLinkCandidates(
       const diff = Math.abs(a - r) / Math.max(r, 1);
       if (diff < bestPctDiff) bestPctDiff = diff;
     }
-    if (bestPctDiff > 0.5) continue;
+    // A bank deposit smaller than the paycheck may be one of several deposits
+    // for it, so it stays selectable however far its amount is from the total.
+    const isPartialDeposit =
+      amts.length > 0 && refs.length > 0 &&
+      ((isImportedCashIncomeRow(e) && Math.max(...amts) < Math.max(...refs)) ||
+        (isImportedCashIncomeRow(target) && Math.max(...refs) < Math.max(...amts)));
+    if (bestPctDiff > 0.5 && !isPartialDeposit) continue;
     let score = 0;
     score += Math.max(0, 50 - bestPctDiff * 100);
     score += Math.max(0, 30 - days * 4);
@@ -478,6 +514,7 @@ export function useSuggestedIncomeLinkCandidates(
     const reasons: string[] = [];
     if (bestPctDiff < 0.02) reasons.push("amount matches");
     else if (bestPctDiff < 0.1) reasons.push("similar amount");
+    else if (isPartialDeposit) reasons.push("partial deposit");
     if (days < 1) reasons.push("same date");
     else if (days <= 3) reasons.push(`${Math.round(days)}d apart`);
     else reasons.push(`${Math.round(days)}d apart`);
@@ -516,4 +553,55 @@ export function useMarkIncomeReviewed() {
     },
     onError: (e: any) => toast.error(e.message || "Could not mark reviewed"),
   });
+}
+
+/**
+ * Explicitly count a released bank deposit as its own income. Only the user
+ * decides this: unlinking alone never makes a deposit separate taxable income.
+ */
+export function useClassifyReleasedIncomeDeposit() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (entry: { id: string; linked_transaction_id?: string | null }) => {
+      const { error } = await supabase
+        .from("income_entries")
+        .update({
+          include_in_tax_estimate: true,
+          include_in_cash_flow: true,
+          needs_review: false,
+          reviewed_at: new Date().toISOString(),
+        } as any)
+        .eq("id", entry.id)
+        .eq("status", "received");
+      if (error) throw error;
+      if (entry.linked_transaction_id) {
+        try {
+          await restoreLinkedTransactionForIncomeEntry(entry.linked_transaction_id, entry.id);
+        } catch (err) {
+          console.warn("[ClassifyDeposit] tx restore skipped:", err);
+        }
+      }
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        qc.refetchQueries({ queryKey: ["personal_income_entries"] }),
+        qc.refetchQueries({ queryKey: ["transactions"] }),
+        qc.invalidateQueries({ queryKey: ["income_entries"] }),
+        qc.invalidateQueries({ queryKey: ["tax_estimate"] }),
+        qc.invalidateQueries({ queryKey: ["dashboard_summary"] }),
+      ]);
+      toast.success("Counted as separate income.");
+    },
+    onError: (e: any) => toast.error(e.message || "Could not update this deposit"),
+  });
+}
+
+/** A bank deposit released from a linked paycheck and not yet classified. */
+export function isReleasedIncomeDeposit(e: PersonalIncomeEntry): boolean {
+  return (
+    String((e as any).status || "") === "received" &&
+    (e as any).include_in_tax_estimate === false &&
+    !!(e as any).needs_review &&
+    isImportedCashIncomeRow(e)
+  );
 }

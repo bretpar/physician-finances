@@ -44,6 +44,91 @@ function computeFingerprint(input: {
   return [input.userId, input.date, amt, name, inst, mask, cat].join("|");
 }
 
+/**
+ * Recalculate a linked payment's stored bank-deposit summary from every
+ * deposit still linked to it (sum in integer cents, each deposit once).
+ * Mirrors `refreshLinkedDepositSummary` in the app; touches no other field.
+ */
+async function refreshLinkedDepositSummary(adminClient: any, groupId: string | null | undefined) {
+  if (!groupId) return;
+  const { data: links } = await adminClient
+    .from("transaction_links")
+    .select("manual_transaction_id, plaid_transaction_record_id")
+    .eq("linked_group_id", groupId)
+    .eq("status", "linked");
+  const rows = (links || []) as any[];
+  const canonicalId = rows[0]?.manual_transaction_id;
+  if (!canonicalId) return;
+  const memberIds = Array.from(new Set(rows.map((l) => l.plaid_transaction_record_id).filter((id) => id && id !== canonicalId)));
+  const { data: members } = memberIds.length
+    ? await adminClient
+        .from("transactions")
+        .select("id, amount, transaction_date, account_source, source_type, status")
+        .in("id", memberIds)
+    : { data: [] };
+  const deposits = ((members || []) as any[]).filter((m) => m.source_type === "plaid" && m.status === "merged");
+  if (deposits.length === 0) {
+    await adminClient
+      .from("transactions")
+      .update({ linked_plaid_transaction_id: null, linked_plaid_amount: null, linked_plaid_posted_date: null, linked_plaid_account: null })
+      .eq("id", canonicalId);
+    return;
+  }
+  const cents = deposits.reduce((sum, d) => sum + Math.round(Math.abs(Number(d.amount) || 0) * 100), 0);
+  const sorted = [...deposits].sort((a, b) => String(a.transaction_date).localeCompare(String(b.transaction_date)));
+  const accounts = Array.from(new Set(deposits.map((d) => d.account_source).filter(Boolean)));
+  await adminClient
+    .from("transactions")
+    .update({
+      linked_plaid_transaction_id: sorted[0].id,
+      linked_plaid_amount: cents / 100,
+      linked_plaid_posted_date: sorted[sorted.length - 1].transaction_date ?? null,
+      linked_plaid_account: accounts.length > 1 ? "Multiple accounts" : accounts[0] ?? null,
+    })
+    .eq("id", canonicalId);
+}
+
+/**
+ * After the bank changes a deposit (pending → posted, or a correction), bring
+ * the app records created from it up to date: the routed transaction and an
+ * untouched imported Personal Income row follow the bank amount and date, and
+ * a payment that deposit is linked to gets its received total recalculated.
+ * Records the user edited are left alone.
+ */
+async function refreshRoutedDeposit(adminClient: any, plaidRow: any) {
+  const amount = Math.abs(Number(plaidRow.amount) || 0);
+  const { data: appTx } = await adminClient
+    .from("transactions")
+    .select("id, user_edited, linked_group_id")
+    .eq("plaid_transaction_ref", plaidRow.id)
+    .maybeSingle();
+  if (appTx) {
+    if (!appTx.user_edited) {
+      await adminClient
+        .from("transactions")
+        .update({ transaction_date: plaidRow.date, vendor: plaidRow.name || "", amount })
+        .eq("id", appTx.id);
+    }
+    await refreshLinkedDepositSummary(adminClient, appTx.linked_group_id);
+  }
+  const { data: imported } = await adminClient
+    .from("income_entries")
+    .select("id, origin_type, gross_amount, paycheck_amount, deposited_amount")
+    .eq("linked_transaction_id", plaidRow.id)
+    .eq("origin_type", "plaid_import")
+    .maybeSingle();
+  if (imported) {
+    const same = (a: unknown, b: unknown) => Math.abs((Number(a) || 0) - (Number(b) || 0)) < 0.005;
+    // Only a row still in the shape the import wrote (gross = paycheck = deposit).
+    if (same(imported.gross_amount, imported.deposited_amount) && same(imported.paycheck_amount, imported.deposited_amount)) {
+      await adminClient
+        .from("income_entries")
+        .update({ gross_amount: amount, paycheck_amount: amount, deposited_amount: amount, income_date: plaidRow.date })
+        .eq("id", imported.id);
+    }
+  }
+}
+
 async function persistRawPlaidTxn(
   adminClient: any,
   user: { id: string },
@@ -100,6 +185,41 @@ async function persistRawPlaidTxn(
     return { row: updated, isNew: false, relinked: false, error };
   }
 
+  // 1b) Plaid lineage: a posted transaction names the pending transaction it
+  //     replaces. The existing row is updated in place, so every route and
+  //     deposit link created while it was pending is preserved.
+  if (txn.pending_transaction_id) {
+    const { data: byPending } = await adminClient
+      .from("plaid_transactions")
+      .select("id")
+      .eq("user_id", user.id)
+      .eq("plaid_transaction_id", txn.pending_transaction_id)
+      .maybeSingle();
+    if (byPending) {
+      let { data: replaced, error } = await adminClient
+        .from("plaid_transactions")
+        .update({ ...baseRow, dedupe_fingerprint: fingerprint })
+        .eq("id", byPending.id)
+        .select("*")
+        .single();
+      if (error?.code === "23505") {
+        // Another deposit already holds this fingerprint: keep both rows distinct.
+        ({ data: replaced, error } = await adminClient
+          .from("plaid_transactions")
+          .update({ ...baseRow, dedupe_fingerprint: `${fingerprint}|#${txn.transaction_id}` })
+          .eq("id", byPending.id)
+          .select("*")
+          .single());
+      }
+      if (error || !replaced) return { row: replaced, isNew: false, relinked: false, error };
+      await refreshRoutedDeposit(adminClient, replaced);
+      // Already routed while pending → nothing to route again. A pending row
+      // that was never routed falls through to normal routing.
+      const routed = await hasExistingRoute(adminClient, replaced.id);
+      return { row: replaced, isNew: false, relinked: routed, error: null };
+    }
+  }
+
   // 2) Match by stable fingerprint (reconnect / new item, same underlying txn).
   //    Update plaid_transaction_id + plaid_account_id to the new identifiers
   //    but preserve plaid_transactions.id so existing routed app rows
@@ -107,10 +227,22 @@ async function persistRawPlaidTxn(
   //    stay linked and edits are preserved.
   const { data: byFp } = await adminClient
     .from("plaid_transactions")
-    .select("id")
+    .select("id, plaid_account_id, plaid_transaction_id")
     .eq("user_id", user.id)
     .eq("dedupe_fingerprint", fingerprint)
     .maybeSingle();
+
+  // Same bank account, different Plaid transaction: these are two real
+  // deposits that happen to share a date, amount and description (for example
+  // two separate $3,000 payments), not a reconnect. Keep both.
+  if (byFp && byFp.plaid_account_id === txn.account_id && byFp.plaid_transaction_id !== txn.transaction_id) {
+    const { data: inserted, error } = await adminClient
+      .from("plaid_transactions")
+      .insert({ ...baseRow, dedupe_fingerprint: `${fingerprint}|#${txn.transaction_id}` })
+      .select("*")
+      .single();
+    return { row: inserted, isNew: true, relinked: false, error };
+  }
 
   if (byFp) {
     const { data: relinked, error } = await adminClient
@@ -877,18 +1009,9 @@ Deno.serve(async (req) => {
               break;
             }
 
-            const { data: appTx } = await adminClient
-              .from("transactions")
-              .select("id, user_edited")
-              .eq("plaid_transaction_ref", plaidRow.id)
-              .maybeSingle();
-
-            if (appTx && !appTx.user_edited) {
-              await adminClient
-                .from("transactions")
-                .update({ transaction_date: txn.date, vendor: txn.name || "", amount: Math.abs(txn.amount) })
-                .eq("id", appTx.id);
-            }
+            // Routed records follow the bank; a linked payment's received
+            // total is recalculated from the deposits still linked to it.
+            await refreshRoutedDeposit(adminClient, plaidRow);
             totalModified++;
           }
 
@@ -904,7 +1027,7 @@ Deno.serve(async (req) => {
             if (plaidTx) {
               const { data: appRow } = await adminClient
                 .from("transactions")
-                .select("id, user_edited")
+                .select("id, user_edited, linked_group_id")
                 .eq("plaid_transaction_ref", plaidTx.id)
                 .maybeSingle();
 
@@ -915,6 +1038,8 @@ Deno.serve(async (req) => {
                   .eq("id", appRow.id);
               } else if (appRow) {
                 await adminClient.from("transactions").delete().eq("id", appRow.id);
+                // A removed deposit no longer counts toward a payment it was linked to.
+                await refreshLinkedDepositSummary(adminClient, appRow.linked_group_id);
               }
             }
 

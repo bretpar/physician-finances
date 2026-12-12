@@ -501,6 +501,166 @@ export interface LinkTransactionPairArgs {
   resolutions?: ConflictResolution[];
 }
 
+/** Same definition the database uses: at least two live transactions still linked. */
+async function isActiveLinkGroup(groupId: string): Promise<boolean> {
+  const { data: links } = await supabase
+    .from("transaction_links")
+    .select("manual_transaction_id, plaid_transaction_record_id")
+    .eq("linked_group_id", groupId)
+    .eq("status", "linked");
+  const ids = Array.from(
+    new Set(((links || []) as any[]).flatMap((l) => [l.manual_transaction_id, l.plaid_transaction_record_id]).filter(Boolean)),
+  ) as string[];
+  if (ids.length < 2) return false;
+  const { data: live } = await supabase.from("transactions").select("id").in("id", ids);
+  return (live || []).length >= 2;
+}
+
+const DEPOSIT_CLAIMED_MESSAGE =
+  "That deposit is already linked to another paycheck or payment. Unlink it there first.";
+
+/** Database guard (one active claim per deposit) → a plain explanation. */
+function friendlyLinkError(err: any): Error {
+  const msg = String(err?.message || "");
+  // The same bank deposit cannot be matched on both income pages: it would be counted twice.
+  if (/claimed by a (Personal Income paycheck|Business Activity payment)/i.test(msg)) {
+    return new Error("That deposit is already linked to a Personal Income paycheck. A deposit can be matched on one income page only — unlink it there first.");
+  }
+  if (err?.code === "23505" || /already (belongs|claimed|linked)/i.test(msg)) return new Error(DEPOSIT_CLAIMED_MESSAGE);
+  return err instanceof Error ? err : new Error(msg || "Could not link transactions");
+}
+
+/**
+ * Recalculate the canonical payment's stored bank-deposit summary
+ * (`linked_plaid_*`) from EVERY active deposit linked to it: the sum in
+ * integer cents, each deposit once. Called after linking and unlinking so the
+ * stored amount never reflects a single deposit or a removed one.
+ * Touches no other field of any record.
+ */
+export async function refreshLinkedDepositSummary(groupId: string): Promise<void> {
+  const { data: links } = await supabase
+    .from("transaction_links")
+    .select("manual_transaction_id, plaid_transaction_record_id")
+    .eq("linked_group_id", groupId)
+    .eq("status", "linked");
+  const linkRows = (links || []) as any[];
+  const canonicalId = linkRows[0]?.manual_transaction_id as string | undefined;
+  if (!canonicalId) return;
+  const memberIds = Array.from(
+    new Set(linkRows.map((l) => l.plaid_transaction_record_id).filter((id) => id && id !== canonicalId)),
+  ) as string[];
+  const { data: members } = memberIds.length
+    ? await supabase
+        .from("transactions")
+        .select("id, amount, transaction_date, account_source, source_type, status, transaction_type")
+        .in("id", memberIds)
+    : { data: [] as any[] };
+  const deposits = ((members || []) as any[]).filter((m) => m.source_type === "plaid" && m.status === "merged");
+  await applyLinkedDepositSummary(canonicalId, deposits);
+}
+
+export async function applyLinkedDepositSummary(canonicalId: string, deposits: any[]): Promise<void> {
+  if (deposits.length === 0) {
+    await supabase
+      .from("transactions")
+      .update({
+        linked_plaid_transaction_id: null,
+        linked_plaid_amount: null,
+        linked_plaid_posted_date: null,
+        linked_plaid_account: null,
+      } as any)
+      .eq("id", canonicalId);
+    return;
+  }
+  const cents = deposits.reduce((sum, d) => sum + Math.round(Math.abs(Number(d.amount) || 0) * 100), 0);
+  const sorted = [...deposits].sort((a, b) => String(a.transaction_date).localeCompare(String(b.transaction_date)));
+  const accounts = Array.from(new Set(deposits.map((d) => d.account_source).filter(Boolean)));
+  await supabase
+    .from("transactions")
+    .update({
+      linked_plaid_transaction_id: sorted[0].id,
+      linked_plaid_amount: cents / 100,
+      linked_plaid_posted_date: sorted[sorted.length - 1].transaction_date ?? null,
+      linked_plaid_account: accounts.length > 1 ? "Multiple accounts" : accounts[0] ?? null,
+    } as any)
+    .eq("id", canonicalId);
+}
+
+/**
+ * Detach transactions from a link group.
+ *
+ * An imported bank deposit released from a payment that keeps its own
+ * accounting record is NOT returned to income: the payment already represents
+ * that money. It stays an active, visible bank transaction waiting for review
+ * (`excluded_from_reports`, `needs_review`) until the user counts it as
+ * separate income or links it elsewhere. Everything else is restored as before.
+ */
+export async function detachFromGroup(transactionIds: string[], canonicalId: string | null): Promise<void> {
+  if (transactionIds.length === 0) return;
+  const { data: rows } = await supabase
+    .from("transactions")
+    .select("id, source_type, transaction_type")
+    .in("id", transactionIds);
+  const all = (rows || []) as any[];
+  const canonicalRow = canonicalId
+    ? ((await supabase.from("transactions").select("id, source_type").eq("id", canonicalId).maybeSingle()).data as any)
+    : null;
+  // The canonical record of a confirmed pair is stored as "merged"; a bank
+  // import is "plaid". Anything else is a manual / Planner accounting record.
+  const paymentHasOwnRecord = !!canonicalRow && canonicalRow.source_type !== "plaid";
+  const released = all
+    .filter((r) => paymentHasOwnRecord && r.id !== canonicalId && r.source_type === "plaid" && r.transaction_type === "income")
+    .map((r) => r.id);
+  const restored = transactionIds.filter((id) => !released.includes(id));
+  if (released.length > 0) {
+    const { error } = await supabase
+      .from("transactions")
+      .update({
+        match_status: "unmatched",
+        linked_group_id: null,
+        status: "active",
+        excluded_from_reports: true,
+        needs_review: true,
+      } as any)
+      .in("id", released);
+    if (error) throw error;
+  }
+  await restoreTransactions(restored);
+}
+
+/** A bank deposit released from a linked payment and not yet classified. */
+export function isReleasedBusinessDeposit(t: {
+  source_type?: string | null; transaction_type?: string | null; status?: string | null;
+  excluded_from_reports?: boolean | null; needs_review?: boolean | null; linked_group_id?: string | null;
+  category?: string | null;
+}): boolean {
+  return (
+    t.source_type === "plaid" && t.transaction_type === "income" && t.status === "active" &&
+    t.excluded_from_reports === true && !!t.needs_review && !t.linked_group_id &&
+    (t.category || "") !== "Interest Income"
+  );
+}
+
+/** Explicitly count a released bank deposit as its own business income. */
+export function useClassifyReleasedDeposit() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (transactionId: string) => {
+      const { error } = await supabase
+        .from("transactions")
+        .update({ excluded_from_reports: false, needs_review: false } as any)
+        .eq("id", transactionId)
+        .eq("status", "active");
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["transactions"] });
+      toast.success("Counted as separate income.");
+    },
+    onError: (e: any) => toast.error(e.message || "Could not update this deposit"),
+  });
+}
+
 /**
  * Shared link implementation. The manual row stays canonical/active; the Plaid
  * row is soft-marked `merged`. Used by the manual "Confirm match" flow and by
@@ -590,7 +750,17 @@ export async function linkTransactionPair({
         }
       }
 
-      const groupId = crypto.randomUUID();
+      // A payment that is already linked keeps its group: this deposit is
+      // ADDED to it (a second or third deposit) instead of opening a new one.
+      const { data: existingGroupLink } = await supabase
+        .from("transaction_links")
+        .select("linked_group_id")
+        .eq("manual_transaction_id", manualTxId)
+        .eq("status", "linked")
+        .limit(1)
+        .maybeSingle();
+      const existingGroupId = (existingGroupLink as any)?.linked_group_id as string | undefined;
+      const groupId = existingGroupId && (await isActiveLinkGroup(existingGroupId)) ? existingGroupId : crypto.randomUUID();
 
       // Create link record — includes field_locks so future Plaid resyncs
       // (or any code path that reads locks) will not silently overwrite the
@@ -606,7 +776,7 @@ export async function linkTransactionPair({
         created_by_user: true,
         field_locks: fieldLocks,
       } as any);
-      if (linkErr) throw linkErr;
+      if (linkErr) throw friendlyLinkError(linkErr);
 
       // Update manual tx — it stays the canonical (active) row. We mutate
       // ONLY link bookkeeping fields, denormalized Plaid net deposit
@@ -616,10 +786,6 @@ export async function linkTransactionPair({
         linked_group_id: groupId,
         source_type: "merged",
         status: "active",
-        linked_plaid_transaction_id: plaidTxId,
-        linked_plaid_amount: (plaidRow as any).amount ?? null,
-        linked_plaid_posted_date: (plaidRow as any).transaction_date ?? null,
-        linked_plaid_account: (plaidRow as any).account_source ?? null,
         ...appliedTxUpdate,
       };
       const { error: e1 } = await supabase
@@ -641,6 +807,9 @@ export async function linkTransactionPair({
         .eq("id", plaidTxId);
       if (e2) throw e2;
 
+      // Stored bank-deposit summary = every active deposit in the group.
+      await refreshLinkedDepositSummary(groupId);
+
       // Deposited-amount handling on the linked income_entry:
       //   1) If the user explicitly resolved deposited_amount in the modal,
       //      write exactly the chosen value and skip the legacy overwrite.
@@ -656,13 +825,11 @@ export async function linkTransactionPair({
           .eq("linked_transaction_id", manualTxId)
           .maybeSingle();
         if (linkedIE) {
+          // Only values the user explicitly chose are written. A linked
+          // deposit never replaces the saved Net Received by itself: the
+          // expected net and the cash actually received stay separate.
+          void userChoseDepositedAmount;
           const ieUpdate: Record<string, any> = { ...appliedIEUpdate };
-          if (!userChoseDepositedAmount) {
-            const plaidAbs = Math.abs(Number((plaidRow as any).amount) || 0);
-            if (plaidAbs > 0 && canPlaidOverwriteDeposited(linkedIE as any)) {
-              ieUpdate.deposited_amount = plaidAbs;
-            }
-          }
           if (Object.keys(ieUpdate).length > 0) {
             await supabase
               .from("income_entries")
@@ -740,11 +907,31 @@ export function useUnlinkTransactions() {
         .eq("source_type", "merged")
         .eq("status", "active");
 
-      const { error: e2 } = await supabase
+      // Released bank deposits stay out of income until the user classifies
+      // them: the manual payment already represents that money.
+      const { data: mergedRows } = await supabase
         .from("transactions")
-        .update({ match_status: "unmatched", linked_group_id: null, status: "active" })
+        .select("id, source_type, transaction_type")
         .eq("linked_group_id", groupId)
         .eq("status", "merged");
+      const mergedAll = (mergedRows || []) as any[];
+      const releasedIds = mergedAll.filter((r) => r.source_type === "plaid" && r.transaction_type === "income").map((r) => r.id);
+      const otherIds = mergedAll.filter((r) => !releasedIds.includes(r.id)).map((r) => r.id);
+      let e2: any = null;
+      if (releasedIds.length > 0) {
+        const r = await supabase
+          .from("transactions")
+          .update({ match_status: "unmatched", linked_group_id: null, status: "active", excluded_from_reports: true, needs_review: true } as any)
+          .in("id", releasedIds);
+        e2 = r.error;
+      }
+      if (!e2 && otherIds.length > 0) {
+        const r = await supabase
+          .from("transactions")
+          .update({ match_status: "unmatched", linked_group_id: null, status: "active" })
+          .in("id", otherIds);
+        e2 = r.error;
+      }
 
       const { error: e3 } = await supabase
         .from("transaction_links")
@@ -770,6 +957,8 @@ export interface MatchGroupItem {
   itemId: string;
   transaction: DbTransaction;
   source: "manual" | "imported";
+  /** True for the one accounting record the group keeps for this payment. */
+  isCanonical?: boolean;
 }
 
 /**
@@ -816,6 +1005,7 @@ export function useMatchGroups() {
             itemId: tx.id,
             transaction: tx,
             source: isImportedSource(tx.source_type) ? "imported" : "manual",
+            isCanonical: txId === (link as any).manual_transaction_id,
           });
           seen.add(tx.id);
         }
@@ -1028,9 +1218,44 @@ export function useCreateMatchGroup() {
         }
       }
 
-      if (trulyLinked.length > 0) {
-        console.warn("[LinkTx] BLOCKED — truly linked:", trulyLinked);
-        throw new Error("One or more selected transactions are already linked. Unlink them first.");
+      // Incremental linking: when the selection touches exactly ONE active
+      // group, the not-yet-linked transactions are added to it. Selections
+      // spanning two groups are still refused.
+      const touchedActiveGroups = Array.from(new Set(trulyLinked.map((t) => t.groupId)));
+      if (touchedActiveGroups.length > 1) {
+        console.warn("[LinkTx] BLOCKED — spans groups:", trulyLinked);
+        throw new Error("These transactions belong to different linked groups. Unlink one of them first.");
+      }
+      if (touchedActiveGroups.length === 1) {
+        const existingGroupId = touchedActiveGroups[0];
+        const existingRows = groupRows.filter((l) => l.linked_group_id === existingGroupId);
+        const existingCanonicalId = existingRows[0]?.manual_transaction_id as string | undefined;
+        const inGroup = new Set<string>(
+          existingRows.flatMap((l) => [l.manual_transaction_id, l.plaid_transaction_record_id]).filter(Boolean) as string[],
+        );
+        const newIds = transactionIds.filter((id) => !inGroup.has(id));
+        if (!existingCanonicalId || newIds.length === 0) {
+          throw new Error("These transactions are already linked together.");
+        }
+        const { error: addErr } = await supabase.from("transaction_links").insert(
+          newIds.map((txId) => ({
+            user_id: user.id,
+            organization_id: orgId,
+            linked_group_id: existingGroupId,
+            manual_transaction_id: existingCanonicalId,
+            plaid_transaction_record_id: txId,
+            status: "linked",
+            created_by_user: true,
+          })) as any,
+        );
+        if (addErr) throw friendlyLinkError(addErr);
+        const { error: mErr } = await supabase
+          .from("transactions")
+          .update({ match_status: "linked", linked_group_id: existingGroupId, status: "merged" } as any)
+          .in("id", newIds);
+        if (mErr) throw mErr;
+        await refreshLinkedDepositSummary(existingGroupId);
+        return existingGroupId;
       }
 
       // Clean up stale single-sided link rows so they never block again.
@@ -1112,28 +1337,15 @@ export function useCreateMatchGroup() {
         created_by_user: true,
       }));
       const { error: iErr } = await supabase.from("transaction_links").insert(linkRows as any);
-      if (iErr) throw iErr;
+      if (iErr) throw friendlyLinkError(iErr);
 
       // Canonical row stays active and owns the link metadata; every other
       // row in the group becomes status='merged' so all downstream totals
       // (ledger, dashboard, tax, reports, exports) count the group once.
-      // Identify the imported/Plaid sibling (if any) so we can denormalize
-      // its net deposit metadata onto the canonical row.
-      const plaidRow =
-        (rows as any[]).find((r) => mergedIds.includes(r.id) && r.source_type === "plaid") ??
-        (rows as any[]).find((r) => mergedIds.includes(r.id) && isImportedSource(r.source_type)) ??
-        null;
-      const plaidAbsSigned = plaidRow ? Number(plaidRow.amount) : null;
       const canonicalUpdate: Record<string, any> = {
         match_status: "linked",
         linked_group_id: groupId,
       };
-      if (plaidRow) {
-        canonicalUpdate.linked_plaid_transaction_id = plaidRow.id;
-        canonicalUpdate.linked_plaid_amount = plaidAbsSigned;
-        canonicalUpdate.linked_plaid_posted_date = plaidRow.transaction_date ?? null;
-        canonicalUpdate.linked_plaid_account = plaidRow.account_source ?? null;
-      }
       const { error: e1 } = await supabase
         .from("transactions")
         .update(canonicalUpdate as any)
@@ -1148,31 +1360,9 @@ export function useCreateMatchGroup() {
         if (e2) throw e2;
       }
 
-      // Backfill deposited_amount on the canonical row's linked income_entry
-      // with the imported Plaid deposit. Plaid is the cashflow source of
-      // truth for Net Received; we only skip when there's clear evidence the
-      // user manually edited Net Received (see canPlaidOverwriteDeposited).
-      try {
-        const plaidAbs = Math.abs(Number(plaidRow?.amount) || 0);
-        if (plaidAbs > 0) {
-          const { data: linkedIE } = await supabase
-            .from("income_entries")
-            .select(
-              "id, deposited_amount, paycheck_amount, gross_amount, federal_withholding, state_withholding, ss_withholding, medicare_withholding, pre_tax_deductions, retirement_401k, hsa_contribution, healthcare_deduction, origin_type, entry_kind, origin_planner_conversion_id, notes",
-            )
-            .eq("linked_transaction_id", canonical.id)
-            .maybeSingle();
-          if (linkedIE && canPlaidOverwriteDeposited(linkedIE as any)) {
-            await supabase
-              .from("income_entries")
-              .update({ deposited_amount: plaidAbs } as any)
-              .eq("id", (linkedIE as any).id);
-          }
-        }
-      } catch (err) {
-        console.warn("[LinkTx] group deposited_amount backfill skipped:", err);
-      }
-
+      // Stored bank-deposit summary = the sum of EVERY linked deposit. The
+      // saved Net Received, gross and payroll values are never written here.
+      await refreshLinkedDepositSummary(groupId);
 
       return groupId;
     },
@@ -1207,14 +1397,16 @@ export function useUnlinkMatchGroup() {
         .eq("linked_group_id", groupId)
         .eq("status", "linked")
         .eq("created_by_user", true);
+      const canonicalId = ((links || [])[0] as any)?.manual_transaction_id ?? null;
       const ids = Array.from(new Set((links || []).flatMap((l: any) => [l.manual_transaction_id, l.plaid_transaction_record_id]).filter(Boolean)));
-      await restoreTransactions(ids);
+      await detachFromGroup(ids, canonicalId);
       const { error } = await supabase
         .from("transaction_links")
         .update({ status: "unlinked" } as any)
         .eq("linked_group_id", groupId)
         .eq("created_by_user", true);
       if (error) throw error;
+      if (canonicalId) await applyLinkedDepositSummary(canonicalId, []);
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["transactions"] });
@@ -1230,6 +1422,16 @@ export function useUnlinkMatchGroupItem() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async ({ itemId, groupId }: { itemId: string; groupId: string }) => {
+      const { data: before } = await supabase
+        .from("transaction_links")
+        .select("manual_transaction_id, plaid_transaction_record_id")
+        .eq("linked_group_id", groupId)
+        .eq("status", "linked")
+        .eq("created_by_user", true);
+      const beforeRows = (before || []) as any[];
+      const canonicalId = (beforeRows[0]?.manual_transaction_id as string | undefined) ?? null;
+      const allIds = Array.from(new Set(beforeRows.flatMap((l) => [l.manual_transaction_id, l.plaid_transaction_record_id]).filter(Boolean))) as string[];
+
       const { error } = await supabase
         .from("transaction_links")
         .update({ status: "unlinked" } as any)
@@ -1238,7 +1440,6 @@ export function useUnlinkMatchGroupItem() {
         .eq("created_by_user", true)
         .or(`manual_transaction_id.eq.${itemId},plaid_transaction_record_id.eq.${itemId}`);
       if (error) throw error;
-      await restoreTransactions([itemId]);
 
       const { data: remainingLinks } = await supabase
         .from("transaction_links")
@@ -1248,12 +1449,19 @@ export function useUnlinkMatchGroupItem() {
         .eq("created_by_user", true);
       const remainingIds = Array.from(new Set((remainingLinks || []).flatMap((l: any) => [l.manual_transaction_id, l.plaid_transaction_record_id]).filter(Boolean)));
       if (remainingIds.length < 2) {
-        await restoreTransactions(remainingIds);
+        // Nothing left to hold the group together: every former member leaves
+        // it, so no record keeps a stale group reference.
+        await detachFromGroup(allIds.length > 0 ? allIds : [itemId], canonicalId);
         await supabase
           .from("transaction_links")
           .update({ status: "unlinked" } as any)
           .eq("linked_group_id", groupId)
           .eq("created_by_user", true);
+        if (canonicalId) await applyLinkedDepositSummary(canonicalId, []);
+      } else {
+        await detachFromGroup([itemId], canonicalId);
+        // Cash received is recalculated from the deposits still linked.
+        await refreshLinkedDepositSummary(groupId);
       }
     },
     onSuccess: () => {

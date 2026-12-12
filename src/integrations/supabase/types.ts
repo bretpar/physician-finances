@@ -2752,6 +2752,7 @@ export type Database = {
         Returns: boolean
       }
       link_group_is_active: { Args: { _group_id: string }; Returns: boolean }
+      raw_plaid_identity: { Args: { _linked_id: string }; Returns: string }
       reopen_company: {
         Args: { _company_id: string; _reopened_on: string }
         Returns: string

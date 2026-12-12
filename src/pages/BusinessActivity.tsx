@@ -18,6 +18,9 @@ import { resolveReserveTargetEntry, nextReserveAmount } from "@/lib/reserveTarge
 import { useIncomeRecommendation, recommendationSnapshotFields } from "@/hooks/useIncomeRecommendation";
 import { taxYearOfDate, currentTaxYear } from "@/lib/taxYearContext";
 import TaxDataUnavailable from "@/components/tax/TaxDataUnavailable";
+import { useBusinessReconciliations, buildBusinessReconciliation, unresolvedDiscrepancies } from "@/hooks/useDepositReconciliation";
+import DepositReconciliationCard, { DepositDiscrepancyAlert, ReleasedDepositNotice } from "@/components/DepositReconciliationCard";
+import { fromCents } from "@/lib/depositReconciliation";
 import UnclassifiedPaymentsNote from "@/components/tax/UnclassifiedPaymentsNote";
 import { SimpleTaxReminderModal } from "@/components/SimpleTaxReminderModal";
 import {
@@ -25,6 +28,8 @@ import {
   useUnlinkMatchGroup,
   useUnlinkMatchGroupItem,
   useMatchGroups,
+  useClassifyReleasedDeposit,
+  isReleasedBusinessDeposit,
 } from "@/hooks/useTransactionMatching";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -462,6 +467,22 @@ export default function Transactions() {
     return map;
   }, [incomeEntries]);
 
+  // Bank reconciliation of linked payments (expected net vs. linked deposits).
+  const classifyReleasedDeposit = useClassifyReleasedDeposit();
+  const { byCanonical: depositReconByTx, acceptances: depositAcceptances, meta: depositMeta } = useBusinessReconciliations(incomeByLinkedTx);
+  const depositDiscrepancies = useMemo(() => unresolvedDiscrepancies(depositReconByTx), [depositReconByTx]);
+  /** Sum of EVERY deposit linked to this payment (each once), or null when none. */
+  const linkedDepositsTotal = (txId: string): number | null => {
+    const rec = depositReconByTx.get(txId);
+    return rec && rec.reconciliation.deposits.length > 0 ? fromCents(rec.reconciliation.receivedCents) : null;
+  };
+  /** Start linking from one payment: desktop uses the checkbox selection, phones the selection bar. */
+  const startLinkingFrom = (txId: string) => {
+    if (typeof window !== "undefined" && window.matchMedia?.("(min-width: 640px)").matches) setSelectedIds(new Set([txId]));
+    else enterMobileSelectionWith(txId);
+    toast.info("Select the bank deposit to add, then choose Link.");
+  };
+
 
 
 
@@ -750,8 +771,11 @@ export default function Transactions() {
       const amt = Math.abs(Number(it.transaction.amount) || 0);
       return amt > 0 && Math.abs(amt - grossForCmp) > 0.5;
     })) : undefined;
-    const siblingAmt = plaidSibling ? Math.abs(Number(plaidSibling.transaction.amount) || 0) : 0;
-    const linkedPlaidAmt = Math.abs(Number((tx as any).linked_plaid_amount) || 0);
+    // A payment being reconciled against linked deposits keeps its Net
+    // Received field as the EXPECTED net: partial deposits never fill it in.
+    const reconciling = depositReconByTx.has(tx.id);
+    const siblingAmt = reconciling ? 0 : plaidSibling ? Math.abs(Number(plaidSibling.transaction.amount) || 0) : 0;
+    const linkedPlaidAmt = reconciling ? 0 : Math.abs(Number((tx as any).linked_plaid_amount) || 0);
     // Treat a deposited_amount that exactly equals gross as a planner placeholder,
     // not as a real bank deposit (planner conversion writes gross there by default).
     const lGrossForNet = linked ? Number(linked.paycheck_amount) || 0 : Math.abs(Number(tx.amount) || 0);
@@ -1303,7 +1327,7 @@ export default function Transactions() {
             const amt = Math.abs(Number(it.transaction.amount) || 0);
             return amt > 0 && Math.abs(amt - gross) > 0.5;
           });
-        const siblingAmt = plaidSibling ? Math.abs(Number(plaidSibling.transaction.amount) || 0) : 0;
+        const siblingAmt = linkedDepositsTotal(t.id) ?? (plaidSibling ? Math.abs(Number(plaidSibling.transaction.amount) || 0) : 0);
 
         if (linked) {
           const lGross = Number(linked.paycheck_amount) || 0;
@@ -1650,6 +1674,14 @@ export default function Transactions() {
           </Button>
         </div>
       )}
+
+      <DepositDiscrepancyAlert
+        records={depositDiscrepancies}
+        onOpen={(rec) => {
+          const target = rawTransactions.find((t) => t.id === rec.canonicalId);
+          if (target) setDetailTx(target);
+        }}
+      />
 
       {legacyExpenseReviewQueue.length > 0 && (
         <div className="rounded-xl border border-border bg-card overflow-hidden">
@@ -2861,7 +2893,10 @@ export default function Transactions() {
           const amt = Math.abs(Number(it.transaction.amount) || 0);
           return amt > 0 && Math.abs(amt - grossForSiblingCompare) > 0.5;
         })) : undefined;
-        const lSiblingAmt = plaidSibling ? Math.abs(Number(plaidSibling.transaction.amount) || 0) : 0;
+        const lSiblingAmt = linkedDepositsTotal(tx.id) ?? (plaidSibling ? Math.abs(Number(plaidSibling.transaction.amount) || 0) : 0);
+        const depositRecord = isIncomeTx
+          ? depositReconByTx.get(tx.id) ?? buildBusinessReconciliation(tx as any, undefined, incomeByLinkedTx, depositAcceptances, depositMeta)
+          : null;
 
         const summary: SummaryRow[] = [];
         // Compact ledger rows rendered above the emphasized net total.
@@ -3060,6 +3095,23 @@ export default function Transactions() {
             sections={sections}
             detailsLabel={isIncomeTx ? "Income details" : isTransferTx ? "Transfer details" : "Expense details"}
             moreDetails={moreDetails}
+            extraContent={
+              isReleasedBusinessDeposit(tx as any) ? (
+                <ReleasedDepositNotice
+                  pending={classifyReleasedDeposit.isPending}
+                  onCountAsIncome={() => classifyReleasedDeposit.mutate(tx.id, { onSuccess: () => setDetailTx(null) })}
+                  onLinkElsewhere={() => { const id = tx.id; setDetailTx(null); startLinkingFrom(id); }}
+                />
+              ) : depositRecord ? (
+                <DepositReconciliationCard
+                  record={depositRecord}
+                  unlinkPending={unlinkMatchGroupItem.isPending}
+                  onAddDeposit={() => { const id = tx.id; setDetailTx(null); startLinkingFrom(id); }}
+                  onUnlinkDeposit={tx.linked_group_id ? (itemId) => unlinkMatchGroupItem.mutate({ itemId, groupId: tx.linked_group_id! }) : undefined}
+                  onReviewDetails={() => { const t = tx; setDetailTx(null); openEdit(t); }}
+                />
+              ) : undefined
+            }
             receipts={
               <div className="space-y-2">
                 <TransactionAttachments

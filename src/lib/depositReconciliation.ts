@@ -1,0 +1,190 @@
+/**
+ * Bank-deposit reconciliation for ONE canonical paycheck or payment.
+ *
+ * Four values stay separate and none is derived by overwriting another:
+ *   • gross income            — the saved record (never touched here)
+ *   • expected net deposit    — what the record says should reach the bank
+ *   • actual linked deposits  — unique, active, posted bank deposits linked to it
+ *   • reconciliation difference — received − expected, in integer cents
+ *
+ * Nothing in this module writes or changes payroll values; it only reads them.
+ * Amounts are compared to the cent — there is no percentage tolerance.
+ */
+import { getTotalFederalPaid } from "@/lib/federalWithholding";
+
+export const toCents = (n: unknown): number => Math.round((Number(n) || 0) * 100);
+export const fromCents = (c: number): number => Math.round(c) / 100;
+
+export interface LinkedDeposit {
+  /** Stable identity of the linked deposit record (never the amount/date). */
+  id: string;
+  amount: number;
+  date: string | null;
+  account: string | null;
+  label: string;
+  /** Bank still reports the deposit as pending — not counted yet. */
+  pending?: boolean;
+  /** False when the link or the deposit record is no longer active. */
+  active?: boolean;
+}
+
+export type ReconciliationStatus =
+  | "unmatched"
+  | "partially_matched"
+  | "reconciled"
+  | "discrepancy"
+  | "confirmed_difference";
+
+export const RECONCILIATION_STATUS_LABEL: Record<ReconciliationStatus, string> = {
+  unmatched: "Unmatched",
+  partially_matched: "Partially matched",
+  reconciled: "Reconciled",
+  discrepancy: "Discrepancy",
+  confirmed_difference: "Confirmed difference",
+};
+
+/** What the user accepted: the exact deposits, their amounts and the expected net. */
+export interface DifferenceAcceptance {
+  expectedCents: number;
+  deposits: Array<{ id: string; cents: number }>;
+}
+
+export interface Reconciliation {
+  status: ReconciliationStatus;
+  expectedCents: number;
+  receivedCents: number;
+  /** received − expected. Negative = still outstanding, positive = excess. */
+  differenceCents: number;
+  /** Deposits counted toward `receivedCents`. */
+  deposits: LinkedDeposit[];
+  /** Linked deposits not counted yet (pending at the bank). */
+  pendingDeposits: LinkedDeposit[];
+  /** A saved acceptance exists but no longer matches the deposits or expected net. */
+  acceptanceStale: boolean;
+}
+
+/** Unique, active, posted deposits — each identity once, whatever its amount or date. */
+export function countedDeposits(deposits: ReadonlyArray<LinkedDeposit>): LinkedDeposit[] {
+  const seen = new Set<string>();
+  const out: LinkedDeposit[] = [];
+  for (const d of deposits) {
+    if (!d || !d.id || seen.has(d.id)) continue;
+    seen.add(d.id);
+    if (d.active === false || d.pending) continue;
+    if (toCents(Math.abs(Number(d.amount) || 0)) <= 0) continue;
+    out.push(d);
+  }
+  return out;
+}
+
+export function sumDepositCents(deposits: ReadonlyArray<LinkedDeposit>): number {
+  return countedDeposits(deposits).reduce((s, d) => s + toCents(Math.abs(Number(d.amount) || 0)), 0);
+}
+
+export function buildAcceptance(expectedNet: number, deposits: ReadonlyArray<LinkedDeposit>): DifferenceAcceptance {
+  return {
+    expectedCents: toCents(expectedNet),
+    deposits: countedDeposits(deposits)
+      .map((d) => ({ id: d.id, cents: toCents(Math.abs(Number(d.amount) || 0)) }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+  };
+}
+
+export function acceptanceMatches(
+  acceptance: DifferenceAcceptance | null | undefined,
+  expectedNet: number,
+  deposits: ReadonlyArray<LinkedDeposit>,
+): boolean {
+  if (!acceptance) return false;
+  const now = buildAcceptance(expectedNet, deposits);
+  if (acceptance.expectedCents !== now.expectedCents) return false;
+  const saved = [...(acceptance.deposits || [])].sort((a, b) => a.id.localeCompare(b.id));
+  if (saved.length !== now.deposits.length) return false;
+  return saved.every((d, i) => d.id === now.deposits[i].id && d.cents === now.deposits[i].cents);
+}
+
+export function parseAcceptance(note: string | null | undefined): DifferenceAcceptance | null {
+  if (!note) return null;
+  try {
+    const v = JSON.parse(note);
+    if (!v || typeof v.expectedCents !== "number" || !Array.isArray(v.deposits)) return null;
+    return {
+      expectedCents: Math.round(v.expectedCents),
+      deposits: v.deposits
+        .filter((d: any) => d && typeof d.id === "string")
+        .map((d: any) => ({ id: d.id, cents: Math.round(Number(d.cents) || 0) })),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Status rules:
+ *  - no counted deposit                        → unmatched
+ *  - received equals expected (to the cent)    → reconciled
+ *  - mismatch the user accepted, unchanged     → confirmed_difference
+ *  - received above expected                   → discrepancy
+ *  - received below expected, acceptance stale → discrepancy (review reopened)
+ *  - received below expected                   → partially_matched (stays open)
+ */
+export function computeReconciliation(input: {
+  expectedNet: number;
+  deposits: ReadonlyArray<LinkedDeposit>;
+  acceptance?: DifferenceAcceptance | null;
+}): Reconciliation {
+  const expectedCents = Math.max(0, toCents(input.expectedNet));
+  const deposits = countedDeposits(input.deposits);
+  const countedIds = new Set(deposits.map((d) => d.id));
+  const seenPending = new Set<string>();
+  const pendingDeposits = input.deposits.filter((d) => {
+    if (!d?.id || countedIds.has(d.id) || seenPending.has(d.id) || d.active === false || !d.pending) return false;
+    seenPending.add(d.id);
+    return true;
+  });
+  const receivedCents = sumDepositCents(deposits);
+  const differenceCents = receivedCents - expectedCents;
+  const accepted = acceptanceMatches(input.acceptance, input.expectedNet, input.deposits);
+  const acceptanceStale = !!input.acceptance && !accepted;
+  let status: ReconciliationStatus;
+  if (deposits.length === 0) status = "unmatched";
+  else if (differenceCents === 0) status = "reconciled";
+  else if (accepted) status = "confirmed_difference";
+  else if (differenceCents > 0 || acceptanceStale) status = "discrepancy";
+  else status = "partially_matched";
+  return { status, expectedCents, receivedCents, differenceCents, deposits, pendingDeposits, acceptanceStale };
+}
+
+/** Open for more deposits: nothing final has been reached or accepted. */
+export function isOpenForDeposits(r: Reconciliation): boolean {
+  return r.status === "unmatched" || r.status === "partially_matched" || r.status === "discrepancy";
+}
+
+const n = (v: unknown) => Number(v) || 0;
+
+/**
+ * Expected net deposit of a saved paycheck / payment record.
+ *   1) the saved Net Received, unless it is only the gross placeholder on a
+ *      record that carries payroll detail;
+ *   2) otherwise gross − taxes − deductions from the saved payroll detail;
+ *   3) otherwise gross.
+ * `federalTotal` lets a caller supply the federal total its own page uses.
+ */
+export function expectedNetFromRecord(e: Record<string, any> | null | undefined, opts?: { fallbackGross?: number; federalTotal?: number }): number {
+  const gross = n(e?.gross_amount) || n(e?.paycheck_amount) || n(opts?.fallbackGross);
+  if (!e) return Math.max(0, gross);
+  const federal = opts?.federalTotal ?? getTotalFederalPaid(e as any);
+  const calcNet = Math.max(
+    0,
+    gross - n(federal) - n(e.state_withholding) - n(e.pre_tax_deductions) - n(e.retirement_401k)
+      - n(e.hsa_contribution) - n(e.healthcare_deduction) - n(e.other_deductions),
+  );
+  const saved = n(e.deposited_amount);
+  const hasDetail = calcNet > 0 && toCents(calcNet) < toCents(gross);
+  if (saved > 0 && !(hasDetail && toCents(saved) === toCents(gross))) return saved;
+  if (hasDetail) return calcNet;
+  return Math.max(0, gross);
+}
+
+export const depositDifferenceKey = (kind: "personal" | "business", canonicalId: string) =>
+  `deposit-diff:${kind}:${canonicalId}`;

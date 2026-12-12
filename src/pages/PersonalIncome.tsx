@@ -31,7 +31,10 @@ import { MoreHorizontal, TrendingUp, TrendingDown, Minus } from "lucide-react";
 import { LedgerRow, MonthHeader, groupByMonth, type LedgerRowBadge } from "@/components/LedgerRow";
 import { txTone } from "@/lib/transactionTones";
 import { TransactionAttachments, MobileAttachmentViewer, SiblingReceiptsList } from "@/components/TransactionAttachments";
-import { useIncomeMatchGroups, useCreateIncomeMatchGroup, useUnlinkIncomeMatchGroupItem, useMarkIncomeReviewed, isImportedCashIncomeRow } from "@/hooks/useIncomeMatching";
+import { useIncomeMatchGroups, useCreateIncomeMatchGroup, useUnlinkIncomeMatchGroupItem, useMarkIncomeReviewed, isImportedCashIncomeRow, isReleasedIncomeDeposit, useClassifyReleasedIncomeDeposit } from "@/hooks/useIncomeMatching";
+import { usePersonalReconciliations, useRawDepositMeta, buildPersonalReconciliation, unresolvedDiscrepancies } from "@/hooks/useDepositReconciliation";
+import DepositReconciliationCard, { DepositDiscrepancyAlert, ReleasedDepositNotice } from "@/components/DepositReconciliationCard";
+import { fromCents, RECONCILIATION_STATUS_LABEL } from "@/lib/depositReconciliation";
 import { IncomeLinkModal } from "@/components/IncomeLinkModal";
 import { PlannerPlaidMatchSuggestions } from "@/components/PlannerPlaidMatchSuggestions";
 import { CheckCircle2, Unlink } from "lucide-react";
@@ -350,6 +353,15 @@ export default function PersonalIncome() {
   const unlinkIncomeMatchItem = useUnlinkIncomeMatchGroupItem();
   const markReviewed = useMarkIncomeReviewed();
   const [linkModalEntry, setLinkModalEntry] = useState<PersonalIncomeEntry | null>(null);
+  // Bank reconciliation of linked paychecks (expected net vs. linked deposits).
+  const classifyReleasedDeposit = useClassifyReleasedIncomeDeposit();
+  const { byCanonical: depositReconByEntry, acceptances: depositAcceptances } = usePersonalReconciliations();
+  const depositDiscrepancies = useMemo(() => unresolvedDiscrepancies(depositReconByEntry), [depositReconByEntry]);
+  const detailOwnDepositIds = useMemo(
+    () => ((detailEntry as any)?.linked_transaction_id ? [(detailEntry as any).linked_transaction_id as string] : []),
+    [detailEntry],
+  );
+  const { data: detailOwnDepositMeta } = useRawDepositMeta(detailOwnDepositIds);
 
   // Map: entry.id -> { groupId, partnerCount }
   const linkedEntryMap = useMemo(() => {
@@ -1121,6 +1133,14 @@ export default function PersonalIncome() {
       </div>
 
 
+      <DepositDiscrepancyAlert
+        records={depositDiscrepancies}
+        onOpen={(rec) => {
+          const target = rawEntries.find((x) => x.id === rec.canonicalId);
+          if (target) setDetailEntry(target as PersonalIncomeEntry);
+        }}
+      />
+
       <PlannerPlaidMatchSuggestions
         entries={rawEntries}
         linkedEntryIds={new Set(linkedEntryMap.keys())}
@@ -1223,7 +1243,7 @@ export default function PersonalIncome() {
                     )}
                     {linkedEntryMap.has(entry.id) && (
                       <span className="inline-flex items-center gap-1 text-[9px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
-                        <Link2 className="h-2.5 w-2.5" /> Linked
+                        <Link2 className="h-2.5 w-2.5" /> {depositReconByEntry.has(entry.id) ? RECONCILIATION_STATUS_LABEL[depositReconByEntry.get(entry.id)!.reconciliation.status] : "Linked"}
                       </span>
                     )}
                     {(entry as any).needs_review && !linkedEntryMap.has(entry.id) && (
@@ -1277,6 +1297,16 @@ export default function PersonalIncome() {
                     <DropdownMenuItem onClick={() => openEdit(entry)}>
                       <Pencil className="h-4 w-4 mr-2" /> Edit
                     </DropdownMenuItem>
+                    {linkedEntryMap.has(entry.id) && !isImportedCashIncomeRow(entry) && (
+                      <DropdownMenuItem onClick={() => setLinkModalEntry(entry)}>
+                        <Link2 className="h-4 w-4 mr-2" /> Add another deposit
+                      </DropdownMenuItem>
+                    )}
+                    {isReleasedIncomeDeposit(entry) && (
+                      <DropdownMenuItem onClick={() => classifyReleasedDeposit.mutate({ id: entry.id, linked_transaction_id: (entry as any).linked_transaction_id })}>
+                        <CheckCircle2 className="h-4 w-4 mr-2" /> Count as separate income
+                      </DropdownMenuItem>
+                    )}
                     {linkedEntryMap.has(entry.id) ? (
                       <DropdownMenuItem
                         onClick={() => {
@@ -1341,7 +1371,11 @@ export default function PersonalIncome() {
                   const dateStr = formatDate(entry.income_date);
                   const badges: LedgerRowBadge[] = [];
                   if (linkedEntryMap.has(entry.id)) {
-                    badges.push({ label: "Linked", tone: "success" });
+                    const recon = depositReconByEntry.get(entry.id)?.reconciliation;
+                    badges.push({
+                      label: recon ? RECONCILIATION_STATUS_LABEL[recon.status] : "Linked",
+                      tone: recon && (recon.status === "partially_matched" || recon.status === "discrepancy") ? "warning" : "success",
+                    });
                   } else if ((entry as any).needs_review) {
                     badges.push({ label: "Needs Review", tone: "warning" });
                   } else if ((entry as any).reviewed_at && (entry as any).origin_type === "planner_converted") {
@@ -2229,7 +2263,15 @@ export default function PersonalIncome() {
           siblingDeposit(linkedSiblings[0].entry) > 0
             ? linkedSiblings[0]
             : null);
-        const bankDeposit = importedSibling ? siblingDeposit(importedSibling.entry) : null;
+        // Cash received = every linked deposit, each once (never a single sibling).
+        const depositRecord =
+          depositReconByEntry.get(e.id) ??
+          buildPersonalReconciliation(e as any, null, undefined, depositAcceptances, detailOwnDepositMeta);
+        const depositsCounted = depositRecord ? depositRecord.reconciliation.deposits.length : 0;
+        const bankDeposit =
+          depositRecord && depositsCounted > 0
+            ? fromCents(depositRecord.reconciliation.receivedCents)
+            : importedSibling ? siblingDeposit(importedSibling.entry) : null;
         const depositVariance = bankDeposit != null ? bankDeposit - netReceived : null;
         const varianceInfo = describeDepositVariance(bankDeposit, netReceived);
         const isW2Entry = isW2FilingType(uiType);
@@ -2406,6 +2448,28 @@ export default function PersonalIncome() {
               </div>
             }
             moreDetails={moreDetails}
+            extraContent={
+              isReleasedIncomeDeposit(e) ? (
+                <ReleasedDepositNotice
+                  pending={classifyReleasedDeposit.isPending}
+                  onCountAsIncome={() =>
+                    classifyReleasedDeposit.mutate(
+                      { id: e.id, linked_transaction_id: (e as any).linked_transaction_id },
+                      { onSuccess: () => setDetailEntry(null) },
+                    )
+                  }
+                  onLinkElsewhere={() => { const target = e; setDetailEntry(null); setTimeout(() => setLinkModalEntry(target), 0); }}
+                />
+              ) : depositRecord && !isYtd && !isLoss ? (
+                <DepositReconciliationCard
+                  record={depositRecord}
+                  unlinkPending={unlinkIncomeMatchItem.isPending}
+                  onAddDeposit={() => { const target = e; setDetailEntry(null); setTimeout(() => setLinkModalEntry(target), 0); }}
+                  onUnlinkDeposit={linkedGroupId ? (itemId) => unlinkIncomeMatchItem.mutate({ itemId, groupId: linkedGroupId }) : undefined}
+                  onReviewDetails={() => { const target = e; setDetailEntry(null); openEdit(target); }}
+                />
+              ) : undefined
+            }
             linked={{
               items: linkedSiblings.map((it) => {
                 const imported =

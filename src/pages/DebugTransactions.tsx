@@ -19,6 +19,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Loader2 } from "lucide-react";
+import DepositReconciliationDiagnostic from "@/components/DepositReconciliationDiagnostic";
 
 interface DebugTx {
   id: string;
@@ -113,6 +114,8 @@ export default function DebugTransactions() {
           </CardContent>
         )}
       </Card>
+
+      <DepositReconciliationDiagnostic />
 
       <Card>
         <CardHeader>

@@ -715,12 +715,26 @@ export function useConfirmSuggestedMatch() {
       // Idempotent pre-check
       const { data: existing } = await supabase
         .from("planner_conversions")
-        .select("id")
+        .select("id, income_entry_id, transaction_id")
         .eq("stream_id", input.streamId)
         .eq("occurrence_date", input.occurrenceDate)
         .maybeSingle();
 
       let conversionId: string | null = (existing as any)?.id ?? null;
+      // A planned paycheck already recorded keeps its destination. Another
+      // deposit for it is linked to that paycheck, never swapped in for it.
+      if (conversionId) {
+        const currentDest = ((existing as any).income_entry_id || (existing as any).transaction_id) as string | null;
+        if (currentDest && currentDest !== input.incomeEntryId) {
+          const table = (existing as any).income_entry_id ? "income_entries" : "transactions";
+          const { data: destRow } = await supabase.from(table).select("id").eq("id", currentDest).maybeSingle();
+          if (destRow) {
+            throw new Error(
+              "This planned paycheck is already recorded. To add another deposit, link it to that paycheck from the Income page.",
+            );
+          }
+        }
+      }
       if (!conversionId) {
         const { data: inserted, error } = await supabase
           .from("planner_conversions")

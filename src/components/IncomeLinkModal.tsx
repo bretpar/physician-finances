@@ -14,6 +14,7 @@ import {
   useCreateIncomeMatchGroup,
   useIncomeMatchGroups,
   useSuggestedIncomeLinkCandidates,
+  isImportedCashIncomeRow,
 } from "@/hooks/useIncomeMatching";
 import { formatDateShort } from "@/lib/localDate";
 
@@ -35,11 +36,14 @@ export function IncomeLinkModal({ entry, open, onOpenChange }: Props) {
   const linkedEntryIds = useMemo(() => {
     const s = new Set<string>();
     if (!matchGroups) return s;
+    // A bank deposit may be added to a paycheck that is already linked (a
+    // second or third deposit), so linked paychecks stay selectable for it.
+    if (entry && isImportedCashIncomeRow(entry)) return s;
     for (const items of matchGroups.values()) {
       for (const it of items) s.add(it.entry.id);
     }
     return s;
-  }, [matchGroups]);
+  }, [matchGroups, entry]);
 
   const suggestions = useSuggestedIncomeLinkCandidates(
     entry,
@@ -85,12 +89,12 @@ export function IncomeLinkModal({ entry, open, onOpenChange }: Props) {
             <Link2 className="h-5 w-5" /> Link to bank transaction
           </DialogTitle>
           <DialogDescription>
-            Pick the imported deposit that matches{" "}
+            Pick the bank deposit or paycheck that belongs with{" "}
             <span className="font-medium text-foreground">
               {entry?.name || "this income entry"}
             </span>
             {entry ? ` (${formatDateShort(entry.income_date)} · ${fmt(Number(entry.gross_amount) || 0)})` : ""}.
-            Linking ensures this paycheck is counted once across totals and tax estimates.
+            Linking counts this paycheck once. A paycheck paid in several deposits can be linked to each of them, one at a time.
           </DialogDescription>
         </DialogHeader>
 

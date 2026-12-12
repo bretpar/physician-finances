@@ -10,8 +10,7 @@ import {
   useSuggestedMatches,
   useLinkTransactions,
   useCreateMatchGroup,
-  useIgnoreMatch,
-} from "@/hooks/useTransactionMatching";
+  useIgnoreMatch, detachFromGroup, applyLinkedDepositSummary } from "@/hooks/useTransactionMatching";
 import { buildRecordSelectionBridge } from "@/lib/recordSelectionBridge";
 import { buildLinkReviewItems, manualLinkCandidates, type LinkReviewItem } from "@/lib/linkReview";
 import { Card, CardContent } from "@/components/ui/card";
@@ -54,17 +53,23 @@ function useDismissals() {
 
 /** Undo a group's links and return its records to active/unmatched (links and link status only). */
 async function releaseGroup(groupId: string | null | undefined, txIds: string[]) {
+  let canonicalId: string | null = null;
   if (groupId) {
+    const { data: link } = await supabase
+      .from("transaction_links")
+      .select("manual_transaction_id")
+      .eq("linked_group_id", groupId)
+      .eq("status", "linked")
+      .limit(1)
+      .maybeSingle();
+    canonicalId = ((link as any)?.manual_transaction_id as string | undefined) ?? null;
     const { error } = await supabase.from("transaction_links").update({ status: "unlinked" }).eq("linked_group_id", groupId);
     if (error) throw error;
   }
-  if (txIds.length) {
-    const { error } = await supabase
-      .from("transactions")
-      .update({ match_status: "unmatched", linked_group_id: null, status: "active" })
-      .in("id", txIds);
-    if (error) throw error;
-  }
+  // Same rule as every other unlink: a bank deposit released from a payment
+  // that keeps its own record waits for review instead of counting as income.
+  await detachFromGroup(txIds, canonicalId);
+  if (canonicalId) await applyLinkedDepositSummary(canonicalId, []);
 }
 
 export default function LinkReview() {
