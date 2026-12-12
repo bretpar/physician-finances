@@ -18,7 +18,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { syncIncomeEntryHsa } from "@/lib/incomeEntryHsaSync";
 import { ledgerForIncomeType, isBusinessIncomeType } from "@/lib/ledgerRouting";
 import {
-  generateProjectedPaychecks,
+  generateYearScopedProjectedPaychecks,
   type ProjectedIncomeStream,
   type ProjectedBonusEvent,
   type ProjectedIncomeOverride,
@@ -442,7 +442,9 @@ export async function runPlannerConversionForCurrentUser(): Promise<ConversionRu
     }));
 
   const projectionCompanies = (companiesRes.data || []).map((c: any) => ({ id: c.id, companyType: c.company_type, advancedFieldVisibility: c.advanced_field_visibility }));
-  const paychecks = generateProjectedPaychecks(
+  // Year decided by each occurrence's final date after overrides, so a
+  // paycheck moved across New Year converts once, on its effective pay date.
+  const paychecks = generateYearScopedProjectedPaychecks(
     streams,
     bonuses,
     incomeEntries,

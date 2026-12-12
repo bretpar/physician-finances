@@ -114,6 +114,21 @@ export function scopePlannerMatchingForReplacement<
 
 const RELEASABLE_STATUSES = new Set(["matched", "suggested", "converted"]);
 
+/** Local calendar day (YYYY-MM-DD) the edited record was first entered, if known. */
+function recordEnteredOn(rows: readonly object[], transactionId: string): string | null {
+  let earliest: string | null = null;
+  for (const row of rows) {
+    const r = row as { id?: string | null; linked_transaction_id?: string | null; created_at?: string | null };
+    if (r.id !== transactionId && r.linked_transaction_id !== transactionId) continue;
+    if (!r.created_at) continue;
+    const d = new Date(r.created_at);
+    if (Number.isNaN(d.getTime())) continue;
+    const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    if (!earliest || day < earliest) earliest = day;
+  }
+  return earliest;
+}
+
 /**
  * Planned occurrences for an edit (replacement) context.
  *
@@ -125,6 +140,11 @@ const RELEASABLE_STATUSES = new Set(["matched", "suggested", "converted"]);
  * forecast occurrence whatever its date. Otherwise a paycheck reopened the day
  * after it was saved would find its occurrence overdue and lose its own
  * income from the forecast again.
+ *
+ * Past-dated entry: when the record was first entered AFTER the occurrence's
+ * pay date, that occurrence was already overdue (out of the forecast) while
+ * the Add preview and the save were priced. Reopening keeps it overdue, so
+ * Add, save and reopen price from the same forecast with unchanged inputs.
  */
 export function projectWithReplacementScope<
   E extends object,
@@ -139,6 +159,7 @@ export function projectWithReplacementScope<
   const scoped = generate(scopePlannerMatchingForReplacement(inputs, transactionId));
   if (!transactionId) return scoped;
   const keyOf = (p: P) => `${p.streamId ?? ""}|${p.bonusEventId ?? ""}|${p.date}`;
+  const enteredOn = recordEnteredOn([...inputs.incomeEntries, ...inputs.transactions], transactionId);
   const heldByKey = new Map<string, number>();
   for (const p of generate(scopePlannerMatchingForReplacement(inputs, null))) {
     if (RELEASABLE_STATUSES.has(p.matchStatus)) heldByKey.set(keyOf(p), (heldByKey.get(keyOf(p)) ?? 0) + 1);
@@ -148,6 +169,8 @@ export function projectWithReplacementScope<
     const held = heldByKey.get(keyOf(p)) ?? 0;
     if (held <= 0) return p;
     heldByKey.set(keyOf(p), held - 1);
+    // Already overdue when the record was entered: same state Add priced from.
+    if (enteredOn && p.date < enteredOn) return p;
     return { ...p, matchStatus: "active" };
   });
 }

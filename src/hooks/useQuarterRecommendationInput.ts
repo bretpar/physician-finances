@@ -140,6 +140,7 @@ export function useQuarterRecommendationInput(
         transaction_type: t.transaction_type,
         origin_type: (t as any).origin_type ?? null,
         origin_planner_conversion_id: (t as any).origin_planner_conversion_id ?? null,
+        created_at: (t as any).created_at ?? null,
       }));
   }, [transactions]);
 

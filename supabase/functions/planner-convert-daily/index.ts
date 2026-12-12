@@ -141,28 +141,43 @@ function generateOccurrences(
   const out: OccurrenceRaw[] = [];
   const today = new Date(todayStr + "T00:00:00");
   const yearStart = new Date(today.getFullYear() + "-01-01T00:00:00");
+  const yearStartStr = ymd(yearStart);
+  // Mirrors generateYearScopedProjectedPaychecks: an occurrence belongs to the
+  // year of its FINAL date (after a date override) and is due on that date.
+  // The scheduled-date window widens only as far as a moved occurrence needs.
+  const movedFrom = new Map<string, { min: Date; max: Date }>();
+  for (const o of overrides) {
+    if (o.action !== "modify" || !o.new_date || o.new_date === o.override_date) continue;
+    const d = new Date(o.override_date + "T00:00:00");
+    if (Number.isNaN(d.getTime())) continue;
+    const w = movedFrom.get(o.stream_id);
+    if (!w) movedFrom.set(o.stream_id, { min: d, max: d });
+    else { if (d < w.min) w.min = d; if (d > w.max) w.max = d; }
+  }
+  const due = (date: string) => date <= todayStr && date >= yearStartStr;
 
   for (const s of streams) {
     if (!s.is_active || !s.include_in_tax) continue;
     const start = new Date(s.start_date + "T00:00:00");
-    const end = s.end_date ? new Date(s.end_date + "T00:00:00") : today;
+    const moved = movedFrom.get(s.id);
+    const windowEnd = moved && moved.max > today ? moved.max : today;
+    const end = s.end_date ? new Date(s.end_date + "T00:00:00") : windowEnd;
 
     if (s.pay_frequency === "single") {
-      if (start <= today) {
-        const dStr = ymd(start);
-        const r = resolveOccurrence(s, overrideMap.get(`${s.id}:${dStr}`), dStr);
-        out.push({ ...r, type: "paycheck", streamId: s.id, bonusId: null });
-      }
+      const dStr = ymd(start);
+      const r = resolveOccurrence(s, overrideMap.get(`${s.id}:${dStr}`), dStr);
+      if (r.date <= todayStr) out.push({ ...r, type: "paycheck", streamId: s.id, bonusId: null });
       continue;
     }
 
     let cur = start;
-    const effectiveStart = start < yearStart ? yearStart : start;
+    const windowStart = moved && moved.min < yearStart ? moved.min : yearStart;
+    const effectiveStart = start < windowStart ? windowStart : start;
     while (cur < effectiveStart) cur = nextDate(cur, s.pay_frequency, s.custom_interval_days);
-    while (cur <= end && cur <= today) {
+    while (cur <= end && cur <= windowEnd) {
       const dStr = ymd(cur);
       const r = resolveOccurrence(s, overrideMap.get(`${s.id}:${dStr}`), dStr);
-      out.push({ ...r, type: "paycheck", streamId: s.id, bonusId: null });
+      if (due(r.date)) out.push({ ...r, type: "paycheck", streamId: s.id, bonusId: null });
       cur = nextDate(cur, s.pay_frequency, s.custom_interval_days);
     }
   }
