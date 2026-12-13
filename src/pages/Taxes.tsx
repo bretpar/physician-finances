@@ -398,14 +398,16 @@ export default function Taxes() {
           <div>
             <h1 className="text-xl font-semibold text-foreground">W-4 Calculator</h1>
             <p className="text-sm text-muted-foreground">
-              See what to enter for extra withholding on each W-4 based on your current
-              and planned income.
+              See what to enter for extra withholding on each W-4: a steady amount for the
+              whole year, or a temporary catch-up for the paychecks left this year.
             </p>
           </div>
           <InvestmentIncompleteNotice />
           {!isCurrentYearView && (
             <p data-testid="w4-current-year-note" className="rounded-lg border border-border bg-muted/30 px-4 py-3 text-sm text-muted-foreground">
-              The W-4 Calculator always works on the current year's remaining paychecks. It is not affected by viewing {selectedYear}.
+              {yearPosition === "future"
+                ? `Annual Planning shows ${selectedYear}. Current-Year Catch-Up always works on this year's remaining paychecks.`
+                : `The W-4 Calculator works on the current year. It is not affected by viewing ${selectedYear}.`}
             </p>
           )}
           <W4PaycheckAdjustmentCard />

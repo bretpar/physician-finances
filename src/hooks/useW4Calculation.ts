@@ -45,6 +45,7 @@ import {
 
 
 import { normalizeFilingType, isW2FilingType } from "@/lib/filingTypes";
+import { buildAnnualW4Plan, type AnnualW4Plan } from "@/lib/w4AnnualPlan";
 import {
   buildEmployerW4Recommendations,
   allocateStableW4Targets,
@@ -141,12 +142,15 @@ export interface W4CalculationResult {
   retry: () => void;
   /** Tax year this calculation (and its payment warning) is about. */
   taxYear: number;
+  /** Sustainable full-year Step 4(c) plan. Ignores what has already been withheld, paid or saved. */
+  annualPlan: AnnualW4Plan;
 }
 
 
-export function useW4Calculation(): W4CalculationResult {
-  const { actualEstimate, currentPaceEstimate, forecastEstimate, forecastDebug, actualDebug, currentPaceDebug, isLoading: estimateLoading, inputsFailed, inputsRefreshing, retryInputs } = useTaxEstimate({ taxYear: currentTaxYear() });
-  const taxYear = currentTaxYear();
+export function useW4Calculation(options?: { taxYear?: number }): W4CalculationResult {
+  // Default: the current year (catch-up, paycheck guides). Annual Planning may ask for an upcoming year.
+  const taxYear = options?.taxYear ?? currentTaxYear();
+  const { actualEstimate, currentPaceEstimate, forecastEstimate, forecastDebug, actualDebug, currentPaceDebug, isLoading: estimateLoading, inputsFailed, inputsRefreshing, retryInputs } = useTaxEstimate({ taxYear });
   const settledRef = useRef<W4CalculationResult | null>(null);
   const { data: settings, isLoading: settingsLoading } = useTaxSettings();
   const updateSettings = useUpdateTaxSettings();
@@ -247,7 +251,7 @@ export function useW4Calculation(): W4CalculationResult {
   );
 
   const detectionBySourceId = useMemo(() => {
-    const year = currentTaxYear().toString();
+    const year = String(taxYear);
     const bySource = new Map<string, string[]>();
     for (const e of incomeEntries || []) {
       const sid = (e as any).source_id as string | null;
@@ -262,7 +266,7 @@ export function useW4Calculation(): W4CalculationResult {
       out.set(sid, detectFrequencyFromDates(dates));
     }
     return out;
-  }, [incomeEntries]);
+  }, [incomeEntries, taxYear]);
 
   const employerRows = useMemo(() => {
     const w2Streams = (streams || []).filter((s) => s.is_active && isW2Stream(s));
@@ -362,8 +366,8 @@ export function useW4Calculation(): W4CalculationResult {
 
   const ytdFallbackRows = useMemo(() => {
     if (employerRows.length > 0) return [];
-    return buildYtdFallbackEmployerRows(incomeEntries as any);
-  }, [employerRows, incomeEntries]);
+    return buildYtdFallbackEmployerRows(incomeEntries as any, taxYear === currentTaxYear() ? new Date() : new Date(taxYear, 0, 1));
+  }, [employerRows, incomeEntries, taxYear]);
 
   const companyOnlyRows = useMemo(() => {
     const baseRows = employerRows.length > 0 ? employerRows : ytdFallbackRows;
@@ -453,10 +457,10 @@ export function useW4Calculation(): W4CalculationResult {
   }, [companies]);
 
   const ytdByEmployerKey = useMemo(() => {
-    const year = currentTaxYear().toString();
+    const year = String(taxYear);
     const map = new Map<
       string,
-      { gross: number; withheld: number; fedIncomeTax: number; paycheckCount: number }
+      { gross: number; withheld: number; fedIncomeTax: number; paycheckCount: number; catchupGross: number; recurringGross: number }
     >();
     for (const e of incomeEntries || []) {
       if (typeof e.income_type !== "string" || !isW2FilingType(e.income_type)) continue;
@@ -464,18 +468,21 @@ export function useW4Calculation(): W4CalculationResult {
       if (!d || !d.startsWith(year)) continue;
       const key = `emp:${normalizeEmployerName((e as any).company)}|w2`;
       const prev =
-        map.get(key) || { gross: 0, withheld: 0, fedIncomeTax: 0, paycheckCount: 0 };
+        map.get(key) || { gross: 0, withheld: 0, fedIncomeTax: 0, paycheckCount: 0, catchupGross: 0, recurringGross: 0 };
       prev.gross += Number((e as any).paycheck_amount) || 0;
       prev.withheld += Number((e as any).taxes_withheld) || 0;
       // Display-only "recent actual" context (federal income tax only).
       if (!isYtdCatchupEntry(e as any)) {
         prev.fedIncomeTax += getFederalIncomeTaxWithheld(e as any);
         prev.paycheckCount += 1;
+        prev.recurringGross += Number((e as any).paycheck_amount) || 0;
+      } else {
+        prev.catchupGross += Number((e as any).paycheck_amount) || 0;
       }
       map.set(key, prev);
     }
     return map;
-  }, [incomeEntries]);
+  }, [incomeEntries, taxYear]);
 
   const effectiveRows = useMemo(() => {
     return sourceRows.map((r) => {
@@ -522,6 +529,8 @@ export function useW4Calculation(): W4CalculationResult {
           withheld: 0,
           fedIncomeTax: 0,
           paycheckCount: 0,
+          catchupGross: 0,
+          recurringGross: 0,
         };
 
       let remainingGross: number;
@@ -611,6 +620,13 @@ export function useW4Calculation(): W4CalculationResult {
           ytd.paycheckCount > 0 ? ytd.fedIncomeTax / ytd.paycheckCount : null,
         recentActualGrossPerPaycheck:
           ytd.paycheckCount > 0 && ytd.gross > 0 ? ytd.gross / ytd.paycheckCount : null,
+        recurringGrossPerPaycheck:
+          ytd.paycheckCount > 0 && ytd.recurringGross > 0 ? ytd.recurringGross / ytd.paycheckCount : null,
+        // Full-year inputs for Annual Planning (display + `buildAnnualW4Plan`).
+        recordedPaychecks: ytd.paycheckCount,
+        recordedGross: ytd.gross,
+        recordedCatchupGross: ytd.catchupGross,
+        savedFedPerPaycheckSetting: settings?.expectedFederalWithholdingPerPaycheck ?? null,
       };
     });
   }, [sourceRows, companyByEmployerKey, ytdByEmployerKey, closureLookup, taxYear]);
@@ -787,6 +803,44 @@ export function useW4Calculation(): W4CalculationResult {
   );
 
 
+  // ── Annual Planning: the same liability, funding split and employer
+  // allocation, sized on each employer's FULL-YEAR pay and paycheck count with
+  // no credit for (and no shortfall from) what has already happened. ──
+  const annualPlan = useMemo(
+    () => buildAnnualW4Plan({
+      taxYear,
+      employers: (effectiveRows as any[]).map((r) => ({
+        streamId: r.streamId,
+        company: r.company,
+        companyId: r.companyId ?? null,
+        remainingPaychecks: r.remainingPaychecks,
+        remainingGross: r.remainingGross,
+        expectedNormalWithholding: r.expectedNormalWithholding,
+        currentExtraW4PerPaycheck: r.currentExtraW4PerPaycheck,
+        recordedPaychecks: r.recordedPaychecks,
+        recordedGross: r.recordedGross,
+        recordedCatchupGross: r.recordedCatchupGross,
+        recentActualGrossPerPaycheck: r.recurringGrossPerPaycheck,
+        recentActualFedPerPaycheck: r.recentActualFedPerPaycheck,
+        savedFedPerPaycheck: r.savedFedPerPaycheckSetting,
+        awaitingRecordPaychecks: r.awaitingRecordPaychecks,
+        awaitingRecordGross: r.awaitingRecordGross,
+      })),
+      allocation: selectedEstimate ? allocation : null,
+      hasEstimate: !!selectedEstimate,
+      federalIncomeTax: Number(selectedEstimate?.federalTax ?? 0),
+      selfEmploymentTax: Number(selectedEstimate?.seTax?.total ?? 0),
+      netInvestmentIncomeTax: Number(selectedEstimate?.niit ?? 0),
+      additionalMedicareWageTax: Number(selectedEstimate?.additionalMedicareWageTax ?? 0),
+      annualAdditionalMedicareWithheld:
+        Number(selectedDebug?.actualAdditionalMedicareWithheld ?? 0) + Number(selectedDebug?.projectedAdditionalMedicareWithheld ?? 0),
+      personalStateTaxGross: Number(selectedEstimate?.personalStateTaxGross ?? 0),
+      businessStateTaxGross: Number(selectedEstimate?.businessStateTaxGross ?? 0),
+      fundBusinessThroughPayroll: fundBusinessTaxThroughPayroll,
+    }),
+    [taxYear, effectiveRows, selectedEstimate, allocation, selectedDebug, fundBusinessTaxThroughPayroll],
+  );
+
   const unclassified = paymentsByJurisdiction.unknown > 0.005;
   const result: W4CalculationResult = {
     effectiveRows,
@@ -835,6 +889,7 @@ export function useW4Calculation(): W4CalculationResult {
     status: unavailable ? "unavailable" : isCalculating ? "calculating" : unclassified ? "provisional" : "ready",
     retry: retryInputs,
     taxYear,
+    annualPlan,
   };
 
   // Background refresh: related records are re-read one request at a time, so

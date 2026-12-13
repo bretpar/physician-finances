@@ -1,6 +1,9 @@
 import * as React from "react";
 import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { currentTaxYear } from "@/lib/taxYearContext";
+import W4AnnualPlanningView from "@/components/tax/W4AnnualPlanningView";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -668,6 +671,62 @@ export function computeRemainingW4Gap(inp: W4GapInputs): number {
  * previously produced stale/mismatched displays.
  */
 export default function W4PaycheckAdjustmentCard() {
+  const [params, setParams] = useSearchParams();
+  const mode: "annual" | "catchup" = params.get("w4mode") === "catchup" ? "catchup" : "annual";
+  const setMode = (next: string) => {
+    if (next !== "annual" && next !== "catchup") return;
+    setParams((prev) => {
+      const p = new URLSearchParams(prev);
+      if (next === "annual") p.delete("w4mode");
+      else p.set("w4mode", next);
+      return p;
+    }, { replace: true });
+  };
+  const thisYear = currentTaxYear();
+  return (
+    <div className="space-y-4">
+      <div className="space-y-2">
+        <ToggleGroup
+          type="single"
+          value={mode}
+          onValueChange={setMode}
+          variant="outline"
+          className="justify-start flex-wrap"
+          aria-label="W-4 calculation mode"
+          data-testid="w4-mode"
+        >
+          <ToggleGroupItem value="annual" data-testid="w4-mode-annual">Annual Planning</ToggleGroupItem>
+          <ToggleGroupItem value="catchup" data-testid="w4-mode-catchup">Current-Year Catch-Up</ToggleGroupItem>
+        </ToggleGroup>
+        <p className="text-xs text-muted-foreground" data-testid="w4-mode-description">
+          {mode === "annual"
+            ? "The recurring Step 4(c) amount that funds a full year of your expected income. It ignores what has already been withheld or is still owed for earlier in the year."
+            : `A temporary amount that makes up this year's shortfall over the paychecks left in ${thisYear}.`}
+        </p>
+      </div>
+      {mode === "annual" ? (
+        <W4AnnualPlanningView />
+      ) : (
+        <>
+          <div className="rounded-lg border border-warning/40 bg-warning/10 p-3" data-testid="w4-catchup-notice">
+            <p className="text-sm font-medium text-foreground flex items-start gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-warning" />
+              <span>Temporary adjustment for {thisYear}</span>
+            </p>
+            <p className="text-xs text-muted-foreground mt-1">
+              These amounts cover what is still owed for {thisYear} using only the paychecks left this year, so they can be
+              much higher than a normal W-4 amount. Don&apos;t let them continue automatically into {thisYear + 1}: once the
+              year ends, change each W-4 to the Annual Planning amount.
+            </p>
+          </div>
+          <W4CatchUpView />
+        </>
+      )}
+    </div>
+  );
+}
+
+function W4CatchUpView() {
   const {
     effectiveRows,
     employerW4Recommendations,
@@ -1552,7 +1611,7 @@ function SavedOverrideNotice({
  * Stored per company, so one employer's entry never affects another's
  * recommendation.
  */
-function CurrentExtraW4Field({
+export function CurrentExtraW4Field({
   slug,
   companyId,
   value,
