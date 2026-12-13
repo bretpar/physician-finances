@@ -88,3 +88,14 @@
 - [x] Estimated payments carry a federal/state/unknown jurisdiction (existing = unknown); federal safe harbor counts only reviewed federal withholding + federal payments; projected withholding shown separately.
 - [x] Dashboard quarterly payment amount and action wait for the saved-target lookup; nothing is frozen on failure.
 - [x] 10 focused tests. No browser QA, no publishing (left for Codex).
+
+
+# Phase 3 — annual paycheck and Income Planner foundation (Dec 12)
+- [x] Change pay or deductions from a date (successor schedule, earlier paychecks untouched); recurring schedules already continue into later years.
+- [x] Three paycheck setup methods (previous paycheck, gross per paycheck, annual salary) with fixed / percentage / automatic amounts and confirmed-vs-estimate labels.
+- [x] Annual Social Security / Medicare reconciliation by employer and taxpayer; anticipated excess Social Security credit exposed on the tax estimate (not netted into any figure).
+- [x] Late-December paychecks stay eligible for conversion for 31 days after New Year (app + daily job code).
+- [x] Shared annual financial preview builder (per paycheck, month, company, year; non-W-2 revenue, expenses, profit, reserves).
+- [x] 11 focused tests passed; typecheck clean. No browser QA, no publishing.
+- [ ] Deploy `planner-convert-daily` with the rollover window — waits on explicit authorization.
+- [ ] Phase 4/5: apply the Social Security ceiling to Planner rows and conversion; use the excess credit in W-4 and reserve recommendations.

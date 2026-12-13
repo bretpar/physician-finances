@@ -3,6 +3,7 @@ import { readBusinessRelationship } from "@/lib/businessRelationships";
 import { applySameYearRefunds } from "@/lib/signedExpense";
 import { paycheckSection125 } from "@/lib/w2PayrollTax";
 import { computeAdditionalMedicareWithholding, type EmployerMedicareWages } from "@/lib/additionalMedicare";
+import { reconcileAnnualPayrollTax, type AnnualPayrollTaxReconciliation, type PayrollEmployerBaseline, type PlannedPayrollPaycheck } from "@/lib/annualPayrollTax";
 import { fsaConfigsByStream } from "@/hooks/useProjectedIncome";
 import { employerMatchFormulaByStream } from "@/lib/employerMatchPaycheck";
 import { readEmployerContributionFormula } from "@/lib/employerContributionFormula";
@@ -161,6 +162,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   linkIssues: LinkIssue[];
   healthcareTreatmentUnsure: string[];
   onboardingForecast: OnboardingForecastRow[];
+  /** Annual Social Security / Medicare reconciliation by employer and taxpayer (planning only; not netted into the estimate). */
+  payrollTaxReconciliation: AnnualPayrollTaxReconciliation | null;
   /** Tax year, local as-of date and whether that year's federal rules are published. */
   taxYearContext: TaxYearContext;
 } {
@@ -988,7 +991,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     const buildInput = (
       scope: typeof scopedTaxData.actualOnlyTaxInputs,
       incomeScope: "actualOnly" | "actualPlusPlanned",
-    ): Omit<UnifiedTaxInput, "includeProjectedIncome"> & { onboardingForecast: OnboardingForecastRow[] } => {
+    ): Omit<UnifiedTaxInput, "includeProjectedIncome"> & { onboardingForecast: OnboardingForecastRow[]; payrollTaxReconciliation: AnnualPayrollTaxReconciliation } => {
       const incomeEntriesClean = scope.incomeEntries;
       const personal = scope.personalEntries;
 
@@ -1390,13 +1393,32 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       // company id still joins the same employer as its Planner stream.
       const employerKey = (sourceId: unknown, name: unknown) =>
         String((sourceId ? companyById.get(String(sourceId))?.name : "") || name || sourceId || "unknown").trim().toLowerCase();
+      // ── Annual Social Security reconciliation (same employers, same wages) ─
+      // Per employer and per taxpayer, in pay-date order: each employer stops
+      // at the wage base on its own, so several employers can over-withhold.
+      const payrollEmployers = new Map<string, PayrollEmployerBaseline>();
+      const payrollEmployer = (key: string, taxpayer: "primary" | "spouse", name: unknown) => {
+        let row = payrollEmployers.get(key);
+        if (!row) { row = { key, name: String(name || key), taxpayer, actualWages: 0, actualSocialSecurityWithheld: 0 }; payrollEmployers.set(key, row); }
+        return row;
+      };
+      const plannedPayroll: PlannedPayrollPaycheck[] = [];
+      const earnerOf = (sourceId: unknown, name: unknown) =>
+        resolveIncomeEarnerFor({ sourceId: (sourceId as string) ?? null, companyName: (name as string) ?? null }, earnerCompanies);
       for (const e of personal as any[]) {
         if (classifyPersonalIncome(e) !== "w2") continue;
         const wages = Math.max(0, Number(e.paycheck_amount || 0) - paycheckSection125(e, isHealthcarePretax(e)));
         const row = medicareEmployer(employerKey(e.source_id, e.company));
+        const payrollRow = payrollEmployer(row.key, earnerOf(e.source_id, e.company), e.company);
         // Unconfirmed estimate: projected wages, no recorded Medicare credit.
-        if (isProvisionalPayroll(e)) { row.projectedWages += wages; continue; }
+        if (isProvisionalPayroll(e)) {
+          row.projectedWages += wages;
+          plannedPayroll.push({ date: String(e.income_date), employerKey: row.key, ficaWages: wages });
+          continue;
+        }
         row.actualWages += wages;
+        payrollRow.actualWages! += wages;
+        payrollRow.actualSocialSecurityWithheld! += Math.max(0, Number(e.ss_withholding || 0));
         const medicare = Number(e.medicare_withholding || 0);
         if (medicare > 0) { row.actualWagesWithMedicareRecorded += wages; row.actualMedicareWithheld += medicare; }
       }
@@ -1404,6 +1426,13 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         if (c.tax_year !== currentYear || c.source_type !== "w2") continue;
         const section125 = Number(c.healthcare_premiums || 0) + Number(c.dental_vision || 0) + Number(c.hsa_contribution || 0);
         medicareEmployer(employerKey(c.company_id, c.company_name)).actualWages += Math.max(0, Number(c.gross_income || 0) - section125);
+        const payrollRow = payrollEmployer(
+          employerKey(c.company_id, c.company_name),
+          c.owner_person === "spouse" ? "spouse" : earnerOf(c.company_id, c.company_name),
+          c.company_name,
+        );
+        payrollRow.actualWages! += Math.max(0, Number(c.gross_income || 0) - section125);
+        payrollRow.actualSocialSecurityWithheld! += Math.max(0, Number(c.ss_withholding || 0));
       }
       for (const p of projectedPaychecks) {
         if (p.matchStatus !== "active") continue;
@@ -1411,19 +1440,34 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         // S-corporation owner wages are W-2 wages of that corporation.
         const projectedFiling = normalizeFilingType(stream?.company_type || p.streamCompanyType);
         if (projectedFiling !== "w2" && projectedFiling !== "scorp_w2") continue;
-        medicareEmployer(employerKey(stream?.source_id, stream?.company)).projectedWages +=
-          Math.max(0, p.grossAmount - getProjectedTotals([p], streams || [], companies).section125Deductions);
+        const plannedWages = Math.max(0, p.grossAmount - getProjectedTotals([p], streams || [], companies).section125Deductions);
+        const plannedKey = employerKey(stream?.source_id, stream?.company);
+        medicareEmployer(plannedKey).projectedWages += plannedWages;
+        payrollEmployer(plannedKey, earnerOf(stream?.source_id, stream?.company), stream?.company);
+        plannedPayroll.push({ date: p.date, employerKey: plannedKey, ficaWages: plannedWages });
       }
       // Employers forecast from Settings only (no Planner stream): the same
       // remaining wages the household liability already counts. Companies with
       // an active W-2 stream are excluded upstream, so nothing is counted twice.
       for (const c of savedW2Addon.perCompany) {
         medicareEmployer(employerKey(c.companyId, c.companyName)).projectedWages += Math.max(0, c.futureGross);
+        payrollEmployer(employerKey(c.companyId, c.companyName), earnerOf(c.companyId, c.companyName), c.companyName);
+        plannedPayroll.push({ date: `${currentYear}-12-31`, employerKey: employerKey(c.companyId, c.companyName), ficaWages: Math.max(0, c.futureGross) });
       }
       for (const row of onboardingForecast) {
         if (row.bucket !== "w2") continue;
         medicareEmployer(employerKey(row.companyId, row.companyName)).projectedWages += Math.max(0, row.historical);
+        payrollEmployer(employerKey(row.companyId, row.companyName), earnerOf(row.companyId, row.companyName), row.companyName);
+        plannedPayroll.push({ date: `${currentYear}-12-31`, employerKey: employerKey(row.companyId, row.companyName), ficaWages: Math.max(0, row.historical) });
       }
+      // Exposed for planning only: the credit is NOT netted into liability,
+      // withholding or any recommendation here (Phase 5 decides how to use it).
+      const payrollTaxReconciliation = reconcileAnnualPayrollTax({
+        taxYear: currentYear,
+        filingStatus: rates.filingStatus as FilingStatus,
+        employers: [...payrollEmployers.values()],
+        paychecks: plannedPayroll,
+      });
       const additionalMedicareWithholding = computeAdditionalMedicareWithholding([...medicareEmployers.values()]);
 
       // Personal Income dividends and taxable interest are already in ordinary
@@ -1432,6 +1476,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
 
       return {
         onboardingForecast,
+        payrollTaxReconciliation,
         spouseW2FicaWages,
         projectedSpouseW2FicaWages: projectedSpouseW2FicaWages + onboardingForecast.filter((row) =>
           resolveIncomeEarnerFor({ sourceId: row.companyId, companyName: row.companyName }, earnerCompanies) === "spouse"
@@ -1675,6 +1720,9 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
      *  the user to confirm the treatment in Settings. */
     healthcareTreatmentUnsure,
     onboardingForecast: scopedBaseInputs?.includePlannedTaxInputs.onboardingForecast ?? [],
+    /** Annual Social Security / Medicare reconciliation by employer and taxpayer, including the
+     *  anticipated excess Social Security credit. Planning information only — not netted into any figure above. */
+    payrollTaxReconciliation: scopedBaseInputs?.includePlannedTaxInputs.payrollTaxReconciliation ?? null,
     taxYearContext: taxCtx,
   };
 }

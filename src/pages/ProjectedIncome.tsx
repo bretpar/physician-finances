@@ -1,4 +1,9 @@
 import { useFinancialYear } from "@/lib/financialYearStore";
+import {
+  planFromAnnualCompensation, planFromGrossPerPaycheck, planFromPreviousPaycheck, isRepresentativePaycheck,
+  type PaycheckPlanDraft, type PaycheckPlanMethod, type PlanFieldSpecs,
+} from "@/lib/paycheckPlanMethods";
+import { PayrollLimitsNote } from "@/components/tax/PayrollLimitsNote";
 import { InvestmentIncompleteNotice } from "@/components/tax/InvestmentIncompleteNotice";
 import { FSA_KINDS, FSA_LABELS, fsaTotal, readPlannerFsa, plannerFsaNotes, projectFsa, readFsaConfigs, type FsaKind } from "@/lib/fsaDeductions";
 import { employerMatchFormulaByStream, isW2CompanyType, plannerEmployerInput, plannerEmployerNotes } from "@/lib/employerMatchPaycheck";
@@ -52,7 +57,7 @@ import { useTaxEstimate } from "@/hooks/useTaxEstimate";
 import { useCanonicalWithholding } from "@/hooks/useCanonicalWithholding";
 import {
   useProjectedStreams, useProjectedBonuses, useStreamOverrides,
-  useAddStream, useUpdateStream, useDeleteStream,
+  useAddStream, useUpdateStream, useDeleteStream, useChangeStreamFromDate,
   useAddBonus, useDeleteBonus, useUpdateBonus,
   useAddOverride, useUpdateOverride, useDeleteOverride,
   usePlannerConversions, useConfirmSuggestedMatch, useManualPlannerConvert,
@@ -65,7 +70,7 @@ import {
 } from "@/components/SourceEmployerCombobox";
 import { useCreateIncomeSource, type SourceKind } from "@/hooks/useIncomeSources";
 import {
-  normalizeFilingType,
+  normalizeFilingType, resolveHealthcarePretaxPayroll,
   resolveAdvancedVisibility,
   resolveEmployerPaycheckReduction,
   toCanonicalIncomeType,
@@ -430,7 +435,7 @@ export default function ProjectedIncome() {
   const { data: incomeEntries } = useIncomeEntries();
   const { data: businessTransactions } = useTransactions();
   const { data: taxSettings } = useTaxSettings();
-  const { forecastEstimate, forecastDebug, onboardingForecast } = useTaxEstimate();
+  const { forecastEstimate, forecastDebug, onboardingForecast, payrollTaxReconciliation } = useTaxEstimate();
   // The Planner shows the shared selected financial year.
   const { year: planYear, position: planYearPosition } = useFinancialYear();
   // CANONICAL withholding — shared with Personal Income + Tax Overview.
@@ -438,6 +443,7 @@ export default function ProjectedIncome() {
 
   const addStream = useAddStream();
   const updateStream = useUpdateStream();
+  const changeStreamFromDate = useChangeStreamFromDate();
   const deleteStream = useDeleteStream();
   const addOverride = useAddOverride();
   const updateOverride = useUpdateOverride();
@@ -455,6 +461,18 @@ export default function ProjectedIncome() {
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<StreamForm>(emptyForm());
+  /** Edit only: date the change starts. Empty = change the whole schedule (unchanged behaviour). */
+  const [effectiveFrom, setEffectiveFrom] = useState("");
+  /** Add only: how the recurring W-2 paycheck is filled in. */
+  const [planMethod, setPlanMethod] = useState<PaycheckPlanMethod>("gross_per_paycheck");
+  const [planInputs, setPlanInputs] = useState({ annual: "", federalPct: "", statePct: "", retirementPct: "" });
+  const [planNotes, setPlanNotes] = useState<string[]>([]);
+  const resetPlanHelpers = () => {
+    setEffectiveFrom("");
+    setPlanMethod("gross_per_paycheck");
+    setPlanInputs({ annual: "", federalPct: "", statePct: "", retirementPct: "" });
+    setPlanNotes([]);
+  };
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
   const [detailEntry, setDetailEntry] = useState<ProjectedPaycheck | null>(null);
   const [convertTarget, setConvertTarget] = useState<ProjectedPaycheck | null>(null);
@@ -832,7 +850,7 @@ export default function ProjectedIncome() {
     if (!from) return null;
     return (
       <span className="ml-2 inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary align-middle">
-        using default · {from}
+        {from === "estimate" || from === "confirmed paycheck" ? from : `using default · ${from}`}
       </span>
     );
   };
@@ -840,6 +858,7 @@ export default function ProjectedIncome() {
 
   const resetForm = () => {
     setForm(emptyForm(undefined, planYear));
+    resetPlanHelpers();
     setEditingId(null);
     setShowForm(false);
     setAdvancedOpen(false);
@@ -852,6 +871,7 @@ export default function ProjectedIncome() {
 
   const openAddForMonth = (monthIdx: number) => {
     setForm(emptyForm(monthIdx, planYear));
+    resetPlanHelpers();
     setEditingId(null);
     setAdvancedOpen(false);
     setUsingCompanyDefaults(false);
@@ -896,6 +916,7 @@ export default function ProjectedIncome() {
       is_active: s.is_active,
       include_in_tax: s.include_in_tax,
     });
+    resetPlanHelpers();
     setEditingId(s.id);
     setAdvancedOpen(false);
     setUsingCompanyDefaults(false);
@@ -908,6 +929,81 @@ export default function ProjectedIncome() {
 
   const isOneTime = form.pay_frequency === "single";
   const isW2Subtype = form.ui_income_subtype === "w2_user" || form.ui_income_subtype === "w2_partner";
+
+  /** Confirmed paychecks from the chosen company that can be copied (newest first). */
+  const previousPaycheckOptions = useMemo(() => {
+    const name = (form.source_name || form.company || "").trim().toLowerCase();
+    if (!form.source_id && !name) return [];
+    return ((incomeEntries || []) as any[])
+      .filter((e) => (form.source_id ? e.source_id === form.source_id : String(e.company || "").trim().toLowerCase() === name))
+      .filter((e) => isRepresentativePaycheck(e))
+      .sort((a, b) => String(b.income_date).localeCompare(String(a.income_date)));
+  }, [incomeEntries, form.source_id, form.source_name, form.company]);
+
+  /** Fill the form from a plan draft and badge where each amount came from. */
+  const applyPlanDraft = (draft: PaycheckPlanDraft | null) => {
+    if (!draft) {
+      toast.error("That paycheck could not be calculated. Check the start date and frequency.");
+      return;
+    }
+    const badge: Record<string, string> = { confirmed: "confirmed paycheck", estimate: "estimate" };
+    const labels: Record<string, string> = {};
+    const next: StreamForm = { ...form, paycheck_amount: String(draft.grossPerPaycheck) };
+    for (const [key, value] of Object.entries(draft.fields)) {
+      if (!value) continue;
+      (next as any)[key] = value.amount > 0 ? String(value.amount) : "";
+      if (value.amount > 0 && badge[value.provenance]) labels[key] = badge[value.provenance];
+    }
+    const federalTotal = Math.round((num(next.federal_withholding) + num(next.ss_withholding) + num(next.medicare_withholding)) * 100) / 100;
+    if (federalTotal > 0) {
+      next.total_federal_payroll_taxes = String(federalTotal);
+      next.taxes_withheld = String(federalTotal);
+    }
+    setForm(next);
+    setDefaultedFields(labels);
+    setUsingCompanyDefaults(false);
+    setPlanNotes(draft.notes);
+  };
+
+  /** Gross-per-paycheck and annual methods: percentages where given, saved dollar amounts otherwise. */
+  const applyCalculatedPlan = () => {
+    const company = companies.find((c) => c.id === form.source_id);
+    const pct = (v: string) => (v.trim() === "" ? undefined : { mode: "percent" as const, value: num(v) });
+    const fixed = (v: string) => (num(v) > 0 ? { mode: "fixed" as const, value: num(v) } : undefined);
+    const fields: PlanFieldSpecs = {
+      federal_withholding: pct(planInputs.federalPct) ?? fixed(form.federal_withholding),
+      state_withholding: pct(planInputs.statePct) ?? fixed(form.state_withholding),
+      retirement_401k: pct(planInputs.retirementPct) ?? fixed(form.retirement_401k),
+      healthcare_deduction: fixed(form.healthcare_deduction),
+      hsa_contribution: fixed(form.hsa_contribution),
+      pre_tax_deductions: fixed(form.pre_tax_deductions),
+      section125InPreTax: Object.values(form.fsa_included ?? {}).reduce((sum, v) => sum + num(v ?? ""), 0),
+      healthcarePretax: !!company?.companyType && resolveHealthcarePretaxPayroll(normalizeFilingType(company.companyType), company.advancedFieldVisibility),
+    };
+    if (planMethod === "annual_compensation") {
+      if (num(planInputs.annual) <= 0) { toast.error("Enter the annual salary first."); return; }
+      applyPlanDraft(planFromAnnualCompensation({
+        annualCompensation: num(planInputs.annual),
+        schedule: { start_date: form.start_date, pay_frequency: form.pay_frequency, custom_interval_days: num(form.custom_interval_days) || null },
+        taxYear: Number(form.start_date.slice(0, 4)) || planYear,
+        fields,
+      }));
+      return;
+    }
+    if (num(form.paycheck_amount) <= 0) { toast.error("Enter the gross pay for one paycheck first."); return; }
+    applyPlanDraft(planFromGrossPerPaycheck({ grossPerPaycheck: num(form.paycheck_amount), fields }));
+  };
+
+  const applyPreviousPaycheck = (id: string) => {
+    const paycheck = previousPaycheckOptions.find((e) => e.id === id);
+    if (!paycheck) return;
+    const company = companies.find((c) => c.id === form.source_id);
+    applyPlanDraft(planFromPreviousPaycheck({
+      paycheck,
+      sameEmployerPaychecks: previousPaycheckOptions,
+      healthcarePretax: !!company?.companyType && resolveHealthcarePretaxPayroll(normalizeFilingType(company.companyType), company.advancedFieldVisibility),
+    }));
+  };
 
   /** Validates the Source/Employer assignment. Required for W-2 subtypes,
    *  optional otherwise (matches Personal Income behavior). */
@@ -1044,7 +1140,11 @@ export default function ProjectedIncome() {
       include_in_tax: form.include_in_tax,
     };
 
-    if (editingId) {
+    const editedStream = editingId ? (streams || []).find((st) => st.id === editingId) : undefined;
+    if (editedStream && effectiveFrom && !isOneTime) {
+      // Change from a date: earlier paychecks keep the saved schedule.
+      changeStreamFromDate.mutate({ stream: editedStream, effectiveDate: effectiveFrom, next: payload }, { onSuccess: resetForm });
+    } else if (editingId) {
       updateStream.mutate({ id: editingId, ...payload }, { onSuccess: resetForm });
     } else {
       const warnCompany = payload.company;
@@ -1488,6 +1588,8 @@ export default function ProjectedIncome() {
           </CardContent>
         </Card>
       )}
+
+        <PayrollLimitsNote reconciliation={payrollTaxReconciliation} />
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg font-semibold text-foreground">Monthly Plan</h2>
@@ -2106,6 +2208,94 @@ export default function ProjectedIncome() {
               )}
 
             </div>
+
+            {/* Paycheck setup method (new repeating W-2 income only) */}
+            {!editingId && isW2Subtype && !isOneTime && (
+              <div className="rounded-xl border border-border p-3 space-y-3" data-testid="paycheck-plan-method">
+                <div className="space-y-1.5">
+                  <Label>How to fill in this paycheck</Label>
+                  <Select
+                    value={planMethod}
+                    onValueChange={(v) => { setPlanMethod(v as PaycheckPlanMethod); setPlanNotes([]); }}
+                    onOpenChange={(o) => { if (o) closeOtherPickers(); }}
+                  >
+                    <SelectTrigger className="h-11"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="gross_per_paycheck">Gross pay per paycheck</SelectItem>
+                      <SelectItem value="previous_paycheck">Copy a previous paycheck</SelectItem>
+                      <SelectItem value="annual_compensation">Annual salary</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                {planMethod === "previous_paycheck" && (
+                  previousPaycheckOptions.length > 0 ? (
+                    <div className="space-y-1.5">
+                      <Label className="text-xs text-muted-foreground">Paycheck to copy</Label>
+                      <Select onValueChange={applyPreviousPaycheck} onOpenChange={(o) => { if (o) closeOtherPickers(); }}>
+                        <SelectTrigger className="h-11"><SelectValue placeholder="Choose a confirmed paycheck" /></SelectTrigger>
+                        <SelectContent>
+                          {previousPaycheckOptions.slice(0, 12).map((e) => (
+                            <SelectItem key={e.id} value={e.id}>
+                              {formatDate(e.income_date)} · {fmtFull(Number(e.paycheck_amount) || 0)}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-muted-foreground">
+                      No confirmed paychecks from this company yet. Choose the company above, or use another option.
+                    </p>
+                  )
+                )}
+                {planMethod === "annual_compensation" && (
+                  <div className="space-y-1.5">
+                    <Label className="text-xs text-muted-foreground">Annual salary</Label>
+                    <Input type="number" inputMode="decimal" min="0" step="0.01" placeholder="0.00" className="h-11"
+                      value={planInputs.annual}
+                      onChange={(e) => setPlanInputs((p) => ({ ...p, annual: e.target.value }))} />
+                  </div>
+                )}
+                {planMethod !== "previous_paycheck" && (
+                  <>
+                    <div className="grid grid-cols-3 gap-2">
+                      {([["federalPct", "Federal tax %"], ["statePct", "State tax %"], ["retirementPct", "Retirement %"]] as const).map(([key, label]) => (
+                        <div key={key} className="space-y-1">
+                          <Label className="text-[11px] text-muted-foreground">{label}</Label>
+                          <Input type="number" inputMode="decimal" min="0" max="100" step="0.1" placeholder="—"
+                            value={planInputs[key]}
+                            onChange={(e) => setPlanInputs((p) => ({ ...p, [key]: e.target.value }))} />
+                        </div>
+                      ))}
+                    </div>
+                    <Button type="button" variant="outline" size="sm" className="w-full" onClick={applyCalculatedPlan}>
+                      Calculate paycheck
+                    </Button>
+                    <p className="text-[11px] text-muted-foreground">
+                      Social Security and Medicare are calculated for you. Percentages are optional: leave one empty to
+                      type a dollar amount under Advanced Options instead.
+                      {planMethod === "annual_compensation" ? " Annual salary is divided by the real pay dates in the year." : ""}
+                    </p>
+                  </>
+                )}
+                {planNotes.map((note) => (
+                  <p key={note} className="text-[11px] text-primary">{note}</p>
+                ))}
+              </div>
+            )}
+
+            {/* Change from a date (editing repeating income only) */}
+            {!!editingId && !isOneTime && (
+              <div className="space-y-1.5" data-testid="planner-effective-from">
+                <Label>Changes start on (optional)</Label>
+                <DateField value={effectiveFrom} onChange={setEffectiveFrom} />
+                <p className="text-[11px] text-muted-foreground">
+                  {effectiveFrom
+                    ? "Paychecks before this date stay exactly as they are. Your changes apply from the next pay date on or after it."
+                    : "Leave empty to change every paycheck in this schedule. Pick a date for a raise or a new deduction, such as January 1."}
+                </p>
+              </div>
+            )}
 
             {/* 4 & 5 — Gross Income + Frequency */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

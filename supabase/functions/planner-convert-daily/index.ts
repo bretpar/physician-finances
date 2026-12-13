@@ -83,6 +83,7 @@ function isBusinessType(t: string): boolean {
   return BUSINESS_TYPES.has((t || "").toLowerCase().trim());
 }
 
+const ROLLOVER_LOOKBACK_DAYS = 31;
 function addDays(d: Date, n: number) { const r = new Date(d); r.setDate(r.getDate() + n); return r; }
 function addMonths(d: Date, n: number) { const r = new Date(d); r.setMonth(r.getMonth() + n); return r; }
 function ymd(d: Date) { return d.toISOString().slice(0, 10); }
@@ -154,7 +155,13 @@ function generateOccurrences(
     if (!w) movedFrom.set(o.stream_id, { min: d, max: d });
     else { if (d < w.min) w.min = d; if (d > w.max) w.max = d; }
   }
-  const due = (date: string) => date <= todayStr && date >= yearStartStr;
+  // Year rollover (mirrors rolloverScanStart in src/lib/plannerConversion.ts):
+  // a late-December paycheck still unprocessed when the year changed stays
+  // eligible for ROLLOVER_LOOKBACK_DAYS instead of being dropped on January 1.
+  const lookbackStr = ymd(addDays(today, -ROLLOVER_LOOKBACK_DAYS));
+  const scanStartStr = lookbackStr < yearStartStr ? lookbackStr : yearStartStr;
+  const scanStart = new Date(scanStartStr + "T00:00:00");
+  const due = (date: string) => date <= todayStr && date >= scanStartStr;
 
   for (const s of streams) {
     if (!s.is_active || !s.include_in_tax) continue;
@@ -171,7 +178,7 @@ function generateOccurrences(
     }
 
     let cur = start;
-    const windowStart = moved && moved.min < yearStart ? moved.min : yearStart;
+    const windowStart = moved && moved.min < scanStart ? moved.min : scanStart;
     const effectiveStart = start < windowStart ? windowStart : start;
     while (cur < effectiveStart) cur = nextDate(cur, s.pay_frequency, s.custom_interval_days);
     while (cur <= end && cur <= windowEnd) {

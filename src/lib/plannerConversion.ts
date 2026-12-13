@@ -353,6 +353,18 @@ async function convertOne(args: ConvertOneArgs): Promise<"converted" | "duplicat
  * Run conversion for the currently authenticated user.
  * Caller is responsible for verifying the user toggled this on.
  */
+/** Days after New Year during which an unprocessed prior-year paycheck is still picked up. Mirrored in planner-convert-daily. */
+export const ROLLOVER_LOOKBACK_DAYS = 31;
+
+/** Earliest pay date the conversion scan considers: the start of today's year, or the rollover window if that reaches further back. */
+export function rolloverScanStart(today: string): string {
+  const d = new Date(`${today}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - ROLLOVER_LOOKBACK_DAYS);
+  const lookback = d.toISOString().slice(0, 10);
+  const yearStart = `${today.slice(0, 4)}-01-01`;
+  return lookback < yearStart ? lookback : yearStart;
+}
+
 export async function runPlannerConversionForCurrentUser(): Promise<ConversionRunResult> {
   const stats: ConversionRunResult = {
     attempted: 0,
@@ -442,9 +454,14 @@ export async function runPlannerConversionForCurrentUser(): Promise<ConversionRu
     }));
 
   const projectionCompanies = (companiesRes.data || []).map((c: any) => ({ id: c.id, companyType: c.company_type, advancedFieldVisibility: c.advanced_field_visibility }));
+  // Use the user's chosen timezone (Tax Profile → Timezone) so a paycheck
+  // dated 5/16 doesn't get converted late on 5/15 just because UTC has
+  // already rolled over. Falls back to America/Los_Angeles when unset.
+  const today = getTodayLocalDateString(settings.timezone || undefined);
   // Year decided by each occurrence's final date after overrides, so a
   // paycheck moved across New Year converts once, on its effective pay date.
-  const paychecks = generateYearScopedProjectedPaychecks(
+  const todayYear = Number(today.slice(0, 4));
+  const generateFor = (year: number) => generateYearScopedProjectedPaychecks(
     streams,
     bonuses,
     incomeEntries,
@@ -455,11 +472,15 @@ export async function runPlannerConversionForCurrentUser(): Promise<ConversionRu
     closureLookup,
     undefined,
     fsaConfigsByStream(streams, projectionCompanies),
+    year,
   );
-  // Use the user's chosen timezone (Tax Profile → Timezone) so a paycheck
-  // dated 5/16 doesn't get converted late on 5/15 just because UTC has
-  // already rolled over. Falls back to America/Los_Angeles when unset.
-  const today = getTodayLocalDateString(settings.timezone || undefined);
+  // Year rollover: a late-December paycheck that was still unprocessed when
+  // the year changed stays eligible for a short window instead of being lost.
+  const scanStart = rolloverScanStart(today);
+  const paychecks = [
+    ...(Number(scanStart.slice(0, 4)) < todayYear ? generateFor(todayYear - 1).filter((p) => p.date >= scanStart) : []),
+    ...generateFor(todayYear),
+  ];
 
   const employerReduces = employerRetirementReducesByStream(
     streams,

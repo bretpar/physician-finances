@@ -12,6 +12,8 @@ import { toast } from "sonner";
 import { getUserOrgId } from "@/hooks/useOrgId";
 import { addDays, addWeeks, addMonths, startOfDay, endOfYear, isAfter, isBefore, parseISO, format, isSameDay } from "date-fns";
 import { getFederalIncomeTaxWithheld } from "@/lib/federalWithholding";
+import { nextPayDate } from "@/lib/paySchedule";
+import { planCompensationChange } from "@/lib/annualEmploymentPlan";
 import { isBusinessIncomeType } from "@/lib/ledgerRouting";
 import { PLANNER_CLEANUP_INVALIDATION_KEYS } from "@/lib/plannerCleanup";
 import { getTodayLocalDateString } from "@/lib/localDate";
@@ -1510,6 +1512,83 @@ export function useUpdateStream() {
 }
 
 /**
+ * Change pay or deductions FROM A DATE without touching earlier paychecks.
+ * The existing schedule ends the day before and a successor schedule for the
+ * same company starts on the next pay date (see annualEmploymentPlan.ts).
+ * Single-paycheck edits on later dates follow the successor when the pay
+ * dates are unchanged. Recorded income is never modified.
+ */
+export function useChangeStreamFromDate() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: {
+      stream: ProjectedIncomeStream;
+      effectiveDate: string;
+      /** Full successor values (same shape the edit form saves). */
+      next: Partial<ProjectedIncomeStream>;
+    }) => {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) throw new Error("Not authenticated");
+      // Fresh read: a change may never start on or before a recorded paycheck.
+      const { data: recorded, error: recordedError } = await supabase
+        .from("planner_conversions")
+        .select("occurrence_date")
+        .eq("stream_id", input.stream.id)
+        .eq("status", "converted")
+        .is("bonus_event_id", null)
+        .order("occurrence_date", { ascending: false })
+        .limit(1);
+      if (recordedError) throw recordedError;
+      const plan = planCompensationChange({
+        stream: input.stream,
+        effectiveDate: input.effectiveDate,
+        nextSchedule: { pay_frequency: input.next.pay_frequency ?? input.stream.pay_frequency, custom_interval_days: input.next.custom_interval_days ?? null },
+        lastRecordedDate: recorded?.[0]?.occurrence_date ?? null,
+      });
+      if (plan.ok === false) throw new Error(plan.reason);
+      const orgId = await getUserOrgId();
+      const { data: created, error: insertError } = await supabase
+        .from("projected_income_streams")
+        .insert(buildProjectedIncomeStreamInsert(
+          { ...input.next, start_date: plan.successorStartDate, end_date: input.next.end_date && input.next.end_date >= plan.successorStartDate ? input.next.end_date : null },
+          user.id, orgId,
+        ) as any)
+        .select("id")
+        .single();
+      if (insertError) throw insertError;
+      const { data: ended, error: endError } = await supabase
+        .from("projected_income_streams")
+        .update({ end_date: plan.endExisting.end_date })
+        .eq("id", input.stream.id)
+        .select("id");
+      if (endError || !ended?.length) {
+        // Never leave both schedules paying on the same dates.
+        await supabase.from("projected_income_streams").delete().eq("id", created.id);
+        throw endError ?? new Error("The existing income could not be updated. Nothing was changed.");
+      }
+      if (plan.sameCadence) {
+        const { error: moveError } = await supabase
+          .from("projected_income_overrides")
+          .update({ stream_id: created.id })
+          .eq("stream_id", input.stream.id)
+          .gte("override_date", plan.successorStartDate);
+        if (moveError) throw new Error("The change was saved, but edits to single later paychecks could not be carried over. Please review them in the Planner.");
+      }
+      return plan;
+    },
+    onSuccess: () => {
+      for (const key of PLANNER_CLEANUP_INVALIDATION_KEYS) qc.invalidateQueries({ queryKey: key });
+      qc.invalidateQueries({ queryKey: ["projected_income_streams"] });
+      toast.success("Change saved. Earlier paychecks were not changed.");
+    },
+    onError: (e) => {
+      qc.invalidateQueries({ queryKey: ["projected_income_streams"] });
+      toast.error(e.message);
+    },
+  });
+}
+
+/**
  * "Stop future income" for a recurring stream (and plain delete for a stream
  * that has no history yet).
  *
@@ -1820,17 +1899,7 @@ export function useDeleteOverride() {
 }
 
 /* ─── Projection engine ─── */
-function getNextDate(current: Date, frequency: string, customDays?: number | null): Date {
-  switch (frequency) {
-    case "weekly": return addWeeks(current, 1);
-    case "biweekly": return addWeeks(current, 2);
-    case "monthly": return addMonths(current, 1);
-    case "quarterly": return addMonths(current, 3);
-    case "annual": return addMonths(current, 12);
-    case "custom": return addDays(current, customDays || 14);
-    default: return addWeeks(current, 2);
-  }
-}
+const getNextDate = nextPayDate;
 
 
 /**
