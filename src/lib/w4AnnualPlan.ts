@@ -12,7 +12,14 @@
  * the catch-up path is the inputs:
  *   • every employer's FULL-YEAR pay and paycheck count, not the remainder;
  *   • baseline withholding = the employer's per-paycheck payroll withholding
- *     (before Step 4(c)) × the full-year paycheck count;
+ *     (before Step 4(c)) × the full-year paycheck count. The per-paycheck
+ *     figure comes from the year's WHOLE Planner schedule (completed and
+ *     remaining paychecks alike) or the explicitly saved employer setting,
+ *     never from recorded history, so it does not move when paychecks are
+ *     recorded or when the last planned paycheck passes. With neither source
+ *     the employer is flagged as missing a baseline;
+ *   • earlier-year pay estimated at setup (the same amount the liability
+ *     forecast counts) is part of annual pay and the paycheck count;
  *   • no withholding to date, no estimated payments made and no cash already
  *     reserved, so a shortfall or surplus built up earlier in the year never
  *     changes the recurring amount.
@@ -55,6 +62,14 @@ export interface AnnualW4EmployerInput {
   recentActualFedPerPaycheck?: number | null;
   /** "Expected federal withholding per paycheck" saved for the employer. */
   savedFedPerPaycheck?: number | null;
+  /** Pay dates in the year's whole Planner schedule (every status except skipped). */
+  plannerYearPaychecks?: number;
+  /** Gross of those planned paychecks (bonuses excluded). */
+  plannerYearPaycheckGross?: number;
+  /** Federal income tax planned on the year's whole schedule, bonuses and same-date supplemental paychecks included. */
+  plannerYearFedWithholding?: number;
+  /** Earlier-year pay still carried as a setup estimate by the liability forecast (already net of recorded pay). */
+  onboardingHistoricalGross?: number;
   awaitingRecordPaychecks?: number;
   awaitingRecordGross?: number;
 }
@@ -134,35 +149,43 @@ function planEmployer(e: AnnualW4EmployerInput): AnnualW4EmployerPlan {
   const catchupGross = Math.min(recordedGross, pos(e.recordedCatchupGross));
   const current = resolveCurrentExtraW4(e.currentExtraW4PerPaycheck);
 
-  const typicalGross = remainingPaychecks > 0 && remainingGross > 0
-    ? remainingGross / remainingPaychecks
-    : pos(e.recentActualGrossPerPaycheck);
+  const plannerYearPaychecks = Math.floor(pos(e.plannerYearPaychecks));
+  const plannerYearPaycheckGross = pos(e.plannerYearPaycheckGross);
+  const onboardingGross = pos(e.onboardingHistoricalGross);
+
+  // Full-year schedule first, so the typical paycheck does not change as paychecks are recorded.
+  const typicalGross = plannerYearPaychecks > 0 && plannerYearPaycheckGross > 0
+    ? plannerYearPaycheckGross / plannerYearPaychecks
+    : remainingPaychecks > 0 && remainingGross > 0
+      ? remainingGross / remainingPaychecks
+      : pos(e.recentActualGrossPerPaycheck);
   // A lump-sum year-to-date entry stands for an unknown number of paychecks.
   const catchupPaychecks = catchupGross > 0 && typicalGross > 0 ? Math.max(1, Math.round(catchupGross / typicalGross)) : 0;
+  // Same for earlier-year pay still estimated from setup.
+  const onboardingPaychecks = onboardingGross > 0 && typicalGross > 0 ? Math.max(1, Math.round(onboardingGross / typicalGross)) : 0;
 
-  const annualGross = round2(recordedGross + remainingGross);
-  const annualPaychecks = recordedPaychecks + catchupPaychecks + remainingPaychecks;
+  const annualGross = round2(recordedGross + remainingGross + onboardingGross);
+  const annualPaychecks = recordedPaychecks + catchupPaychecks + onboardingPaychecks + remainingPaychecks;
   const hasIncome = annualGross > 0 || annualPaychecks > 0;
 
   let baselinePerPaycheck: number | null = null;
   let baselineSource: AnnualBaselineSource | null = null;
-  if (remainingPaychecks > 0 && remainingGross > 0) {
-    // Already net of Step 4(c): the employer's payroll withholding alone.
-    baselinePerPaycheck = pos(e.expectedNormalWithholding) / remainingPaychecks;
+  if (plannerYearPaychecks > 0) {
+    // The year's whole schedule: unchanged when a paycheck is recorded or the last one passes.
+    baselinePerPaycheck = Math.max(0, pos(e.plannerYearFedWithholding) / plannerYearPaychecks - current);
     baselineSource = "planner";
   } else if (e.savedFedPerPaycheck != null && Number.isFinite(Number(e.savedFedPerPaycheck))) {
     baselinePerPaycheck = Math.max(0, num(e.savedFedPerPaycheck) - current);
     baselineSource = "settings";
-  } else if (e.recentActualFedPerPaycheck != null && recordedPaychecks > 0) {
-    baselinePerPaycheck = Math.max(0, num(e.recentActualFedPerPaycheck) - current);
-    baselineSource = "history";
   }
+  // No fallback to recorded withholding: history would move the recurring amount.
 
   const missing: string[] = [];
   if (hasIncome) {
     if (annualGross <= 0) missing.push("anticipated annual pay");
     if (annualPaychecks <= 0) missing.push(catchupGross > 0 ? "number of paychecks in the year (only a year-to-date total is recorded)" : "pay schedule for the year");
-    if (baselinePerPaycheck == null) missing.push("expected federal withholding per paycheck");
+    if (onboardingGross > 0 && onboardingPaychecks <= 0) missing.push("typical paycheck amount (needed to count paychecks earlier in the year)");
+    if (baselinePerPaycheck == null) missing.push("expected federal withholding per paycheck (planned paychecks for the year or the saved employer amount; recorded paychecks are not used)");
   }
 
   return {
@@ -172,7 +195,7 @@ function planEmployer(e: AnnualW4EmployerInput): AnnualW4EmployerPlan {
     hasIncome,
     annualGross,
     annualPaychecks,
-    paycheckCountEstimated: catchupPaychecks > 0,
+    paycheckCountEstimated: catchupPaychecks > 0 || onboardingPaychecks > 0,
     baselinePerPaycheck: baselinePerPaycheck == null ? null : round2(baselinePerPaycheck),
     baselineSource,
     annualBaselineWithholding: baselinePerPaycheck == null ? 0 : round2(baselinePerPaycheck * annualPaychecks),

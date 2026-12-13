@@ -150,7 +150,7 @@ export interface W4CalculationResult {
 export function useW4Calculation(options?: { taxYear?: number }): W4CalculationResult {
   // Default: the current year (catch-up, paycheck guides). Annual Planning may ask for an upcoming year.
   const taxYear = options?.taxYear ?? currentTaxYear();
-  const { actualEstimate, currentPaceEstimate, forecastEstimate, forecastDebug, actualDebug, currentPaceDebug, isLoading: estimateLoading, inputsFailed, inputsRefreshing, retryInputs } = useTaxEstimate({ taxYear });
+  const { actualEstimate, currentPaceEstimate, forecastEstimate, forecastDebug, actualDebug, currentPaceDebug, onboardingForecast, isLoading: estimateLoading, inputsFailed, inputsRefreshing, retryInputs } = useTaxEstimate({ taxYear });
   const settledRef = useRef<W4CalculationResult | null>(null);
   const { data: settings, isLoading: settingsLoading } = useTaxSettings();
   const updateSettings = useUpdateTaxSettings();
@@ -311,6 +311,53 @@ export function useW4Calculation(options?: { taxYear?: number }): W4CalculationR
         });
       }
 
+      // ── Annual Planning only; the catch-up totals above are left as they are. ──
+      const fedOf = (p: (typeof allProjected)[number]) => getFederalIncomeTaxWithheld({
+        taxes_withheld: p.taxesWithheld,
+        federal_withholding: p.federalWithholding,
+        ss_withholding: p.ssWithholding,
+        medicare_withholding: p.medicareWithholding,
+      });
+      const sigOf = (p: (typeof allProjected)[number]) =>
+        `${p.date}|${Math.round(Number(p.grossAmount || 0) * 100)}|${Math.round(fedOf(p) * 100)}`;
+      // A second, different paycheck on a pay date (for example supplemental
+      // pay) that the loop above skipped. An identical copy stays skipped.
+      let annualExtraRemainingGross = 0;
+      {
+        const dates = new Set<string>();
+        const sigs = new Set<string>();
+        for (const p of remainingOccurrences) {
+          if (!includedSet.has(p.streamId) || p.type !== "paycheck") continue;
+          const sig = sigOf(p);
+          if (!dates.has(p.date)) { dates.add(p.date); sigs.add(sig); continue; }
+          if (sigs.has(sig)) continue;
+          sigs.add(sig);
+          annualExtraRemainingGross += Number(p.grossAmount || 0);
+        }
+      }
+      // The year's whole schedule, whatever has since been recorded: planned
+      // values stay on completed occurrences, so this does not move with history.
+      let plannerYearPaychecks = 0;
+      let plannerYearPaycheckGross = 0;
+      let plannerYearFedWithholding = 0;
+      {
+        const dates = new Set<string>();
+        const sigs = new Set<string>();
+        for (const p of allProjected) {
+          if (!includedSet.has(p.streamId)) continue;
+          const state = classifyPlannerOccurrence(p, taxYear);
+          if (state === "skipped" || state === "outside_year") continue;
+          if (p.type === "paycheck") {
+            const sig = sigOf(p);
+            if (dates.has(p.date) && sigs.has(sig)) continue;
+            sigs.add(sig);
+            if (!dates.has(p.date)) { dates.add(p.date); plannerYearPaychecks += 1; }
+            plannerYearPaycheckGross += Number(p.grossAmount || 0);
+          }
+          plannerYearFedWithholding += fedOf(p);
+        }
+      }
+
       // Planned paychecks that are neither remaining nor completed: received
       // and awaiting confirmation (already counted through the recorded
       // paycheck) vs. date passed with nothing recorded (counted nowhere yet).
@@ -344,6 +391,10 @@ export function useW4Calculation(options?: { taxYear?: number }): W4CalculationR
 
       return {
         unresolvedOccurrences,
+        annualExtraRemainingGross,
+        plannerYearPaychecks,
+        plannerYearPaycheckGross,
+        plannerYearFedWithholding,
         awaitingRecordPaychecks,
         awaitingRecordGross,
         receivedUnconfirmedPaychecks,
@@ -483,6 +534,18 @@ export function useW4Calculation(options?: { taxYear?: number }): W4CalculationR
     }
     return map;
   }, [incomeEntries, taxYear]);
+
+  // Earlier-year W-2 pay the liability forecast still carries as a setup
+  // estimate. Already reduced by recorded pay, so actuals are not counted twice.
+  const onboardingGrossByEmployerKey = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const row of onboardingForecast || []) {
+      if (row.bucket !== "w2" || !(row.historical > 0)) continue;
+      const key = `emp:${normalizeEmployerName(row.companyName)}|w2`;
+      map.set(key, (map.get(key) || 0) + row.historical);
+    }
+    return map;
+  }, [onboardingForecast]);
 
   const effectiveRows = useMemo(() => {
     return sourceRows.map((r) => {
@@ -627,9 +690,14 @@ export function useW4Calculation(options?: { taxYear?: number }): W4CalculationR
         recordedGross: ytd.gross,
         recordedCatchupGross: ytd.catchupGross,
         savedFedPerPaycheckSetting: settings?.expectedFederalWithholdingPerPaycheck ?? null,
+        // Remaining gross including a distinct same-date paycheck, scaled like `remainingGross`.
+        annualRemainingGross: remainingGross + (savedAnnualGross == null && !isYtdFallback
+          ? (Number((r as any).annualExtraRemainingGross) || 0) * (detectedPaychecks > 0 ? remainingPaychecks / detectedPaychecks : 1)
+          : 0),
+        onboardingHistoricalGross: onboardingGrossByEmployerKey.get(lookupKey) || 0,
       };
     });
-  }, [sourceRows, companyByEmployerKey, ytdByEmployerKey, closureLookup, taxYear]);
+  }, [sourceRows, companyByEmployerKey, ytdByEmployerKey, onboardingGrossByEmployerKey, closureLookup, taxYear]);
 
   const totalRemainingW2Gross = effectiveRows.reduce((s, r) => s + r.remainingGross, 0);
 
@@ -814,8 +882,12 @@ export function useW4Calculation(options?: { taxYear?: number }): W4CalculationR
         company: r.company,
         companyId: r.companyId ?? null,
         remainingPaychecks: r.remainingPaychecks,
-        remainingGross: r.remainingGross,
+        remainingGross: r.annualRemainingGross ?? r.remainingGross,
         expectedNormalWithholding: r.expectedNormalWithholding,
+        plannerYearPaychecks: r.plannerYearPaychecks,
+        plannerYearPaycheckGross: r.plannerYearPaycheckGross,
+        plannerYearFedWithholding: r.plannerYearFedWithholding,
+        onboardingHistoricalGross: r.onboardingHistoricalGross,
         currentExtraW4PerPaycheck: r.currentExtraW4PerPaycheck,
         recordedPaychecks: r.recordedPaychecks,
         recordedGross: r.recordedGross,
