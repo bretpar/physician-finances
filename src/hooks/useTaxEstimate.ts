@@ -4,7 +4,7 @@ import { applySameYearRefunds } from "@/lib/signedExpense";
 import { paycheckSection125 } from "@/lib/w2PayrollTax";
 import { computeAdditionalMedicareWithholding, type EmployerMedicareWages } from "@/lib/additionalMedicare";
 import { reconcileAnnualPayrollTax, type AnnualPayrollTaxReconciliation, type PayrollEmployerBaseline, type PlannedPayrollPaycheck } from "@/lib/annualPayrollTax";
-import { fsaConfigsByStream } from "@/hooks/useProjectedIncome";
+import { fsaConfigsByStream, healthcarePretaxByStream } from "@/hooks/useProjectedIncome";
 import { employerMatchFormulaByStream } from "@/lib/employerMatchPaycheck";
 import { readEmployerContributionFormula } from "@/lib/employerContributionFormula";
 import type { FilingStatus } from "@/lib/taxBrackets";
@@ -1180,6 +1180,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
             employerMatchFormulaByStream(streams || [], companies),
             fsaConfigsByStream(streams || [], companies),
             explicitTaxYear,
+            healthcarePretaxByStream(streams || [], companies),
           ),
       );
       const projTotals = getProjectedTotals(projectedPaychecks, streams || [], companies || []);

@@ -5,17 +5,11 @@
  * (including months with three biweekly paychecks).
  */
 import { addDays, addWeeks, addMonths, parseISO, format } from "date-fns";
+import { nextRecurringPayDate } from "../../supabase/functions/_shared/payrollTaxCore";
 
+/** The single recurrence rule, shared with the scheduled conversion job. */
 export function nextPayDate(current: Date, frequency: string, customDays?: number | null): Date {
-  switch (frequency) {
-    case "weekly": return addWeeks(current, 1);
-    case "biweekly": return addWeeks(current, 2);
-    case "monthly": return addMonths(current, 1);
-    case "quarterly": return addMonths(current, 3);
-    case "annual": return addMonths(current, 12);
-    case "custom": return addDays(current, customDays || 14);
-    default: return addWeeks(current, 2);
-  }
+  return nextRecurringPayDate(current, frequency, customDays);
 }
 
 export interface PaySchedule {

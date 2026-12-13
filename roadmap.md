@@ -98,4 +98,13 @@
 - [x] Shared annual financial preview builder (per paycheck, month, company, year; non-W-2 revenue, expenses, profit, reserves).
 - [x] 11 focused tests passed; typecheck clean. No browser QA, no publishing.
 - [ ] Deploy `planner-convert-daily` with the rollover window — waits on explicit authorization.
-- [ ] Phase 4/5: apply the Social Security ceiling to Planner rows and conversion; use the excess credit in W-4 and reserve recommendations.
+- [ ] Phase 5: use the anticipated excess Social Security credit in W-4 and reserve recommendations.
+
+
+# Phase 3 — financial calculation consistency (Dec 12)
+- [x] One dated payroll walk (`supabase/functions/_shared/payrollTaxCore.ts`) for Planner paychecks, annual preview, manual/in-app conversion and the scheduled job; each employer counts its own Social Security wages (shared across that employer's schedules, spouses separate); excess is a per-taxpayer return credit.
+- [x] Pay changes recalculate automatic Social Security / Medicare ($5,000 → $6,000 = $372 / $87).
+- [x] One recurrence rule for Planner and scheduled job (Jan 31 monthly → Feb 28, Mar 28).
+- [x] Planner company and year totals from the selected year's dated paychecks (27 × $10,000 = $270,000; twelve × $6,000 = $72,000); confirmed recorded paychecks replace projections.
+- [x] 20 focused tests pass; typecheck and function check clean.
+- [ ] Deploy `planner-convert-daily` (shared walk, recurrence rule, rollover window) — waits on explicit authorization.

@@ -17,7 +17,7 @@
  * Pure and read-only.
  */
 import type { FilingStatus } from "./taxBrackets";
-import { getProjectedTotals, type ProjectedPaycheck, type ProjectedIncomeStream, type ProjectedMatchStatus } from "@/hooks/useProjectedIncome";
+import { getProjectedTotals, applyPlannedPayrollTax, plannerEmployerKey, type ProjectedPaycheck, type ProjectedIncomeStream, type ProjectedMatchStatus, type MatchableIncomeEntry, type PlannerConversionRef } from "@/hooks/useProjectedIncome";
 import { normalizeFilingType } from "./filingTypes";
 import { isBusinessIncomeType } from "./ledgerRouting";
 import { deriveOtherPreTax } from "./plannerOccurrenceLedger";
@@ -80,6 +80,8 @@ export interface PreviewPaycheckRow extends PreviewAmounts {
   additionalMedicareApplied: boolean;
   /** The deferral was reduced by the shared annual limit. */
   deferralLimitApplied: boolean;
+  /** Amounts come from the confirmed recorded paycheck that replaced this projection. */
+  recorded: boolean;
 }
 
 export interface PreviewCompanyRow extends PreviewAmounts {
@@ -137,7 +139,7 @@ function add(into: PreviewAmounts, row: PreviewAmounts) {
 
 /** Same employer key everywhere: saved company id, else the normalized name. */
 export function previewEmployerKey(sourceId: unknown, name: unknown): string {
-  return String(sourceId || `name::${String(name || "unknown").trim().toLowerCase()}`);
+  return plannerEmployerKey(sourceId, name);
 }
 
 export function buildAnnualFinancialPreview(input: {
@@ -149,6 +151,13 @@ export function buildAnnualFinancialPreview(input: {
   companies?: ReadonlyArray<PreviewCompany>;
   /** Recorded year-to-date wages per employer, so ceilings continue from actuals. */
   employerBaselines?: ReadonlyArray<PayrollEmployerBaseline>;
+  /**
+   * Recorded income and Planner conversion links. With these, an occurrence
+   * already recorded and confirmed shows the recorded paycheck's amounts in
+   * place of its projection (counted once, never both).
+   */
+  incomeEntries?: ReadonlyArray<MatchableIncomeEntry>;
+  conversions?: ReadonlyArray<PlannerConversionRef>;
   /** Occurrence states to include. Default: only still-planned ("active") — recorded income is never repeated. */
   includeStatuses?: ReadonlyArray<ProjectedMatchStatus>;
   selfEmploymentBase?: number;
@@ -161,9 +170,29 @@ export function buildAnnualFinancialPreview(input: {
   const statuses = new Set<ProjectedMatchStatus>(input.includeStatuses ?? ["active"]);
   const yearPrefix = `${input.taxYear}-`;
 
-  const included = input.paychecks
+  // Occurrences arrive priced by the shared payroll walk (the Planner's own
+  // generator). A hand-built set is priced here by the same function.
+  const priced = applyPlannedPayrollTax(
+    [...input.paychecks], streams,
+    (input.employerBaselines ?? []).length > 0 ? undefined : input.incomeEntries,
+  );
+  const included = priced
     .filter((p) => statuses.has(p.matchStatus) && !p.isSkipped && p.date.startsWith(yearPrefix))
     .map((p, i) => ({ p, id: `${p.streamId}:${p.bonusEventId ?? ""}:${p.date}:${i}` }));
+
+  // Confirmed recorded paycheck behind an occurrence, when there is one.
+  const entryById = new Map((input.incomeEntries ?? []).map((e) => [e.id, e] as const));
+  const conversionEntry = new Map<string, string>();
+  for (const c of input.conversions ?? []) {
+    if (c.status !== "converted" || !c.income_entry_id) continue;
+    conversionEntry.set(c.bonus_event_id ? `bonus:${c.bonus_event_id}` : `${c.stream_id}:${c.occurrence_date}`, c.income_entry_id);
+  }
+  const recordedFor = (p: ProjectedPaycheck): Record<string, any> | null => {
+    if (p.matchStatus !== "matched" && p.matchStatus !== "converted") return null;
+    const id = p.matchedIncomeId ?? conversionEntry.get(p.bonusEventId ? `bonus:${p.bonusEventId}` : `${p.streamId}:${p.date}`);
+    const entry = id ? entryById.get(id) : undefined;
+    return entry && !isProvisionalPayroll(entry as any) ? entry : null;
+  };
 
   const describe = (p: ProjectedPaycheck) => {
     const stream = streamById.get(p.streamId);
@@ -193,10 +222,16 @@ export function buildAnnualFinancialPreview(input: {
     taxYear: input.taxYear,
     filingStatus: input.filingStatus,
     employers: [...baselines.values()],
-    paychecks: described.filter(({ d }) => d.kind === "w2").map(({ p, id, d }) => ({
+    // Same wages and saved amounts the shared walk priced, so the employer and
+    // taxpayer summary equals the sum of the paychecks shown. Recorded
+    // paychecks are history: they belong in `employerBaselines`.
+    paychecks: described.filter(({ p, d }) => d.kind === "w2" && !recordedFor(p)).map(({ p, id, d }) => ({
       id, date: p.date, employerKey: d.key,
-      ficaWages: Math.max(0, n(p.grossAmount) - d.totals.section125Deductions),
+      ficaWages: p.payrollTax?.ficaWages ?? Math.max(0, n(p.grossAmount) - d.totals.section125Deductions),
       employeeDeferral: n(p.retirement401k),
+      savedSocialSecurity: p.payrollTax ? p.payrollTax.savedSocialSecurity : n(p.ssWithholding),
+      savedMedicare: p.payrollTax ? p.payrollTax.savedMedicare : n(p.medicareWithholding),
+      fixed: p.payrollTax ? p.payrollTax.fixed : true,
     })),
     selfEmploymentBase: input.selfEmploymentBase,
     employeeDeferralLimit: input.employeeDeferralLimit,
@@ -204,37 +239,28 @@ export function buildAnnualFinancialPreview(input: {
   const reconciled = new Map(payrollTax.paychecks.map((r) => [r.id, r] as const));
 
   const rows: PreviewPaycheckRow[] = described.map(({ p, id, d }) => {
-    const gross = n(p.grossAmount);
-    // A paycheck the user edited by hand keeps its own amounts.
-    const automatic = !p.isModified && !p.hasDetailedBreakdown;
+    const actual = recordedFor(p);
+    const gross = actual ? n(actual.paycheck_amount) : n(p.grossAmount);
     const r = reconciled.get(id);
-    const savedSs = n(p.ssWithholding);
-    const savedMedicare = n(p.medicareWithholding);
-    let socialSecurity = savedSs;
-    let medicare = savedMedicare;
-    let employeeRetirement = n(p.retirement401k);
-    let deposit = n(p.netAmount);
-    let ceiling = false, addl = false, deferral = false;
-    if (d.kind === "w2" && automatic && r) {
-      if (savedSs > 0 && r.socialSecurityCeilingReached && r.socialSecurity < savedSs) {
-        socialSecurity = r.socialSecurity;
-        deposit += savedSs - socialSecurity;
-        ceiling = true;
-      }
-      if (savedMedicare > 0 && r.additionalMedicare > 0) {
-        medicare = savedMedicare + r.additionalMedicare;
-        deposit -= r.additionalMedicare;
-        addl = true;
-      }
-      if (r.employeeDeferral < employeeRetirement) {
-        deposit += employeeRetirement - r.employeeDeferral;
-        employeeRetirement = r.employeeDeferral;
-        deferral = true;
-      }
+    // Social Security, Medicare and take-home pay are the occurrence's own
+    // figures from the shared payroll walk; nothing is recalculated here.
+    const socialSecurity = actual ? n(actual.ss_withholding) : n(p.ssWithholding);
+    const medicare = actual ? n(actual.medicare_withholding) : n(p.medicareWithholding);
+    let employeeRetirement = actual ? n(actual.retirement_401k) : n(p.retirement401k);
+    let deposit = actual ? n(actual.deposited_amount) : n(p.netAmount);
+    const ceiling = !actual && !!p.payrollTax?.socialSecurityCeilingApplied;
+    const addl = !actual && n(p.payrollTax?.additionalMedicare) > 0;
+    let deferral = false;
+    if (!actual && d.kind === "w2" && r && !p.isModified && !p.hasDetailedBreakdown && r.employeeDeferral < employeeRetirement) {
+      deposit += employeeRetirement - r.employeeDeferral;
+      employeeRetirement = r.employeeDeferral;
+      deferral = true;
     }
-    const otherPreTax = p.hasDetailedBreakdown
-      ? deriveOtherPreTax(n(p.preTaxDeductions), n(p.healthcareDeduction), n(p.hsaContribution))
-      : n(p.preTaxDeductions);
+    const otherPreTax = actual
+      ? n(actual.pre_tax_deductions)
+      : p.hasDetailedBreakdown
+        ? deriveOtherPreTax(n(p.preTaxDeductions), n(p.healthcareDeduction), n(p.hsaContribution))
+        : n(p.preTaxDeductions);
     const business = d.kind === "business";
     const expenses = business ? d.totals.forecastBusinessExpenses : 0;
     const flatPct = d.company?.defaultSetasideMethod === "flat_percentage" ? n(d.company.defaultSetasidePct) : 0;
@@ -251,15 +277,16 @@ export function buildAnnualFinancialPreview(input: {
       socialSecurityCeilingApplied: ceiling,
       additionalMedicareApplied: addl,
       deferralLimitApplied: deferral,
+      recorded: !!actual,
       paycheckCount: 1,
       grossCompensation: business ? 0 : cents(gross),
-      federalWithholding: cents(d.totals.federalWithheld),
-      stateWithholding: cents(d.totals.stateWithheld),
+      federalWithholding: cents(actual ? n(actual.federal_withholding) : d.totals.federalWithheld),
+      stateWithholding: cents(actual ? n(actual.state_withholding) : d.totals.stateWithheld),
       socialSecurity: cents(socialSecurity),
       medicare: cents(medicare),
       employeeRetirement: cents(employeeRetirement),
-      employerRetirement: cents(n(p.employerRetirementContribution)),
-      payrollDeductions: cents(otherPreTax + n(p.healthcareDeduction) + n(p.hsaContribution)),
+      employerRetirement: cents(actual ? n(actual.employer_retirement_contribution) : n(p.employerRetirementContribution)),
+      payrollDeductions: cents(otherPreTax + (actual ? n(actual.healthcare_deduction) + n(actual.hsa_contribution) : n(p.healthcareDeduction) + n(p.hsaContribution))),
       expectedDeposits: cents(deposit),
       businessRevenue: business ? cents(gross) : 0,
       businessExpenses: cents(expenses),

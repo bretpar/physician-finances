@@ -3,11 +3,15 @@ import {
   planFromAnnualCompensation, planFromGrossPerPaycheck, planFromPreviousPaycheck, isRepresentativePaycheck,
   type PaycheckPlanDraft, type PaycheckPlanMethod, type PlanFieldSpecs,
 } from "@/lib/paycheckPlanMethods";
+import { parseISO } from "date-fns";
 import { PayrollLimitsNote } from "@/components/tax/PayrollLimitsNote";
+import { buildAnnualFinancialPreview } from "@/lib/annualFinancialPreview";
+import { firstPayDateOnOrAfter, payDatesInYear } from "@/lib/paySchedule";
+import { rescaleAutomaticPayrollTax } from "@/lib/paycheckPlanMethods";
 import { InvestmentIncompleteNotice } from "@/components/tax/InvestmentIncompleteNotice";
 import { FSA_KINDS, FSA_LABELS, fsaTotal, readPlannerFsa, plannerFsaNotes, projectFsa, readFsaConfigs, type FsaKind } from "@/lib/fsaDeductions";
 import { employerMatchFormulaByStream, isW2CompanyType, plannerEmployerInput, plannerEmployerNotes } from "@/lib/employerMatchPaycheck";
-import { fsaConfigsByStream } from "@/hooks/useProjectedIncome";
+import { fsaConfigsByStream, healthcarePretaxByStream } from "@/hooks/useProjectedIncome";
 import { buildTotalFederalPayrollTaxes } from "@/lib/federalWithholding";
 import { Info } from "lucide-react";
 import { useState, useMemo, useEffect, useRef } from "react";
@@ -585,10 +589,32 @@ export default function ProjectedIncome() {
   const projectedPaychecks = useMemo(() => {
     if (!streams || !bonuses) return [];
     return generateYearScopedProjectedPaychecks(streams, bonuses, incomeEntriesForMatching, overrides || [], plannerConversions || [], businessTxsForMatching,
-      employerRetirementReducesByStream(streams, companies), closureLookup, employerMatchFormulaByStream(streams, companies), fsaConfigsByStream(streams, companies), planYear);
+      employerRetirementReducesByStream(streams, companies), closureLookup, employerMatchFormulaByStream(streams, companies), fsaConfigsByStream(streams, companies), planYear, healthcarePretaxByStream(streams, companies));
   }, [streams, bonuses, incomeEntriesForMatching, overrides, plannerConversions, businessTxsForMatching, companies, closureLookup, planYear]);
 
   const projectedTotals = useMemo(() => getProjectedTotals(projectedPaychecks, streams || []), [projectedPaychecks, streams]);
+
+  // Company and annual totals come from the selected year's dated paychecks in
+  // the shared annual preview (confirmed recorded paychecks replace their
+  // projections) — never from pay frequency × amount.
+  const yearGrossByStream = useMemo(() => {
+    const out: Record<string, number> = {};
+    if (!streams) return out;
+    const preview = buildAnnualFinancialPreview({
+      taxYear: planYear,
+      filingStatus: ((taxSettings as any)?.filingStatus || "single") as any,
+      paychecks: projectedPaychecks,
+      streams,
+      companies: companies as any,
+      includeStatuses: ["active", "past_due", "suggested", "matched", "converted"],
+      incomeEntries: incomeEntriesForMatching as any,
+      conversions: (plannerConversions || []) as any,
+    });
+    for (const row of preview.paychecks) {
+      out[row.streamId] = Math.round(((out[row.streamId] || 0) + row.grossCompensation + row.businessRevenue) * 100) / 100;
+    }
+    return out;
+  }, [streams, projectedPaychecks, companies, planYear, taxSettings, incomeEntriesForMatching, plannerConversions]);
 
   // Same source breakdown that supplies the shared forecast, never raw ledger
   // mirrors or a separate annual target calculation.
@@ -1141,6 +1167,9 @@ export default function ProjectedIncome() {
     };
 
     const editedStream = editingId ? (streams || []).find((st) => st.id === editingId) : undefined;
+    // A pay change keeps automatic Social Security / Medicare in step with the
+    // new wages; amounts the user typed are left alone.
+    if (editedStream) Object.assign(payload, rescaleAutomaticPayrollTax(editedStream, payload));
     if (editedStream && effectiveFrom && !isOneTime) {
       // Change from a date: earlier paychecks keep the saved schedule.
       changeStreamFromDate.mutate({ stream: editedStream, effectiveDate: effectiveFrom, next: payload }, { onSuccess: resetForm });
@@ -1339,8 +1368,10 @@ export default function ProjectedIncome() {
         hsaContribution: entry.hsaContribution,
         federalWithholding: Number(detail?.federalWithholding ?? stream?.federal_withholding ?? 0),
         stateWithholding: Number(detail?.stateWithholding ?? stream?.state_withholding ?? 0),
-        ssWithholding: Number(detail?.ssWithholding ?? stream?.ss_withholding ?? 0),
-        medicareWithholding: Number(detail?.medicareWithholding ?? stream?.medicare_withholding ?? 0),
+        // The occurrence's own Social Security / Medicare from the shared payroll
+        // walk (annual limits applied) — the same figures the Planner shows.
+        ssWithholding: Number(entry.ssWithholding ?? detail?.ssWithholding ?? stream?.ss_withholding ?? 0),
+        medicareWithholding: Number(entry.medicareWithholding ?? detail?.medicareWithholding ?? stream?.medicare_withholding ?? 0),
         additionalTaxReserve: Number(detail?.additionalTaxReserve ?? stream?.additional_tax_reserve ?? 0),
         isBonus: entry.type === "bonus",
 
@@ -2044,6 +2075,8 @@ export default function ProjectedIncome() {
                   streams={activeStreams}
                   onEdit={startEdit}
                   onDelete={setDeleteConfirm}
+                  yearGrossByStream={yearGrossByStream}
+                  planYear={planYear}
                 />
               </div>
             )}
@@ -2060,6 +2093,8 @@ export default function ProjectedIncome() {
                   onEdit={startEdit}
                   onDelete={setDeleteConfirm}
                   expired
+                  yearGrossByStream={yearGrossByStream}
+                  planYear={planYear}
                 />
               </div>
             )}
@@ -2580,22 +2615,15 @@ export default function ProjectedIncome() {
 
                   {(() => {
                     if (!isBusinessSubtype) return null;
-                    const periodsPerYear = (() => {
-                      switch (form.pay_frequency) {
-                        case "weekly": return 52;
-                        case "biweekly": return 26;
-                        case "semimonthly": return 24;
-                        case "monthly": return 12;
-                        case "quarterly": return 4;
-                        case "annual": return 1;
-                        case "single": return 1;
-                        case "custom": {
-                          const d = num(form.custom_interval_days);
-                          return d > 0 ? Math.max(1, Math.round(365 / d)) : 0;
-                        }
-                        default: return 0;
-                      }
-                    })();
+                    // Real pay dates in the selected year, not a nominal count.
+                    const periodsPerYear = /^\d{4}-\d{2}-\d{2}$/.test(form.start_date)
+                      ? payDatesInYear({
+                          start_date: form.start_date,
+                          end_date: form.end_date || null,
+                          pay_frequency: form.pay_frequency,
+                          custom_interval_days: form.pay_frequency === "custom" ? num(form.custom_interval_days) : null,
+                        }, planYear).length
+                      : 0;
                     const perPeriod = Math.max(0, num(form.forecast_expense_per_period));
                     const annualized = periodsPerYear > 0 ? perPeriod * periodsPerYear : 0;
                     return (
@@ -2614,7 +2642,7 @@ export default function ProjectedIncome() {
                           <p className="text-[11px] text-muted-foreground leading-snug">
                             Estimated overhead reduces projected business profit before SE tax. Leave at 0 to forecast gross receipts only. Actual expense transactions are always counted separately.
                             {!isOneTime && annualized > 0 && (
-                              <> <span className="font-medium text-foreground">≈ {fmtFull(annualized)} / yr</span> at {periodsPerYear}× per year.</>
+                              <> <span className="font-medium text-foreground">≈ {fmtFull(annualized)}</span> across {periodsPerYear} pay dates in {planYear}.</>
                             )}
                           </p>
                         </div>
@@ -3294,11 +3322,16 @@ function CompanyAccordion({
   onEdit,
   onDelete,
   expired,
+  yearGrossByStream,
+  planYear,
 }: {
   streams: ProjectedIncomeStream[];
   onEdit: (s: ProjectedIncomeStream) => void;
   onDelete: (id: string) => void;
   expired?: boolean;
+  /** streamId → gross of that schedule's dated paychecks in the selected year. */
+  yearGrossByStream: Record<string, number>;
+  planYear: number;
 }) {
   const { companies } = useCompanies();
 
@@ -3329,68 +3362,19 @@ function CompanyAccordion({
     return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
   }, [streams]);
 
-  const annualMultiplier = (s: ProjectedIncomeStream) => {
-    switch (s.pay_frequency) {
-      case "weekly": return 52;
-      case "biweekly": return 26;
-      case "monthly": return 12;
-      case "custom": return Math.floor(365 / (s.custom_interval_days || 14));
-      case "single": return 1;
-      default: return 26;
-    }
-  };
-
+  // Next pay date on the schedule's own cadence — the same rule the Planner
+  // and the scheduled conversion use (a Jan 31 monthly schedule pays Feb 28).
   const nextExpectedDate = (s: ProjectedIncomeStream): Date | null => {
-    if (s.pay_frequency === "single") {
-      const d = new Date(s.start_date);
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      return d >= today ? d : null;
-    }
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const end = s.end_date ? new Date(s.end_date) : null;
-    if (end && end < today) return null;
-
-    let current = new Date(s.start_date);
-    current.setHours(0, 0, 0, 0);
-    if (current >= today) return current;
-
-    const addDays = (d: Date, days: number) => {
-      const r = new Date(d);
-      r.setDate(r.getDate() + days);
-      return r;
-    };
-    const addWeeks = (d: Date, w: number) => addDays(d, w * 7);
-    const addMonths = (d: Date, m: number) => {
-      const r = new Date(d);
-      r.setMonth(r.getMonth() + m);
-      return r;
-    };
-
-    while (current < today) {
-      switch (s.pay_frequency) {
-        case "weekly": current = addWeeks(current, 1); break;
-        case "biweekly": current = addWeeks(current, 2); break;
-        case "monthly": current = addMonths(current, 1); break;
-        case "custom": current = addDays(current, s.custom_interval_days || 14); break;
-        default: current = addWeeks(current, 2);
-      }
-      if (end && current > end) return null;
-    }
-    return current;
+    const next = firstPayDateOnOrAfter(s, getTodayLocalDateString());
+    return next ? parseISO(next) : null;
   };
 
   return (
     <Accordion type="multiple" className="space-y-2">
       {grouped.map(([company, companyStreams]) => {
-        const monthlyTotal = companyStreams.reduce((sum, s) => {
-          const annual = s.paycheck_amount * annualMultiplier(s);
-          return sum + annual / 12;
-        }, 0);
-        const annualTotal = companyStreams.reduce((sum, s) => {
-          return sum + s.paycheck_amount * annualMultiplier(s);
-        }, 0);
+        // The selected year's actual dated paychecks for this company.
+        const annualTotal = companyStreams.reduce((sum, s) => sum + (yearGrossByStream[s.id] || 0), 0);
+        const monthlyTotal = annualTotal / 12;
 
         return (
           <AccordionItem
@@ -3407,8 +3391,8 @@ function CompanyAccordion({
                   </Badge>
                 </div>
                 <div className="flex items-center gap-3 text-xs text-muted-foreground sm:ml-auto shrink-0">
-                  <span>Mo: <span className="font-medium text-foreground">{fmt(monthlyTotal)}</span></span>
-                  <span>Yr: <span className="font-medium text-foreground">{fmt(annualTotal)}</span></span>
+                  <span>Avg/mo: <span className="font-medium text-foreground">{fmt(monthlyTotal)}</span></span>
+                  <span>{planYear}: <span className="font-medium text-foreground">{fmt(annualTotal)}</span></span>
                 </div>
               </div>
             </AccordionTrigger>

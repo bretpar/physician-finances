@@ -27,8 +27,7 @@ import {
   type ProjectedPaycheck,
   upsertBusinessIncomeMirror,
   employerRetirementReducesByStream,
-  fsaConfigsByStream,
-} from "@/hooks/useProjectedIncome";
+  fsaConfigsByStream, healthcarePretaxByStream } from "@/hooks/useProjectedIncome";
 import { toCanonicalIncomeType } from "@/lib/filingTypes";
 import { getTodayLocalDateString } from "@/lib/localDate";
 import { buildOccurrenceLedgerFields } from "@/lib/plannerOccurrenceLedger";
@@ -473,6 +472,7 @@ export async function runPlannerConversionForCurrentUser(): Promise<ConversionRu
     undefined,
     fsaConfigsByStream(streams, projectionCompanies),
     year,
+    healthcarePretaxByStream(streams, projectionCompanies),
   );
   // Year rollover: a late-December paycheck that was still unprocessed when
   // the year changed stays eligible for a short window instead of being lost.

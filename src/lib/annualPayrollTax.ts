@@ -19,6 +19,7 @@
  */
 import { getTaxYearConfig, type FilingStatus } from "./taxBrackets";
 import { getEmployeeDeferralLimit } from "./retirementContributionRoom";
+import { walkPayrollTax } from "../../supabase/functions/_shared/payrollTaxCore";
 import {
   computeAdditionalMedicareTax,
   ADDITIONAL_MEDICARE_TAX_RATE,
@@ -58,6 +59,11 @@ export interface PlannedPayrollPaycheck {
   ficaWages: number;
   /** Planned employee deferral on this paycheck. */
   employeeDeferral?: number;
+  /** Saved per-paycheck Social Security / regular Medicare. Omitted = estimated from wages. */
+  savedSocialSecurity?: number | null;
+  savedMedicare?: number | null;
+  /** Amounts entered for this one paycheck: kept exactly; wages still count toward the limits. */
+  fixed?: boolean;
 }
 
 export interface ReconciledPaycheck {
@@ -143,85 +149,46 @@ export function reconcileAnnualPayrollTax(input: {
   const wageBase = pos(getTaxYearConfig(input.taxYear).ssWageBase);
   const maximum = cents(wageBase * EMPLOYEE_SOCIAL_SECURITY_RATE);
 
-  type EmployerState = EmployerPayrollSummary & { ssWagesSoFar: number; wagesSoFar: number; plannedSsWages: number };
-  const employers = new Map<string, EmployerState>();
-  const employer = (key: string): EmployerState => {
-    let e = employers.get(key);
-    if (!e) {
-      e = {
-        key, taxpayer: "primary", wages: 0, socialSecurityWages: 0,
-        actualSocialSecurityWithheld: 0, projectedSocialSecurityWithheld: 0, socialSecurityWithheld: 0,
-        socialSecurityStopsOn: null, medicareWithheld: 0, additionalMedicareWithheld: 0,
-        ssWagesSoFar: 0, wagesSoFar: 0, plannedSsWages: 0,
-      };
-      employers.set(key, e);
-    }
-    return e;
-  };
-
   const deferred: Record<Taxpayer, number> = { primary: 0, spouse: 0 };
   const dropped: Record<Taxpayer, number> = { primary: 0, spouse: 0 };
   const limitReachedOn: Record<Taxpayer, string | null> = { primary: null, spouse: null };
   const limitFor = (t: Taxpayer) => pos(input.employeeDeferralLimit?.[t] ?? getEmployeeDeferralLimit(input.taxYear));
 
+  const meta = new Map<string, { name?: string; taxpayer: Taxpayer }>();
   for (const b of input.employers ?? []) {
-    const e = employer(b.key);
-    e.name = b.name ?? e.name;
-    e.taxpayer = b.taxpayer === "spouse" ? "spouse" : "primary";
-    const wages = pos(b.actualWages);
-    e.wagesSoFar += wages;
-    e.ssWagesSoFar = Math.min(wageBase, e.ssWagesSoFar + wages);
-    // An employer may not keep more than the annual maximum; anything above
-    // it is that employer's error to refund, not a return credit.
-    e.actualSocialSecurityWithheld = Math.min(maximum, e.actualSocialSecurityWithheld + pos(b.actualSocialSecurityWithheld));
-    deferred[e.taxpayer] += pos(b.actualEmployeeDeferrals);
+    const taxpayer: Taxpayer = b.taxpayer === "spouse" ? "spouse" : "primary";
+    meta.set(b.key, { name: b.name ?? meta.get(b.key)?.name, taxpayer });
+    deferred[taxpayer] += pos(b.actualEmployeeDeferrals);
   }
+  const taxpayerOf = (key: string): Taxpayer => meta.get(key)?.taxpayer ?? "primary";
 
-  const ordered = [...input.paychecks].sort((a, b) => a.date.localeCompare(b.date));
-  const paychecks: ReconciledPaycheck[] = [];
-  for (const p of ordered) {
-    const e = employer(p.employerKey);
-    const wages = pos(p.ficaWages);
-    const ssWages = Math.min(wages, Math.max(0, wageBase - e.ssWagesSoFar));
-    // Never push one employer past the annual maximum it may withhold.
-    // Cumulative rounding: planned withholding always sums to 6.2% of planned wages.
-    const ss = Math.max(0, Math.min(
-      cents((e.plannedSsWages + ssWages) * EMPLOYEE_SOCIAL_SECURITY_RATE) - e.projectedSocialSecurityWithheld,
-      cents(maximum - e.actualSocialSecurityWithheld - e.projectedSocialSecurityWithheld),
-    ));
-    e.plannedSsWages += ssWages;
-    const overBefore = Math.max(0, e.wagesSoFar - EMPLOYER_ADDITIONAL_MEDICARE_WITHHOLDING_THRESHOLD);
-    const overAfter = Math.max(0, e.wagesSoFar + wages - EMPLOYER_ADDITIONAL_MEDICARE_WITHHOLDING_THRESHOLD);
-    const additionalMedicare = cents(cents(overAfter * ADDITIONAL_MEDICARE_TAX_RATE) - cents(overBefore * ADDITIONAL_MEDICARE_TAX_RATE));
-    const medicare = cents(wages * REGULAR_MEDICARE_TAX_RATE);
+  // The one dated walk shared with the Planner and the scheduled conversion job.
+  const walk = walkPayrollTax({
+    wageBase,
+    employers: (input.employers ?? []).map((b) => ({
+      key: b.key, actualWages: b.actualWages, actualSocialSecurityWithheld: b.actualSocialSecurityWithheld,
+    })),
+    paychecks: input.paychecks,
+  });
 
-    const limit = limitFor(e.taxpayer);
+  // Employee deferrals share one annual limit per person across employers.
+  const ordered = input.paychecks.map((p, i) => ({ p, i })).sort((a, b) => a.p.date.localeCompare(b.p.date) || a.i - b.i);
+  const paychecks: ReconciledPaycheck[] = ordered.map(({ p }, i) => {
+    const t = taxpayerOf(p.employerKey);
     const wanted = pos(p.employeeDeferral);
-    const allowed = Math.min(wanted, Math.max(0, limit - deferred[e.taxpayer]));
-    deferred[e.taxpayer] += allowed;
-    dropped[e.taxpayer] += wanted - allowed;
-    if (wanted > 0 && allowed < wanted && !limitReachedOn[e.taxpayer]) limitReachedOn[e.taxpayer] = p.date;
+    const allowed = Math.min(wanted, Math.max(0, limitFor(t) - deferred[t]));
+    deferred[t] += allowed;
+    dropped[t] += wanted - allowed;
+    if (wanted > 0 && allowed < wanted && !limitReachedOn[t]) limitReachedOn[t] = p.date;
+    return { ...walk.paychecks[i], employeeDeferral: cents(allowed) };
+  });
 
-    const reachedNow = wages > 0 && ssWages < wages;
-    if (reachedNow && !e.socialSecurityStopsOn) e.socialSecurityStopsOn = p.date;
-    e.ssWagesSoFar += ssWages;
-    e.wagesSoFar += wages;
-    e.projectedSocialSecurityWithheld = cents(e.projectedSocialSecurityWithheld + ss);
-
-    e.medicareWithheld = cents(e.medicareWithheld + medicare);
-    e.additionalMedicareWithheld = cents(e.additionalMedicareWithheld + additionalMedicare);
-
-    paychecks.push({
-      id: p.id, date: p.date, employerKey: p.employerKey, ficaWages: wages,
-      socialSecurityWages: ssWages, socialSecurity: cents(ss), medicare, additionalMedicare,
-      employeeDeferral: cents(allowed), socialSecurityCeilingReached: reachedNow,
-    });
-  }
-
-  const employerRows: EmployerPayrollSummary[] = [...employers.values()].map(({ ssWagesSoFar, wagesSoFar, plannedSsWages, ...e }) => ({
+  const employerRows: EmployerPayrollSummary[] = walk.employers.map((e) => ({
     ...e,
-    wages: cents(wagesSoFar),
-    socialSecurityWages: cents(ssWagesSoFar),
+    name: meta.get(e.key)?.name,
+    taxpayer: taxpayerOf(e.key),
+    wages: cents(e.wages),
+    socialSecurityWages: cents(e.socialSecurityWages),
     socialSecurityWithheld: cents(e.actualSocialSecurityWithheld + e.projectedSocialSecurityWithheld),
   }));
 

@@ -135,7 +135,7 @@ export function buildOccurrenceLedgerFields(src: OccurrenceLedgerSource): Occurr
   const employerActual = src.employerMatchEstimated ? 0 : n(src.employerRetirementContribution);
   const employerCash = src.employerRetirementReducesPaycheck ? employerActual : 0;
   const stateCash = src.stateSeparate ? n(src.stateWithholding) : 0;
-  const deposited = Math.max(0, gross - taxes - stateCash - otherPreTax - retirement - healthcare - hsa - employerCash);
+  const deposited = Math.round(Math.max(0, gross - taxes - stateCash - otherPreTax - retirement - healthcare - hsa - employerCash) * 100) / 100;
   return {
     gross_amount: gross,
     paycheck_amount: gross,

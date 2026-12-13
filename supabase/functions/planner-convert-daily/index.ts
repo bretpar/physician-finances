@@ -5,7 +5,8 @@
 // using the service role key. Idempotent: the planner_conversions unique
 // constraints prevent double-conversion if cron fires more than once per day.
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { resolveOccurrence, ledgerFields, applyFsa } from "./calc.ts";
+import { resolveOccurrence, ledgerFields, applyFsa, applyPayrollTax, healthcarePretax, recordedFicaWages } from "./calc.ts";
+import { nextRecurringPayDate, addRecurringMonths } from "../_shared/payrollTaxCore.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -85,17 +86,13 @@ function isBusinessType(t: string): boolean {
 
 const ROLLOVER_LOOKBACK_DAYS = 31;
 function addDays(d: Date, n: number) { const r = new Date(d); r.setDate(r.getDate() + n); return r; }
-function addMonths(d: Date, n: number) { const r = new Date(d); r.setMonth(r.getMonth() + n); return r; }
-function ymd(d: Date) { return d.toISOString().slice(0, 10); }
-function nextDate(cur: Date, freq: string, custom: number | null) {
-  switch (freq) {
-    case "weekly": return addDays(cur, 7);
-    case "biweekly": return addDays(cur, 14);
-    case "monthly": return addMonths(cur, 1);
-    case "custom": return addDays(cur, custom || 14);
-    default: return addDays(cur, 14);
-  }
+// One recurrence rule shared with the Income Planner (src/lib/paySchedule.ts):
+// a Jan 31 monthly schedule pays Feb 28, then Mar 28.
+const addMonths = addRecurringMonths;
+function ymd(d: Date) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
+const nextDate = (cur: Date, freq: string, custom: number | null) => nextRecurringPayDate(cur, freq, custom);
 
 interface OccurrenceRaw {
   date: string;
@@ -113,6 +110,7 @@ interface OccurrenceRaw {
   additionalTaxReserve: number;
   hasDetailedBreakdown: boolean;
   stateSeparate: boolean;
+  isModified?: boolean;
   type: "paycheck" | "bonus";
   streamId: string;
   bonusId: string | null;
@@ -210,7 +208,8 @@ function generateOccurrences(
       });
     }
   }
-  return out;
+  // Pay-date order, so each employer's year-to-date wages build up correctly.
+  return out.sort((a, b) => a.date.localeCompare(b.date));
 }
 
 Deno.serve(async (req) => {
@@ -312,6 +311,46 @@ Deno.serve(async (req) => {
       return closurePeriods.some((p) => p.company_id === cid && p.closed_on <= date && (p.reopened_on == null || date < p.reopened_on));
     };
 
+    // Employer year-to-date for the shared payroll walk: recorded W-2 wages and
+    // Social Security per employer and calendar year, advanced in memory as
+    // this run records paychecks. One accumulator per employer (company), so
+    // every schedule of the same employer shares it.
+    const companyRows = (coRes.data || []) as Array<{ id: string; name: string | null; advanced_field_visibility: Record<string, unknown> | null }>;
+    const employerKeyFor = (sourceId: string | null | undefined, name: string | null | undefined): string => {
+      if (sourceId) return sourceId;
+      const n = String(name ?? "").trim().toLowerCase();
+      const m = n ? companyRows.filter((c) => String(c.name ?? "").trim().toLowerCase() === n) : [];
+      return m.length === 1 ? m[0].id : `name::${n || "unknown"}`;
+    };
+    const pretaxFor = (sourceId: string | null | undefined, companyType: string) =>
+      healthcarePretax(companyType, companyRows.find((c) => c.id === sourceId)?.advanced_field_visibility);
+    const W2_TYPES = ["w2", "w2_user", "w2_partner", "scorp_w2"];
+    const ytdByYear = new Map<number, Map<string, { actualWages: number; actualSocialSecurityWithheld: number }> | null>();
+    const employerYtd = async (year: number) => {
+      if (ytdByYear.has(year)) return ytdByYear.get(year)!;
+      const { data, error } = await admin.from("income_entries")
+        .select("paycheck_amount, source_id, company, income_type, ss_withholding, pre_tax_deductions, fsa_health, fsa_dependent_care, fsa_limited_purpose, hsa_contribution, healthcare_deduction")
+        .eq("user_id", userId).eq("source_bucket", "personal").eq("is_actual", true)
+        .in("income_type", W2_TYPES)
+        .gte("income_date", `${year}-01-01`).lte("income_date", `${year}-12-31`);
+      if (error) {
+        // Without year-to-date wages the saved amounts are kept (never guessed).
+        console.error("planner-convert-daily year-to-date load error", error);
+        ytdByYear.set(year, null);
+        return null;
+      }
+      const map = new Map<string, { actualWages: number; actualSocialSecurityWithheld: number }>();
+      for (const r of (data || []) as any[]) {
+        const key = employerKeyFor(r.source_id, r.company);
+        const b = map.get(key) ?? { actualWages: 0, actualSocialSecurityWithheld: 0 };
+        b.actualWages += recordedFicaWages(r, pretaxFor(r.source_id, r.income_type));
+        b.actualSocialSecurityWithheld += Math.max(0, Number(r.ss_withholding) || 0);
+        map.set(key, b);
+      }
+      ytdByYear.set(year, map);
+      return map;
+    };
+
     const streamById = new Map(streams.map((s) => [s.id, s] as const));
     for (const occ of occurrences) {
       if (occ.isSkipped) continue;
@@ -403,7 +442,18 @@ Deno.serve(async (req) => {
           && v.employer_retirement_reduces_paycheck === true;
       }
       const fsaEmployer = (coRes.data || []).find((c: any) => c.id === stream.source_id);
-      const fields = ledgerFields(applyFsa(occ, (fsaEmployer as any)?.advanced_field_visibility || {}, incomeType === "w2" || incomeType === "scorp_w2"), employerReduces);
+      const withFsa = applyFsa(occ, (fsaEmployer as any)?.advanced_field_visibility || {}, incomeType === "w2" || incomeType === "scorp_w2");
+      // Shared payroll walk: Social Security stops at this employer's annual
+      // wage base and the 0.9% Medicare starts above $200,000, counted from
+      // the employer's recorded year-to-date wages.
+      const isW2 = W2_TYPES.includes(incomeType);
+      const occYear = Number(occ.date.slice(0, 4));
+      const ytd = isW2 && bucket === "personal" ? await employerYtd(occYear) : null;
+      const employerKey = employerKeyFor(stream.source_id, stream.company);
+      const priced = ytd
+        ? applyPayrollTax(withFsa, { w2: true, healthcarePretax: pretaxFor(stream.source_id, incomeType), baseline: ytd.get(employerKey) })
+        : withFsa;
+      const fields = ledgerFields(priced, employerReduces);
 
       if (bucket === "personal") {
         const { data: ie, error: ieErr } = await admin.from("income_entries").insert({
@@ -434,6 +484,12 @@ Deno.serve(async (req) => {
         await admin.from("planner_conversions")
           .update({ income_entry_id: (ie as any).id })
           .eq("id", conversionId);
+        if (ytd) {
+          const b = ytd.get(employerKey) ?? { actualWages: 0, actualSocialSecurityWithheld: 0 };
+          b.actualWages += Number((priced as any).ficaWages) || 0;
+          b.actualSocialSecurityWithheld += Number(fields.ss_withholding) || 0;
+          ytd.set(employerKey, b);
+        }
       } else {
         const { data: tx, error: txErr } = await admin.from("transactions").insert({
           user_id: userId,

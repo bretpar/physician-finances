@@ -103,7 +103,11 @@ describe("detailed occurrence override isolation", () => {
     for (const p of others) {
       expect(p.isModified).toBeFalsy();
       expect(p.grossAmount).toBe(8000);
-      expect(p.taxesWithheld).toBe(1700); // federal + SS + Medicare; state separate
+      // federal + SS + Medicare; state separate. Late in the year this employer
+      // reaches the Social Security wage base / the 0.9% Medicare threshold, so
+      // compare the stream default before those annual limits.
+      const limits = (p.ssWithholding! - (p.payrollTax?.savedSocialSecurity ?? p.ssWithholding!)) + (p.payrollTax?.additionalMedicare ?? 0);
+      expect(p.taxesWithheld - limits).toBeCloseTo(1700, 2);
       expect(p.retirement401k).toBe(500);
       expect(p.preTaxDeductions).toBe(100);
       expect(p.healthcareDeduction).toBe(250);

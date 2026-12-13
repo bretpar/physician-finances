@@ -2,6 +2,7 @@
 // Pure calculation helpers for the daily conversion job (unit-tested from src/test).
 // deno-lint-ignore no-explicit-any
 type Row = Record<string, any>;
+import { occurrenceFicaWages, pricePlannedPaycheck, socialSecurityWageBaseFor } from "../_shared/payrollTaxCore.ts";
 // ── Mirrors src/hooks/useProjectedIncome.ts resolveOccurrenceDetail and
 // src/lib/plannerOccurrenceLedger.ts (splitStreamTax, buildOccurrenceLedgerFields).
 // Edge runtime cannot import app code; keep these in sync.
@@ -56,6 +57,7 @@ export function resolveOccurrence(s: Row, ov: Row | undefined, date: string) {
     medicareWithholding: wpick(ov?.medicare_withholding, s.medicare_withholding),
     additionalTaxReserve: pick(ov?.additional_tax_reserve, s.additional_tax_reserve),
     hasDetailedBreakdown: detailed,
+    isModified: !!modified,
     isSkipped: ov?.action === "skip",
   };
 }
@@ -64,8 +66,8 @@ export function ledgerFields(o: Row, employerReduces: boolean) {
   const rem = num(o.preTaxDeductions) - healthcare - hsa;
   const otherPre = o.hasDetailedBreakdown ? (rem > 0 ? Math.round(rem * 100) / 100 : 0) : num(o.preTaxDeductions);
   const gross = num(o.amount), taxes = num(o.taxesWithheld), ret = num(o.retirement401k);
-  const deposited = Math.max(0, gross - taxes - (o.stateSeparate ? num(o.stateWithholding) : 0) - otherPre - ret
-    - healthcare - hsa - (employerReduces ? num(o.employerRetirement) : 0));
+  const deposited = Math.round(Math.max(0, gross - taxes - (o.stateSeparate ? num(o.stateWithholding) : 0) - otherPre - ret
+    - healthcare - hsa - (employerReduces ? num(o.employerRetirement) : 0)) * 100) / 100;
   return {
     gross_amount: gross, paycheck_amount: gross, deposited_amount: deposited,
     federal_withholding: num(o.federalWithholding), state_withholding: num(o.stateWithholding),
@@ -98,4 +100,62 @@ export function applyFsa(o: Row, metadata: Row, w2: boolean) {
     if (!explicit) added += automatic;
   }
   return { ...o, preTaxDeductions: Math.max(0, num(o.preTaxDeductions)) + added, fsaDeductions: amounts };
+}
+
+/** Mirrors resolveHealthcarePretaxPayroll: W-2 premium designated a pre-tax payroll benefit. */
+export function healthcarePretax(companyType: unknown, metadata: Row | null | undefined): boolean {
+  const t = String(companyType || "").toLowerCase().trim();
+  if (!["w2", "w2_user", "w2_partner", "scorp_w2"].includes(t)) return false;
+  const v = metadata || {};
+  if ((v.healthcare_deduction ?? v.owner_healthcare) === false) return false;
+  return v.healthcare_pretax_payroll === true || v.healthcare_pretax_payroll === "pretax";
+}
+
+/** Recorded paycheck → Social Security / Medicare wages (mirrors paycheckSection125). */
+export function recordedFicaWages(row: Row, pretax: boolean): number {
+  return occurrenceFicaWages({
+    gross: num(row.paycheck_amount), otherPreTax: num(row.pre_tax_deductions),
+    fsaTotal: Math.max(0, num(row.fsa_health)) + Math.max(0, num(row.fsa_dependent_care)) + Math.max(0, num(row.fsa_limited_purpose)),
+    hsa: num(row.hsa_contribution), healthcare: num(row.healthcare_deduction), healthcarePretax: pretax,
+  });
+}
+
+/**
+ * Shared payroll walk for one scheduled occurrence (same rule as the app's
+ * applyPlannedPayrollTax): priced from the employer's recorded year-to-date
+ * wages. Edited occurrences, bonuses and unclassified totals keep their
+ * amounts. Always returns `ficaWages` so the caller can advance the
+ * employer's year-to-date after recording.
+ */
+export function applyPayrollTax(
+  o: Row,
+  opts: { w2: boolean; healthcarePretax?: boolean; baseline?: { actualWages?: number; actualSocialSecurityWithheld?: number } },
+) {
+  const fsa = o.fsaDeductions || {};
+  const healthcare = num(o.healthcareDeduction), hsa = num(o.hsaContribution);
+  const rem = num(o.preTaxDeductions) - healthcare - hsa;
+  const otherPreTax = o.hasDetailedBreakdown ? (rem > 0 ? rem : 0) : num(o.preTaxDeductions);
+  const ficaWages = occurrenceFicaWages({
+    gross: num(o.amount), otherPreTax,
+    fsaTotal: Math.max(0, num(fsa.health)) + Math.max(0, num(fsa.dependent_care)) + Math.max(0, num(fsa.limited_purpose)),
+    hsa, healthcare, healthcarePretax: !!opts.healthcarePretax,
+  });
+  const wageBase = socialSecurityWageBaseFor(Number(String(o.date).slice(0, 4)));
+  const fixed = o.type === "bonus" || !!o.isModified || !!o.hasDetailedBreakdown || !o.stateSeparate;
+  if (!opts.w2 || fixed || !wageBase) return { ...o, ficaWages: opts.w2 ? ficaWages : 0 };
+  const priced = pricePlannedPaycheck({
+    wageBase,
+    employer: { key: "employer", ...(opts.baseline || {}) },
+    paycheck: {
+      date: o.date, employerKey: "employer", ficaWages,
+      savedSocialSecurity: num(o.ssWithholding), savedMedicare: num(o.medicareWithholding),
+    },
+  });
+  return {
+    ...o,
+    ficaWages,
+    ssWithholding: priced.socialSecurity,
+    medicareWithholding: priced.medicare,
+    taxesWithheld: Math.round((num(o.taxesWithheld) - priced.takeHomeChange) * 100) / 100,
+  };
 }

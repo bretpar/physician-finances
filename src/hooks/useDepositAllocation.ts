@@ -11,8 +11,7 @@ import { useTransactions } from "@/hooks/useTransactions";
 import {
   employerRetirementReducesByStream, fsaConfigsByStream, generateYearScopedProjectedPaychecks,
   resolveOccurrenceDetail, useManualPlannerConvert, usePlannerConversions, useProjectedBonuses,
-  useProjectedStreams, useStreamOverrides, type ProjectedPaycheck,
-} from "@/hooks/useProjectedIncome";
+  useProjectedStreams, useStreamOverrides, type ProjectedPaycheck, healthcarePretaxByStream } from "@/hooks/useProjectedIncome";
 import { employerMatchFormulaByStream } from "@/lib/employerMatchPaycheck";
 
 export type ManualConvertInput = Parameters<ReturnType<typeof useManualPlannerConvert>["mutateAsync"]>[0];
@@ -60,6 +59,7 @@ export function usePlannerAllocationCandidates(year: number | null) {
       streams, bonuses, (incomeEntries || []) as any, overrides || [], plannerConversions || [], businessTxs as any,
       employerRetirementReducesByStream(streams, companies), closureLookup,
       employerMatchFormulaByStream(streams, companies), fsaConfigsByStream(streams, companies), year,
+      healthcarePretaxByStream(streams, companies),
     );
     return all
       .filter((p) => !p.isSkipped && (p.matchStatus === "past_due" || p.matchStatus === "active" || p.matchStatus === "suggested"))

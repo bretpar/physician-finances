@@ -229,3 +229,51 @@ export function planFromPreviousPaycheck(input: {
 
   return { method: "previous_paycheck", grossPerPaycheck: gross, grossProvenance: "confirmed", fields, notes };
 }
+
+
+type PayrollTaxFields = {
+  paycheck_amount?: number | null;
+  taxes_withheld?: number | null;
+  federal_withholding?: number | null;
+  ss_withholding?: number | null;
+  medicare_withholding?: number | null;
+  hsa_contribution?: number | null;
+  healthcare_deduction?: number | null;
+  pre_tax_deductions?: number | null;
+};
+
+/**
+ * When pay changes on a schedule, keep AUTOMATIC Social Security and Medicare
+ * in step with the new wages. An amount is automatic only when the previous
+ * schedule's saved figure was exactly the standard rate on its wages (gross,
+ * or gross less its pre-tax payroll items) and the user left it unchanged.
+ * Anything the user typed is returned untouched. The combined federal total
+ * moves by the same difference.
+ */
+export function rescaleAutomaticPayrollTax(previous: PayrollTaxFields, next: PayrollTaxFields): Partial<PayrollTaxFields> {
+  const oldGross = pos(previous.paycheck_amount);
+  const newGross = pos(next.paycheck_amount);
+  if (oldGross <= 0 || newGross <= 0 || Math.abs(oldGross - newGross) < 0.005) return {};
+  const parts: Array<keyof PayrollTaxFields> = ["hsa_contribution", "healthcare_deduction", "pre_tax_deductions"];
+  const wages = (row: PayrollTaxFields, mask: number) =>
+    Math.max(0, pos(row.paycheck_amount) - parts.reduce((s, k, i) => s + (mask & (1 << i) ? pos(row[k]) : 0), 0));
+  const rescale = (field: "ss_withholding" | "medicare_withholding", rate: number): number | null => {
+    const saved = pos(previous[field]);
+    if (saved <= 0 || Math.abs(pos(next[field]) - saved) > 0.005) return null;
+    for (let mask = 0; mask < 8; mask++) {
+      if (Math.abs(saved - wages(previous, mask) * rate) <= 0.011) return cents(wages(next, mask) * rate);
+    }
+    return null;
+  };
+  const ss = rescale("ss_withholding", EMPLOYEE_SOCIAL_SECURITY_RATE);
+  const medicare = rescale("medicare_withholding", REGULAR_MEDICARE_TAX_RATE);
+  if (ss == null && medicare == null) return {};
+  const out: Partial<PayrollTaxFields> = {};
+  let change = 0;
+  if (ss != null) { out.ss_withholding = ss; change += ss - pos(next.ss_withholding); }
+  if (medicare != null) { out.medicare_withholding = medicare; change += medicare - pos(next.medicare_withholding); }
+  // The saved total is federal + Social Security + Medicare; keep it consistent.
+  const components = pos(next.federal_withholding) + pos(next.ss_withholding) + pos(next.medicare_withholding);
+  if (Math.abs(pos(next.taxes_withheld) - components) < 0.011) out.taxes_withheld = cents(pos(next.taxes_withheld) + change);
+  return out;
+}

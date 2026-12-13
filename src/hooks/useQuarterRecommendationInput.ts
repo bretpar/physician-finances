@@ -32,8 +32,7 @@ import {
   useStreamOverrides,
   usePlannerConversions,
   generateYearScopedProjectedPaychecks,
-  fsaConfigsByStream,
-} from "@/hooks/useProjectedIncome";
+  fsaConfigsByStream, healthcarePretaxByStream } from "@/hooks/useProjectedIncome";
 import type { QuarterRecommendationInput } from "@/lib/quarterRecommendation";
 import { excludeIncomeEntriesLinkedToTransaction, projectWithReplacementScope } from "@/lib/taxRecommendationContext";
 import { computeFutureOccurrenceOrdinaryCoverage } from "@/lib/canonicalEventRecommendation";
@@ -172,6 +171,7 @@ export function useQuarterRecommendationInput(
             undefined,
             fsaConfigsByStream(streams || [], companies || []),
             taxYear,
+            healthcarePretaxByStream(streams || [], companies || []),
           ),
       ),
     [streams, bonuses, incomeEntries, overrides, plannerConversions, businessTxsForMatching, closureLookup, companies, taxYear, excludeTransactionId],

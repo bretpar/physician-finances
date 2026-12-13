@@ -13,6 +13,8 @@ import { getUserOrgId } from "@/hooks/useOrgId";
 import { addDays, addWeeks, addMonths, startOfDay, endOfYear, isAfter, isBefore, parseISO, format, isSameDay } from "date-fns";
 import { getFederalIncomeTaxWithheld } from "@/lib/federalWithholding";
 import { nextPayDate } from "@/lib/paySchedule";
+import { paycheckSection125 } from "@/lib/w2PayrollTax";
+import { walkPayrollTax, occurrenceFicaWages, socialSecurityWageBaseFor, type PayrollWalkEmployer } from "../../supabase/functions/_shared/payrollTaxCore";
 import { planCompensationChange } from "@/lib/annualEmploymentPlan";
 import { isBusinessIncomeType } from "@/lib/ledgerRouting";
 import { PLANNER_CLEANUP_INVALIDATION_KEYS } from "@/lib/plannerCleanup";
@@ -215,6 +217,24 @@ export interface ProjectedPaycheck {
   streamSourceId?: string | null;
   /** If this is a bonus entry, the originating bonus event id */
   bonusEventId?: string;
+  /**
+   * Set once the shared payroll walk has priced this W-2 occurrence
+   * (`applyPlannedPayrollTax`). `ssWithholding`, `medicareWithholding`,
+   * `taxesWithheld` and `netAmount` already reflect it.
+   */
+  payrollTax?: {
+    employerKey: string;
+    ficaWages: number;
+    /** Saved per-paycheck amounts before the annual limits were applied. */
+    savedSocialSecurity: number;
+    savedMedicare: number;
+    /** Entered for this one paycheck (or unclassified): never changed. */
+    fixed: boolean;
+    /** Social Security was reduced because this employer reached the annual wage base. */
+    socialSecurityCeilingApplied: boolean;
+    /** 0.9% added for this employer's wages above $200,000 (included in medicareWithholding). */
+    additionalMedicare: number;
+  };
 }
 
 /* ─── Helpers ─── */
@@ -2033,29 +2053,190 @@ export function employerRetirementReducesByStream(
  *    history is never duplicated.
  */
 export function generateYearScopedProjectedPaychecks(
-  ...args: Parameters<typeof generateProjectedPaychecks>
+  ...args: ProjectedPaycheckArgs
 ): ProjectedPaycheck[] {
-  const year = args[10] ?? new Date().getFullYear();
+  const rawArgs = args.slice(0, 11) as Parameters<typeof generateRawProjectedPaychecks>;
+  const year = rawArgs[10] ?? new Date().getFullYear();
   const yearOf = (d: unknown) => Number(String(d || "").slice(0, 4));
-  const scoped = generateProjectedPaychecks(...args).filter((p) => yearOf(p.date) === year);
+  const scoped = generateRawProjectedPaychecks(...rawArgs).filter((p) => yearOf(p.date) === year);
   // Only adjacent years that actually hold an occurrence moved into this year.
   const sourceYears = new Set<number>();
-  for (const o of args[3] || []) {
+  for (const o of rawArgs[3] || []) {
     if (o.action !== "modify" || !o.new_date) continue;
     const from = yearOf(o.override_date);
     if (yearOf(o.new_date) === year && from !== year && Number.isFinite(from)) sourceYears.add(from);
   }
   for (const from of sourceYears) {
-    const adjacentArgs = [...args] as Parameters<typeof generateProjectedPaychecks>;
+    const adjacentArgs = [...rawArgs] as Parameters<typeof generateRawProjectedPaychecks>;
     adjacentArgs[10] = from;
-    for (const p of generateProjectedPaychecks(...adjacentArgs)) {
+    for (const p of generateRawProjectedPaychecks(...adjacentArgs)) {
       if (p.type === "paycheck" && p.isModified && !p.isSkipped && yearOf(p.date) === year) scoped.push(p);
     }
   }
-  return scoped.sort((a, b) => a.date.localeCompare(b.date));
+  // Priced once, after the year's final set is known, so a paycheck moved in
+  // from another year joins this year's employer wage count.
+  return applyPlannedPayrollTax(scoped.sort((a, b) => a.date.localeCompare(b.date)), rawArgs[0], rawArgs[2], args[11]);
 }
 
-export function generateProjectedPaychecks(
+type ProjectedPaycheckArgs = [
+  ...raw: Parameters<typeof generateRawProjectedPaychecks>,
+  /** streamId → the employer's health premium is a pre-tax payroll benefit (see healthcarePretaxByStream). */
+  healthcarePretaxStreams?: Record<string, boolean>,
+];
+
+/** Same employer key everywhere: saved company id, else the normalized name. */
+export function plannerEmployerKey(sourceId: unknown, name: unknown): string {
+  return String(sourceId || `name::${String(name || "unknown").trim().toLowerCase()}`);
+}
+
+/** streamId → whether the W-2 employer's health premium reduces Social Security / Medicare wages. */
+export function healthcarePretaxByStream(
+  streams: Array<Pick<ProjectedIncomeStream, "id" | "source_id">>,
+  companies: Array<{ id: string; companyType?: string | null; advancedFieldVisibility?: unknown }>,
+): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  for (const s of streams) {
+    const c = s.source_id ? companies.find((x) => x.id === s.source_id) : undefined;
+    if (c?.companyType && resolveHealthcarePretaxPayroll(normalizeFilingType(c.companyType), c.advancedFieldVisibility as any)) out[s.id] = true;
+  }
+  return out;
+}
+
+/**
+ * Recorded W-2 wages and Social Security per employer for one calendar year,
+ * so each employer's limits continue from what was actually paid. One
+ * accumulator per employer: every schedule of the same company shares it.
+ */
+export function plannedPayrollBaselines(
+  incomeEntries: ReadonlyArray<MatchableIncomeEntry> | undefined,
+  streams: ReadonlyArray<Pick<ProjectedIncomeStream, "id" | "source_id" | "company">>,
+  year: number,
+  healthcarePretaxStreams: Record<string, boolean> = {},
+): PayrollWalkEmployer[] {
+  const pretaxSources = new Set(streams.filter((s) => s.source_id && healthcarePretaxStreams[s.id]).map((s) => s.source_id as string));
+  // Older records saved without a company link still belong to the employer of that name.
+  const sourceByName = new Map<string, string | null>();
+  for (const s of streams) {
+    if (!s.source_id) continue;
+    const name = String(s.company || "").trim().toLowerCase();
+    if (!name) continue;
+    sourceByName.set(name, sourceByName.has(name) && sourceByName.get(name) !== s.source_id ? null : s.source_id);
+  }
+  const out = new Map<string, PayrollWalkEmployer>();
+  for (const e of incomeEntries ?? []) {
+    const row = e as any;
+    if (!String(e.income_date || "").startsWith(`${year}-`)) continue;
+    if (classifyStreamType(e.income_type) !== "w2" || row.source_bucket === "business" || row.is_actual === false) continue;
+    const sourceId = e.source_id || sourceByName.get(String(e.company || "").trim().toLowerCase()) || null;
+    const key = plannerEmployerKey(sourceId, e.company);
+    const b = out.get(key) ?? { key, actualWages: 0, actualSocialSecurityWithheld: 0 };
+    const gross = Math.max(0, Number(e.paycheck_amount) || 0);
+    b.actualWages! += Math.max(0, gross - paycheckSection125(row, !!sourceId && pretaxSources.has(sourceId)));
+    b.actualSocialSecurityWithheld! += Math.max(0, Number(e.ss_withholding) || 0);
+    out.set(key, b);
+  }
+  return [...out.values()];
+}
+
+/**
+ * CANONICAL payroll tax for planned W-2 occurrences. Every path that shows or
+ * records a planned paycheck reads the result of this one pass: the Planner,
+ * the annual preview, manual and in-app conversion and the shared forecasts
+ * (the scheduled job runs the same walk from `_shared/payrollTaxCore.ts`).
+ *
+ * Each employer is walked in pay-date order for the occurrence's own calendar
+ * year, starting from its recorded wages. Only occurrences not yet represented
+ * by a recorded paycheck (planned or overdue) are walked, so wages are never
+ * counted twice. Amounts entered for a single paycheck, bonuses and
+ * unclassified totals are kept exactly. Nothing is saved.
+ */
+export function applyPlannedPayrollTax(
+  paychecks: ProjectedPaycheck[],
+  streams: ReadonlyArray<ProjectedIncomeStream>,
+  incomeEntries?: ReadonlyArray<MatchableIncomeEntry>,
+  healthcarePretaxStreams: Record<string, boolean> = {},
+): ProjectedPaycheck[] {
+  if (paychecks.some((p) => p.payrollTax)) return paychecks;
+  const streamById = new Map(streams.map((s) => [s.id, s] as const));
+  const cents = (x: number) => Math.round(x * 100) / 100;
+  const num = (v: unknown) => Number(v) || 0;
+  const byYear = new Map<number, number[]>();
+  paychecks.forEach((p, i) => {
+    if (p.isSkipped || (p.matchStatus !== "active" && p.matchStatus !== "past_due")) return;
+    if (classifyStreamType(streamById.get(p.streamId)?.company_type ?? p.streamCompanyType) !== "w2") return;
+    const year = Number(p.date.slice(0, 4));
+    if (!byYear.has(year)) byYear.set(year, []);
+    byYear.get(year)!.push(i);
+  });
+  if (byYear.size === 0) return paychecks;
+
+  const out = [...paychecks];
+  for (const [year, indexes] of byYear) {
+    // A year without published rules is left on its saved amounts, never substituted.
+    const wageBase = socialSecurityWageBaseFor(year);
+    if (!wageBase) continue;
+    const walkInput = indexes.map((i) => {
+      const p = paychecks[i];
+      const stream = streamById.get(p.streamId);
+      const otherPreTax = p.hasDetailedBreakdown
+        ? deriveOtherPreTax(p.preTaxDeductions, p.healthcareDeduction, p.hsaContribution)
+        : num(p.preTaxDeductions);
+      return {
+        id: String(i),
+        date: p.date,
+        employerKey: plannerEmployerKey(stream?.source_id ?? p.streamSourceId, stream?.company ?? p.label),
+        ficaWages: occurrenceFicaWages({
+          gross: num(p.grossAmount), otherPreTax, fsaTotal: fsaTotal(p.fsaDeductions ?? {}),
+          hsa: num(p.hsaContribution), healthcare: num(p.healthcareDeduction),
+          healthcarePretax: !!healthcarePretaxStreams[p.streamId],
+        }),
+        savedSocialSecurity: num(p.ssWithholding),
+        savedMedicare: num(p.medicareWithholding),
+        // Bonuses, single-paycheck edits and totals without a Social Security /
+        // Medicare split are the user's own amounts.
+        fixed: p.type === "bonus" || !!p.isModified || !!p.hasDetailedBreakdown || !p.stateSeparate,
+      };
+    });
+    const walk = walkPayrollTax({
+      wageBase,
+      employers: plannedPayrollBaselines(incomeEntries, streams as any, year, healthcarePretaxStreams),
+      paychecks: walkInput,
+    });
+    const inputById = new Map(walkInput.map((w) => [w.id, w] as const));
+    for (const row of walk.paychecks) {
+      const i = Number(row.id);
+      const p = paychecks[i];
+      const w = inputById.get(row.id!)!;
+      const socialSecurity = w.fixed ? w.savedSocialSecurity : row.socialSecurity;
+      const medicare = w.fixed ? w.savedMedicare : cents(row.medicare + row.additionalMedicare);
+      const change = cents((socialSecurity - w.savedSocialSecurity) + (medicare - w.savedMedicare));
+      out[i] = {
+        ...p,
+        ssWithholding: socialSecurity,
+        medicareWithholding: medicare,
+        taxesWithheld: cents(num(p.taxesWithheld) + change),
+        netAmount: Math.max(0, cents(num(p.netAmount) - change)),
+        payrollTax: {
+          employerKey: w.employerKey,
+          ficaWages: w.ficaWages,
+          savedSocialSecurity: w.savedSocialSecurity,
+          savedMedicare: w.savedMedicare,
+          fixed: w.fixed,
+          socialSecurityCeilingApplied: !w.fixed && socialSecurity < w.savedSocialSecurity,
+          additionalMedicare: w.fixed ? 0 : row.additionalMedicare,
+        },
+      };
+    }
+  }
+  return out;
+}
+
+export function generateProjectedPaychecks(...args: ProjectedPaycheckArgs): ProjectedPaycheck[] {
+  const rawArgs = args.slice(0, 11) as Parameters<typeof generateRawProjectedPaychecks>;
+  return applyPlannedPayrollTax(generateRawProjectedPaychecks(...rawArgs), rawArgs[0], rawArgs[2], args[11]);
+}
+
+function generateRawProjectedPaychecks(
   streams: ProjectedIncomeStream[],
   bonuses: ProjectedBonusEvent[],
   incomeEntries?: MatchableIncomeEntry[],

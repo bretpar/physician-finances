@@ -64,8 +64,7 @@ import { useTaxEstimate } from "@/hooks/useTaxEstimate";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
 import {
   useProjectedStreams, useProjectedBonuses, useStreamOverrides, usePlannerConversionsFull,
-  generateYearScopedProjectedPaychecks,
-} from "@/hooks/useProjectedIncome";
+  generateYearScopedProjectedPaychecks, healthcarePretaxByStream } from "@/hooks/useProjectedIncome";
 import { computeRetirementRoomView } from "@/lib/retirementRoomView";
 import { aggregatePlannedBusinessExpenses } from "@/lib/plannedBusinessExpenses";
 import { readPartnershipPlanTerms } from "@/lib/partnershipPlanTerms";
@@ -354,6 +353,7 @@ export default function Mileage() {
         employerMatchFormulaByStream(plannerStreams, companies),
         undefined,
         selectedYear,
+        healthcarePretaxByStream(plannerStreams, companies),
       );
     } catch {
       return [];
