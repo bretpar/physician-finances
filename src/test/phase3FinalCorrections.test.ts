@@ -97,7 +97,7 @@ describe("editing one paycheck after the Social Security wage base is reached", 
     expect(isAutomaticPayrollNotes(override.notes)).toBe(false);
     const edited = generate([s], { entries, overrides: [override] }).find((r) => r.date === "2027-12-31")!;
     expect(edited.ssWithholding).toBe(100);
-    expect(edited.payrollTax?.fixed).toBe(true);
+    expect(edited.payrollTax?.socialSecurityFixed).toBe(true);
   });
 
   it("the scheduled job reads the same automatic marker", () => {

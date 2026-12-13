@@ -65,6 +65,8 @@ import { registerTaxEstimateConsumer } from "@/lib/taxEngineDiagnostics";
 import { resolveApplicableHsaLimit } from "@/lib/hsaLimits";
 import { buildEngineItemizedInputs } from "@/lib/saltDeduction";
 import { resolveIncomeEarnerFor } from "@/lib/incomeEarner";
+import { payrollTaxpayerOfKey } from "../../supabase/functions/_shared/payrollTaxCore";
+import { computeEmployeeDeferralExclusion, employeeDeferralExclusionLimits, emptyDeferrals, type EmployeeDeferralExclusion } from "@/lib/employeeDeferralExclusion";
 import { validateIncomeLinks, type LinkIssue } from "@/lib/incomeLinkValidation";
 import { type MergeLineageFinding } from "@/lib/taxRecordSelection";
 import { paymentAppliesToTaxYear } from "@/lib/taxPaymentYear";
@@ -164,6 +166,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   onboardingForecast: OnboardingForecastRow[];
   /** Annual Social Security / Medicare reconciliation by employer and taxpayer (planning only; not netted into the estimate). */
   payrollTaxReconciliation: AnnualPayrollTaxReconciliation | null;
+  /** Employee retirement deferrals: what is excluded from taxable income and what is above each person's limit (Actual Only and Full Year). */
+  employeeDeferralExclusion: { actual: EmployeeDeferralExclusion; forecast: EmployeeDeferralExclusion } | null;
   /** Tax year, local as-of date and whether that year's federal rules are published. */
   taxYearContext: TaxYearContext;
 } {
@@ -441,7 +445,16 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           rothContributed: annualizedRetirement.rothIraTotal,
         },
       });
-      return computeRetirementOpportunity(built.input).taxRouting;
+      const opportunity = computeRetirementOpportunity(built.input);
+      return {
+        ...opportunity.taxRouting,
+        // Employee deferrals recorded outside paychecks, per person: they
+        // share that person's annual limit with the paycheck deferrals.
+        standaloneEmployee402g: {
+          primary: opportunity.employee402g.contributed,
+          spouse: opportunity.spouseEmployee402g?.contributed ?? 0,
+        },
+      };
     };
 
     return {
@@ -840,6 +853,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     };
     const overlapDebug: Array<Record<string, number | string>> = [];
     const countedCatchups: Array<{ companyId: string; date: string; gross: number }> = [];
+    // Year-to-date catch-up deferrals by owner, for each person's own limit.
+    const catchupDeferrals: Array<{ ownerPerson: unknown; companyId: unknown; companyName: unknown; amount: number }> = [];
     const allTxsForOverlap = transactions || [];
     const catchupBuckets = (ytdCatchups || [])
       .filter((c: YtdCatchupEntry) => c.tax_year === currentYr)
@@ -935,6 +950,9 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           bucket.section125 += Math.max(0, Number(c.healthcare_premiums || 0) + Number(c.dental_vision || 0) - overlapping.reduce((sum: number, e: any) => sum + (isHealthcarePretax(e) ? Number(e.healthcare_deduction || 0) : 0), 0));
           bucket.hsa += cHsa;
           bucket.retirement += cRetire;
+          if (targetBucket !== "business" && cRetire > 0) {
+            catchupDeferrals.push({ ownerPerson: (c as any).owner_person, companyId: (c as any).company_id, companyName: (c as any).company_name, amount: cRetire });
+          }
           if (targetBucket === "business") {
             const catchupExpenses = Math.max(0, Number((c as any).business_expenses) || 0);
             bucket.expenses += catchupExpenses;
@@ -991,7 +1009,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     const buildInput = (
       scope: typeof scopedTaxData.actualOnlyTaxInputs,
       incomeScope: "actualOnly" | "actualPlusPlanned",
-    ): Omit<UnifiedTaxInput, "includeProjectedIncome"> & { onboardingForecast: OnboardingForecastRow[]; payrollTaxReconciliation: AnnualPayrollTaxReconciliation } => {
+    ): Omit<UnifiedTaxInput, "includeProjectedIncome"> & { onboardingForecast: OnboardingForecastRow[]; payrollTaxReconciliation: AnnualPayrollTaxReconciliation; employeeDeferralExclusion: EmployeeDeferralExclusion } => {
       const incomeEntriesClean = scope.incomeEntries;
       const personal = scope.personalEntries;
 
@@ -1476,6 +1494,36 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       });
       const additionalMedicareWithholding = computeAdditionalMedicareWithholding([...medicareEmployers.values()]);
 
+      // ── Employee retirement deferrals: tax exclusion per person ──────────
+      // Payroll deducts what was elected, but only the amount up to each
+      // person's annual limit leaves federal taxable income. The rest stays
+      // taxable (it is not added to wages, only not subtracted). Saved and
+      // planned paycheck amounts are untouched.
+      const confirmedDeferrals = emptyDeferrals();
+      for (const e of personal as any[]) {
+        const amount = Number(e.retirement_401k || 0);
+        if (amount > 0) confirmedDeferrals[earnerOf(e.source_id, e.company)] += amount;
+      }
+      for (const c of catchupDeferrals) {
+        confirmedDeferrals[c.ownerPerson === "spouse" ? "spouse" : earnerOf(c.companyId, c.companyName)] += c.amount;
+      }
+      const plannedDeferrals = emptyDeferrals();
+      for (const p of projectedPaychecks) {
+        // Same paychecks `getProjectedTotals` counts.
+        if (p.matchStatus !== "active" || !(Number(p.retirement401k) > 0)) continue;
+        const stream = streamById.get(p.streamId);
+        const who = p.payrollTax?.employerKey
+          ? payrollTaxpayerOfKey(p.payrollTax.employerKey)
+          : earnerOf(stream?.source_id ?? p.streamSourceId, stream?.company ?? p.label);
+        plannedDeferrals[who] += Number(p.retirement401k);
+      }
+      const employeeDeferralExclusion = computeEmployeeDeferralExclusion({
+        limit: employeeDeferralExclusionLimits(currentYear, (rates as any)?.dateOfBirth ?? null),
+        confirmed: confirmedDeferrals,
+        planned: incomeScope === "actualPlusPlanned" ? plannedDeferrals : undefined,
+        standalone: standaloneRetirementRouting[incomeScope].standaloneEmployee402g,
+      });
+
       // Personal Income dividends and taxable interest are already in ordinary
       // income (personalOrdinary); here they only join the §1411 base.
       const netInvestmentIncome = Math.max(0, investmentPosition.netInvestmentIncome + personalCapGains + personalRental + personalNetInvestmentIncome(personal));
@@ -1483,6 +1531,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       return {
         onboardingForecast,
         payrollTaxReconciliation,
+        employeeDeferralExclusion,
         spouseW2FicaWages,
         projectedSpouseW2FicaWages: projectedSpouseW2FicaWages + onboardingForecast.filter((row) =>
           resolveIncomeEarnerFor({ sourceId: row.companyId, companyName: row.companyName }, earnerCompanies) === "spouse"
@@ -1538,7 +1587,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         // (HSA) and personalPreTax (non-HSA payroll fields) respectively.
         personalPreTax: personalPreTax + cu.w2.payrollPreTax + cu.w2.hsa + cu.other.payrollPreTax,
         personalNonW2HsaAboveLine: cappedPersonalNonW2Hsa,
-        personalRetirement: personalRetirement + cu.w2.retirement + cu.other.retirement,
+        // Only the part within each person's annual limit is excluded.
+        personalRetirement: Math.max(0, personalRetirement + cu.w2.retirement + cu.other.retirement - employeeDeferralExclusion.confirmedExcess),
         netStockGain,
         longTermCapitalGains,
         businessExpenses: businessExpenses + homeOfficeDeduction + forecastBusinessExpenses + cu.business.expenses,
@@ -1547,7 +1597,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         // Employer money goes through businessRetirement; Roth is never
         // deductible; Traditional IRA needs MAGI, so it routes $0 here.
         annualizedRetirement:
-          standaloneRetirementRouting[incomeScope].employeePreTaxDeduction +
+          Math.max(0, standaloneRetirementRouting[incomeScope].employeePreTaxDeduction - employeeDeferralExclusion.standaloneExcess) +
           standaloneRetirementRouting[incomeScope].traditionalIraDeduction,
         txActualWithholding,
         actualAdditionalMedicareWithheld: additionalMedicareWithholding.actual,
@@ -1561,7 +1611,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         projectedFederalWithheld: projTotals.federalWithheld + savedW2Addon.futureFederalWithheld + provisionalFederalWithheld,
         projectedStateWithheld: projTotals.stateWithheld + provisionalStateWithheld,
         projectedPreTax: projTotals.preTaxDeductions,
-        projectedRetirement: projTotals.retirement401k,
+        projectedRetirement: Math.max(0, projTotals.retirement401k - employeeDeferralExclusion.plannedExcess),
         projectedSeRetirement: (projTotals as any).retirement401kSe ?? 0,
         projectedHealthInsuranceDeduction: projTotals.healthInsuranceDeduction,
         filingStatus: rates.filingStatus as FilingStatus,
@@ -1670,7 +1720,14 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       personalNonW2Income: actual.personalNonW2Income * annualizationFactor,
       personalPreTax: actual.personalPreTax * annualizationFactor,
       personalNonW2HsaAboveLine: (actual.personalNonW2HsaAboveLine ?? 0) * annualizationFactor,
-      personalRetirement: actual.personalRetirement * annualizationFactor,
+      // Annualized pace still stops at each person's annual limit.
+      personalRetirement: computeEmployeeDeferralExclusion({
+        limit: actual.employeeDeferralExclusion.limit,
+        confirmed: {
+          primary: actual.employeeDeferralExclusion.confirmed.primary * annualizationFactor,
+          spouse: actual.employeeDeferralExclusion.confirmed.spouse * annualizationFactor,
+        },
+      }).confirmedExcluded,
       netStockGain: actual.netStockGain * annualizationFactor,
       businessExpenses: actual.businessExpenses * annualizationFactor,
       mileageDeduction: actual.mileageDeduction * annualizationFactor,
@@ -1729,6 +1786,14 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     /** Annual Social Security / Medicare reconciliation by employer and taxpayer, including the
      *  anticipated excess Social Security credit. Planning information only — not netted into any figure above. */
     payrollTaxReconciliation: scopedBaseInputs?.includePlannedTaxInputs.payrollTaxReconciliation ?? null,
+    /** Employee deferrals excluded from taxable income and the amount above each person's limit.
+     *  Payroll deductions are unchanged; only the tax exclusion stops at the limit. */
+    employeeDeferralExclusion: scopedBaseInputs
+      ? {
+          actual: scopedBaseInputs.actualOnlyTaxInputs.employeeDeferralExclusion,
+          forecast: scopedBaseInputs.includePlannedTaxInputs.employeeDeferralExclusion,
+        }
+      : null,
     taxYearContext: taxCtx,
   };
 }

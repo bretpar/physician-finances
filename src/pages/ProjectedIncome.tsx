@@ -2921,13 +2921,16 @@ export default function ProjectedIncome() {
                               {taxSettings?.stateIncomeTaxEnabled && field("State income tax", "state_withholding")}
                               {field("Social Security", "ss_withholding")}
                               {field("Medicare", "medicare_withholding")}
-                              {overridePayroll?.hydrated.automatic && (
+                              {(overridePayroll?.hydrated.socialSecurityAutomatic || overridePayroll?.hydrated.medicareAutomatic) && (
                                 <p className="col-span-2 text-xs text-muted-foreground" data-testid="override-payroll-auto-note">
                                   {overridePayroll.hydrated.ceilingApplied
                                     ? "Social Security wage base reached at this employer, so less is withheld on this paycheck. "
                                     : ""}
-                                  Social Security and Medicare are calculated from this employer's pay so far this year and stay
-                                  automatic unless you change them here.
+                                  {overridePayroll.hydrated.automatic
+                                    ? "Social Security and Medicare are calculated from this employer's pay so far this year. Each stays automatic unless you change it here; changing one leaves the other calculated."
+                                    : overridePayroll.hydrated.socialSecurityAutomatic
+                                      ? "Medicare was entered for this paycheck. Social Security is still calculated from this employer's pay so far this year."
+                                      : "Social Security was entered for this paycheck. Medicare, including the 0.9% Additional Medicare, is still calculated from this employer's pay so far this year."}
                                 </p>
                               )}
                             </AccordionContent>

@@ -16,7 +16,7 @@ import { nextPayDate } from "@/lib/paySchedule";
 import { paycheckSection125 } from "@/lib/w2PayrollTax";
 import {
   walkPayrollTax, occurrenceFicaWages, socialSecurityWageBaseFor, buildPayrollEmployerIdentity, resolvePayrollTaxpayer,
-  payrollAccumulatorKey, isAutomaticPayrollNotes, type PayrollWalkEmployer, type PayrollTaxpayer,
+  payrollAccumulatorKey, automaticPayrollParts, type PayrollWalkEmployer, type PayrollTaxpayer,
 } from "../../supabase/functions/_shared/payrollTaxCore";
 import { scoreRecordedIncomeMatch, scoreRecordedBusinessMatch, pickLikelyMatch } from "../../supabase/functions/_shared/plannerMatchCore";
 import { planCompensationChange } from "@/lib/annualEmploymentPlan";
@@ -226,6 +226,9 @@ export interface ProjectedPaycheck {
    * calculated amounts: they keep following the employer's annual limits.
    */
   payrollTaxAutomatic?: boolean;
+  /** Only one of the two was left calculated on a single-paycheck edit. */
+  payrollSocialSecurityAutomatic?: boolean;
+  payrollMedicareAutomatic?: boolean;
   /**
    * Set once the shared payroll walk has priced this W-2 occurrence
    * (`applyPlannedPayrollTax`). `ssWithholding`, `medicareWithholding`,
@@ -239,6 +242,9 @@ export interface ProjectedPaycheck {
     savedMedicare: number;
     /** Entered for this one paycheck (or unclassified): never changed. */
     fixed: boolean;
+    /** Social Security / Medicare entered for this one paycheck, tracked separately. */
+    socialSecurityFixed: boolean;
+    medicareFixed: boolean;
     /** Social Security was reduced because this employer reached the annual wage base. */
     socialSecurityCeilingApplied: boolean;
     /** 0.9% added for this employer's wages above $200,000 (included in medicareWithholding). */
@@ -2100,6 +2106,14 @@ export function applyPlannedPayrollTax(
     const walkInput = indexes.map((i) => {
       const p = paychecks[i];
       const stream = streamById.get(p.streamId);
+      // Bonuses and totals without a Social Security / Medicare split are the
+      // user's own amounts. On an edited paycheck each of the two is fixed
+      // only when it was typed in; one left on the calculated amount still
+      // follows the employer's limits at its (possibly moved) pay date.
+      const ownAmounts = p.type === "bonus" || !p.stateSeparate;
+      const edited = !!p.isModified || !!p.hasDetailedBreakdown;
+      const fixedSocialSecurity = ownAmounts || (edited && !p.payrollTaxAutomatic && !p.payrollSocialSecurityAutomatic);
+      const fixedMedicare = ownAmounts || (edited && !p.payrollTaxAutomatic && !p.payrollMedicareAutomatic);
       const otherPreTax = p.hasDetailedBreakdown
         ? deriveOtherPreTax(p.preTaxDeductions, p.healthcareDeduction, p.hsaContribution)
         : num(p.preTaxDeductions);
@@ -2114,11 +2128,9 @@ export function applyPlannedPayrollTax(
         }),
         savedSocialSecurity: num(p.ssWithholding),
         savedMedicare: num(p.medicareWithholding),
-        // Bonuses, typed-in single-paycheck amounts and totals without a
-        // Social Security / Medicare split are the user's own amounts. An
-        // edit that left payroll tax on the calculated amounts still follows
-        // the employer's limits at its (possibly moved) pay date.
-        fixed: p.type === "bonus" || !p.stateSeparate || ((!!p.isModified || !!p.hasDetailedBreakdown) && !p.payrollTaxAutomatic),
+        fixed: fixedSocialSecurity && fixedMedicare,
+        fixedSocialSecurity,
+        fixedMedicare,
       };
     });
     const walk = walkPayrollTax({
@@ -2131,8 +2143,8 @@ export function applyPlannedPayrollTax(
       const i = Number(row.id);
       const p = paychecks[i];
       const w = inputById.get(row.id!)!;
-      const socialSecurity = w.fixed ? w.savedSocialSecurity : row.socialSecurity;
-      const medicare = w.fixed ? w.savedMedicare : cents(row.medicare + row.additionalMedicare);
+      const socialSecurity = w.fixedSocialSecurity ? w.savedSocialSecurity : row.socialSecurity;
+      const medicare = w.fixedMedicare ? w.savedMedicare : cents(row.medicare + row.additionalMedicare);
       const change = cents((socialSecurity - w.savedSocialSecurity) + (medicare - w.savedMedicare));
       out[i] = {
         ...p,
@@ -2146,8 +2158,10 @@ export function applyPlannedPayrollTax(
           savedSocialSecurity: w.savedSocialSecurity,
           savedMedicare: w.savedMedicare,
           fixed: w.fixed,
-          socialSecurityCeilingApplied: !w.fixed && socialSecurity < w.savedSocialSecurity,
-          additionalMedicare: w.fixed ? 0 : row.additionalMedicare,
+          socialSecurityFixed: w.fixedSocialSecurity,
+          medicareFixed: w.fixedMedicare,
+          socialSecurityCeilingApplied: !w.fixedSocialSecurity && socialSecurity < w.savedSocialSecurity,
+          additionalMedicare: w.fixedMedicare ? 0 : row.additionalMedicare,
         },
       };
     }
@@ -2415,10 +2429,13 @@ function generateRawProjectedPaychecks(
 
   // Single-paycheck edits that left Social Security / Medicare on the
   // calculated amounts keep following the employer's annual limits.
-  for (const r of rawPaychecks as Array<(typeof rawPaychecks)[number] & { payrollTaxAutomatic?: boolean }>) {
+  for (const r of rawPaychecks as Array<(typeof rawPaychecks)[number] & { payrollTaxAutomatic?: boolean; payrollSocialSecurityAutomatic?: boolean; payrollMedicareAutomatic?: boolean }>) {
     if (!r.isModified || r.type !== "paycheck") continue;
     const override = overrides?.find((o) => o.stream_id === r.streamId && (o.new_date || o.override_date) === r.date && o.action === "modify");
-    if (isAutomaticPayrollNotes(override?.notes)) r.payrollTaxAutomatic = true;
+    const parts = automaticPayrollParts(override?.notes);
+    if (parts.socialSecurity && parts.medicare) r.payrollTaxAutomatic = true;
+    else if (parts.socialSecurity) r.payrollSocialSecurityAutomatic = true;
+    else if (parts.medicare) r.payrollMedicareAutomatic = true;
   }
 
   if (employerMatchFormulas) {

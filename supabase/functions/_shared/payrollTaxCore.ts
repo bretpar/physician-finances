@@ -66,6 +66,10 @@ export interface PayrollWalkPaycheck {
   savedMedicare?: number | null;
   /** Amounts entered for this one paycheck: kept exactly, wages still count toward the limits. */
   fixed?: boolean;
+  /** Only Social Security was entered for this paycheck; Medicare stays calculated. */
+  fixedSocialSecurity?: boolean;
+  /** Only Medicare was entered for this paycheck; Social Security stays calculated. */
+  fixedMedicare?: boolean;
 }
 
 export interface PayrollWalkRow {
@@ -135,8 +139,11 @@ export function walkPayrollTax(input: {
     const room = Math.max(0, cents(maximum - e.actualSocialSecurityWithheld - e.projectedSocialSecurityWithheld));
     const reached = wages > 0 && ssWages < wages;
 
+    const fixedSocialSecurity = !!p.fixed || !!p.fixedSocialSecurity;
+    const fixedMedicare = !!p.fixed || !!p.fixedMedicare;
+
     let ss: number;
-    if (p.fixed) {
+    if (fixedSocialSecurity) {
       ss = pos(p.savedSocialSecurity);
     } else if (p.savedSocialSecurity == null) {
       // Cumulative rounding: estimated withholding always sums to 6.2% of estimated wages.
@@ -159,7 +166,7 @@ export function walkPayrollTax(input: {
     const overAfter = Math.max(0, e.wages + wages - EMPLOYER_ADDITIONAL_MEDICARE_THRESHOLD);
     let additionalMedicare = cents(cents(overAfter * ADDITIONAL_MEDICARE_RATE) - cents(overBefore * ADDITIONAL_MEDICARE_RATE));
     let medicare: number;
-    if (p.fixed) {
+    if (fixedMedicare) {
       medicare = pos(p.savedMedicare);
       additionalMedicare = 0;
     } else if (p.savedMedicare == null) {
@@ -311,7 +318,7 @@ export function buildPayrollEmployerIdentity(
 
 /* ─── Single-paycheck edits ─── */
 
-const AUTOMATIC_PAYROLL_NOTE = /\n?\[paycheckmd-payroll:auto\]/g;
+const AUTOMATIC_PAYROLL_NOTE = /\n?\[paycheckmd-payroll:auto(?:-ss|-medicare)?\]/g;
 
 /**
  * A single-paycheck edit whose Social Security and Medicare were left on the
@@ -324,8 +331,35 @@ export function isAutomaticPayrollNotes(notes: unknown): boolean {
 }
 
 export function withAutomaticPayrollNote(notes: string, automatic: boolean): string {
+  return withAutomaticPayrollParts(notes, { socialSecurity: automatic, medicare: automatic });
+}
+
+/** Which of the two payroll taxes a single-paycheck edit left on the calculated amounts. */
+export interface AutomaticPayrollParts {
+  socialSecurity: boolean;
+  medicare: boolean;
+}
+
+/**
+ * Social Security and Medicare are tracked separately: typing one in never
+ * makes the other manual. `auto` = both calculated, `auto-ss` = only Social
+ * Security, `auto-medicare` = only Medicare, no marker = both typed in.
+ */
+export function automaticPayrollParts(notes: unknown): AutomaticPayrollParts {
+  const text = String(notes ?? "");
+  const both = isAutomaticPayrollNotes(text);
+  return {
+    socialSecurity: both || /\[paycheckmd-payroll:auto-ss\]/.test(text),
+    medicare: both || /\[paycheckmd-payroll:auto-medicare\]/.test(text),
+  };
+}
+
+export function withAutomaticPayrollParts(notes: string, parts: AutomaticPayrollParts): string {
   const text = String(notes ?? "").replace(AUTOMATIC_PAYROLL_NOTE, "");
-  return automatic ? `${text}\n[paycheckmd-payroll:auto]` : text;
+  if (parts.socialSecurity && parts.medicare) return `${text}\n[paycheckmd-payroll:auto]`;
+  if (parts.socialSecurity) return `${text}\n[paycheckmd-payroll:auto-ss]`;
+  if (parts.medicare) return `${text}\n[paycheckmd-payroll:auto-medicare]`;
+  return text;
 }
 
 /* ─── Chronological conversion ─── */

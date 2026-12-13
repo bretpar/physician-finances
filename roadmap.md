@@ -119,3 +119,10 @@
 - [x] 18 focused tests pass; typecheck and function check clean; no regressions in related suites.
 - [ ] Deploy `planner-convert-daily` — waits on explicit authorization.
 - [ ] A dismissed likely match is not saved, so automatic conversion keeps waiting on it (manual conversion still works) — needs a decision.
+
+
+# Phase 3 — final tax and payroll override corrections (Dec 13)
+- [x] Employee deferrals above a person's annual limit no longer reduce taxable income ($360,000 wages, $30,000 deferred → $25,500 excluded, taxable income $317,900, federal income tax $79,021.50); payroll deductions, the $4,500 warning and $6,000 employer money unchanged.
+- [x] Social Security and Medicare overrides on one paycheck tracked separately (Social Security typed as $100 keeps $145 Medicare + $90 Additional Medicare; total $2,335, net $7,665), same in the Planner, annual preview and both conversion paths.
+- [x] 13 focused tests pass; typecheck and function check clean.
+- [ ] Deploy `planner-convert-daily` and publish — waits on explicit authorization.

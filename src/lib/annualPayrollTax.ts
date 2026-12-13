@@ -71,6 +71,9 @@ export interface PlannedPayrollPaycheck {
   savedMedicare?: number | null;
   /** Amounts entered for this one paycheck: kept exactly; wages still count toward the limits. */
   fixed?: boolean;
+  /** Only one of the two was entered for this paycheck; the other stays calculated. */
+  fixedSocialSecurity?: boolean;
+  fixedMedicare?: boolean;
 }
 
 export interface ReconciledPaycheck {

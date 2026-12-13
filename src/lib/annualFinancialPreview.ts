@@ -263,6 +263,8 @@ export function buildAnnualFinancialPreview(input: {
       savedSocialSecurity: p.payrollTax ? p.payrollTax.savedSocialSecurity : n(p.ssWithholding),
       savedMedicare: p.payrollTax ? p.payrollTax.savedMedicare : n(p.medicareWithholding),
       fixed: p.payrollTax ? p.payrollTax.fixed : true,
+      fixedSocialSecurity: p.payrollTax?.socialSecurityFixed,
+      fixedMedicare: p.payrollTax?.medicareFixed,
     })),
     selfEmploymentBase: input.selfEmploymentBase,
     employeeDeferralLimit: input.employeeDeferralLimit,

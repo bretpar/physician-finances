@@ -2,7 +2,7 @@
 // Pure calculation helpers for the daily conversion job (unit-tested from src/test).
 // deno-lint-ignore no-explicit-any
 type Row = Record<string, any>;
-import { occurrenceFicaWages, pricePlannedPaycheck, socialSecurityWageBaseFor, isAutomaticPayrollNotes } from "../_shared/payrollTaxCore.ts";
+import { occurrenceFicaWages, pricePlannedPaycheck, socialSecurityWageBaseFor, automaticPayrollParts } from "../_shared/payrollTaxCore.ts";
 import { scoreRecordedIncomeMatch, scoreRecordedBusinessMatch, pickLikelyMatch } from "../_shared/plannerMatchCore.ts";
 // ── Mirrors src/hooks/useProjectedIncome.ts resolveOccurrenceDetail and
 // src/lib/plannerOccurrenceLedger.ts (splitStreamTax, buildOccurrenceLedgerFields).
@@ -144,8 +144,13 @@ export function applyPayrollTax(
   const wageBase = socialSecurityWageBaseFor(Number(String(o.date).slice(0, 4)));
   // Same rule as the app: an edited paycheck keeps typed-in amounts, but one
   // whose Social Security / Medicare were left automatic still follows the limits.
-  const automaticEdit = !!o.isModified && isAutomaticPayrollNotes(o.fsaNotes);
-  const fixed = o.type === "bonus" || !o.stateSeparate || ((!!o.isModified || !!o.hasDetailedBreakdown) && !automaticEdit);
+  // Social Security and Medicare are tracked separately: typing one in keeps the other calculated.
+  const parts = o.isModified ? automaticPayrollParts(o.fsaNotes) : { socialSecurity: false, medicare: false };
+  const ownAmounts = o.type === "bonus" || !o.stateSeparate;
+  const edited = !!o.isModified || !!o.hasDetailedBreakdown;
+  const fixedSocialSecurity = ownAmounts || (edited && !parts.socialSecurity);
+  const fixedMedicare = ownAmounts || (edited && !parts.medicare);
+  const fixed = fixedSocialSecurity && fixedMedicare;
   if (!opts.w2 || fixed || !wageBase) return { ...o, ficaWages: opts.w2 ? ficaWages : 0 };
   const priced = pricePlannedPaycheck({
     wageBase,
@@ -153,6 +158,7 @@ export function applyPayrollTax(
     paycheck: {
       date: o.date, employerKey: "employer", ficaWages,
       savedSocialSecurity: num(o.ssWithholding), savedMedicare: num(o.medicareWithholding),
+      fixedSocialSecurity, fixedMedicare,
     },
   });
   return {
