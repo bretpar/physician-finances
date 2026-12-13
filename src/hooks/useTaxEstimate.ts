@@ -874,6 +874,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       id && overlapKnownIds.has(String(id)) ? `id:${id}` : id && !overlapNorm(name) ? `id:${id}` : overlapNameKey(name);
     const yearCatchups = (ytdCatchups || []).filter((c: YtdCatchupEntry) => c.tax_year === currentYr);
     const overlapByCatchup = new Map<string, any[]>();
+    const overlapTxGrossByCatchup = new Map<string, number>();
     {
       const bucketOfCatchup = (c: YtdCatchupEntry) => (c.source_type === "w2" ? "w2" : c.source_type === "1099_k1" ? "business" : "other");
       const ordered = [...yearCatchups].sort((x, y) =>
@@ -895,6 +896,31 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         const list = overlapByCatchup.get(ordered[i].id) || [];
         list.push(e);
         overlapByCatchup.set(ordered[i].id, list);
+      }
+      // Recorded business income, same rule: its own business's summary only,
+      // and one summary at most. A summary's own mirror row always belongs to it.
+      const catchupIds = new Set(ordered.map((c) => c.id));
+      for (const t of allTxsForOverlap as any[]) {
+        if (t.transaction_type !== "income") continue;
+        if (t.status && t.status !== "active") continue;
+        if (t.excluded_from_reports) continue;
+        if (isExcludedFromBusiness(t as any)) continue;
+        const d = t.transaction_date as string | undefined;
+        if (!d || Number(String(d).slice(0, 4)) !== currentYr) continue;
+        const amount = Math.abs(Number(t.amount) || 0);
+        const ownId = t.origin_ytd_catchup_id as string | null | undefined;
+        if (ownId && catchupIds.has(ownId)) {
+          overlapTxGrossByCatchup.set(ownId, (overlapTxGrossByCatchup.get(ownId) || 0) + amount);
+          continue;
+        }
+        if (ownId || t.origin_type === "ytd_catchup") continue; // mirror of a summary outside this year
+        const entity = overlapNorm(t.entity) === "unassigned" ? "" : t.entity;
+        const tKey = overlapKeyOf(t.source_id, entity);
+        if (!tKey) continue;
+        const i = ordered.findIndex((c, idx) =>
+          keys[idx] === tKey && d >= c.period_start && d <= c.period_end && bucketOfCatchup(c) === "business");
+        if (i < 0) continue;
+        overlapTxGrossByCatchup.set(ordered[i].id, (overlapTxGrossByCatchup.get(ordered[i].id) || 0) + amount);
       }
     }
     const catchupBuckets = yearCatchups
@@ -923,18 +949,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           // — the catch-up's own withholding totals must still flow through.
           let overlapTxGross = 0;
           if (targetBucket === "business") {
-            overlapTxGross = allTxsForOverlap
-              .filter((t: any) => {
-                if (t.transaction_type !== "income") return false;
-                if (t.status && t.status !== "active") return false;
-                if (t.excluded_from_reports) return false;
-                if (isExcludedFromBusiness(t as any)) return false;
-                const d = t.transaction_date as string | undefined;
-                if (!d || d < c.period_start || d > c.period_end) return false;
-                if (Number(String(d).slice(0, 4)) !== c.tax_year) return false;
-                return true;
-              })
-              .reduce((s: number, t: any) => s + Math.abs(Number(t.amount) || 0), 0);
+            overlapTxGross = overlapTxGrossByCatchup.get(c.id) || 0;
           }
 
           const cGross = Math.max(0, (Number(c.gross_income) || 0) - overlapGross - overlapTxGross);
