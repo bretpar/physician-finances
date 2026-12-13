@@ -13,13 +13,16 @@
  *     separately on Form 8959 (`computeAdditionalMedicareTax`);
  *   • W-2 Social Security wages use up the wage base before self-employment;
  *   • employee deferrals share one annual limit per person across employers.
+ *     Saved payroll elections are never reduced here: unrelated employers do
+ *     not stop each other's contributions, so the projected excess is
+ *     reported and a contribution change is recommended separately.
  *
  * Pure and read-only: it never changes a saved paycheck or Planner row.
  * Employers are treated as unrelated (no common-paymaster handling).
  */
 import { getTaxYearConfig, type FilingStatus } from "./taxBrackets";
 import { getEmployeeDeferralLimit } from "./retirementContributionRoom";
-import { walkPayrollTax } from "../../supabase/functions/_shared/payrollTaxCore";
+import { walkPayrollTax, payrollTaxpayerOfKey } from "../../supabase/functions/_shared/payrollTaxCore";
 import {
   computeAdditionalMedicareTax,
   ADDITIONAL_MEDICARE_TAX_RATE,
@@ -48,6 +51,8 @@ export interface PayrollEmployerBaseline {
   actualSocialSecurityWithheld?: number;
   /** Employee deferrals already recorded this year. */
   actualEmployeeDeferrals?: number;
+  /** Employer contributions already recorded this year. Never part of the employee limit. */
+  actualEmployerContributions?: number;
 }
 
 export interface PlannedPayrollPaycheck {
@@ -57,8 +62,10 @@ export interface PlannedPayrollPaycheck {
   employerKey: string;
   /** Gross minus Section 125 deductions. */
   ficaWages: number;
-  /** Planned employee deferral on this paycheck. */
+  /** Planned employee deferral on this paycheck (the saved payroll election). */
   employeeDeferral?: number;
+  /** Planned employer contribution on this paycheck. Separate from the employee limit. */
+  employerContribution?: number;
   /** Saved per-paycheck Social Security / regular Medicare. Omitted = estimated from wages. */
   savedSocialSecurity?: number | null;
   savedMedicare?: number | null;
@@ -75,8 +82,10 @@ export interface ReconciledPaycheck {
   socialSecurity: number;
   medicare: number;
   additionalMedicare: number;
-  /** Deferral after the shared annual limit. */
+  /** The saved payroll election, exactly as planned. Never reduced here. */
   employeeDeferral: number;
+  /** Part of this paycheck's deferral that goes past the person's annual limit. */
+  employeeDeferralOverLimit: number;
   /** True on the paycheck where this employer's Social Security wages reach the base. */
   socialSecurityCeilingReached: boolean;
 }
@@ -111,11 +120,20 @@ export interface TaxpayerPayrollSummary {
   anticipatedExcessSocialSecurityCredit: number;
   /** Wage base still open to self-employment earnings after W-2 wages. */
   socialSecurityBaseLeftForSelfEmployment: number;
+  /** One person's annual employee limit across all employers (catch-up included when supplied). */
   employeeDeferralLimit: number;
+  /** Recorded plus planned employee deferrals at the saved payroll elections. */
   employeeDeferrals: number;
-  /** Planned deferrals dropped because the shared limit was reached. */
+  /** Recorded so far. */
+  actualEmployeeDeferrals: number;
+  /** Limit not used by recorded and planned deferrals. */
+  employeeDeferralRemainingCapacity: number;
+  /** Projected excess: planned deferrals above the limit if no election changes. */
   employeeDeferralsOverLimit: number;
+  /** First planned pay date whose deferral goes past the limit. */
   employeeDeferralLimitReachedOn: string | null;
+  /** Recorded plus planned employer contributions. Separate from the employee limit. */
+  employerContributions: number;
 }
 
 export interface AnnualPayrollTaxReconciliation {
@@ -150,7 +168,8 @@ export function reconcileAnnualPayrollTax(input: {
   const maximum = cents(wageBase * EMPLOYEE_SOCIAL_SECURITY_RATE);
 
   const deferred: Record<Taxpayer, number> = { primary: 0, spouse: 0 };
-  const dropped: Record<Taxpayer, number> = { primary: 0, spouse: 0 };
+  const recordedDeferrals: Record<Taxpayer, number> = { primary: 0, spouse: 0 };
+  const employerMoney: Record<Taxpayer, number> = { primary: 0, spouse: 0 };
   const limitReachedOn: Record<Taxpayer, string | null> = { primary: null, spouse: null };
   const limitFor = (t: Taxpayer) => pos(input.employeeDeferralLimit?.[t] ?? getEmployeeDeferralLimit(input.taxYear));
 
@@ -159,8 +178,10 @@ export function reconcileAnnualPayrollTax(input: {
     const taxpayer: Taxpayer = b.taxpayer === "spouse" ? "spouse" : "primary";
     meta.set(b.key, { name: b.name ?? meta.get(b.key)?.name, taxpayer });
     deferred[taxpayer] += pos(b.actualEmployeeDeferrals);
+    recordedDeferrals[taxpayer] += pos(b.actualEmployeeDeferrals);
+    employerMoney[taxpayer] += pos(b.actualEmployerContributions);
   }
-  const taxpayerOf = (key: string): Taxpayer => meta.get(key)?.taxpayer ?? "primary";
+  const taxpayerOf = (key: string): Taxpayer => meta.get(key)?.taxpayer ?? payrollTaxpayerOfKey(key);
 
   // The one dated walk shared with the Planner and the scheduled conversion job.
   const walk = walkPayrollTax({
@@ -172,15 +193,17 @@ export function reconcileAnnualPayrollTax(input: {
   });
 
   // Employee deferrals share one annual limit per person across employers.
+  // The saved elections are counted as planned; what goes past the limit is
+  // reported, never silently removed.
   const ordered = input.paychecks.map((p, i) => ({ p, i })).sort((a, b) => a.p.date.localeCompare(b.p.date) || a.i - b.i);
   const paychecks: ReconciledPaycheck[] = ordered.map(({ p }, i) => {
     const t = taxpayerOf(p.employerKey);
     const wanted = pos(p.employeeDeferral);
-    const allowed = Math.min(wanted, Math.max(0, limitFor(t) - deferred[t]));
-    deferred[t] += allowed;
-    dropped[t] += wanted - allowed;
-    if (wanted > 0 && allowed < wanted && !limitReachedOn[t]) limitReachedOn[t] = p.date;
-    return { ...walk.paychecks[i], employeeDeferral: cents(allowed) };
+    const within = Math.min(wanted, Math.max(0, limitFor(t) - deferred[t]));
+    deferred[t] += wanted;
+    employerMoney[t] += pos(p.employerContribution);
+    if (wanted > 0 && within < wanted && !limitReachedOn[t]) limitReachedOn[t] = p.date;
+    return { ...walk.paychecks[i], employeeDeferral: cents(wanted), employeeDeferralOverLimit: cents(wanted - within) };
   });
 
   const employerRows: EmployerPayrollSummary[] = walk.employers.map((e) => ({
@@ -212,8 +235,11 @@ export function reconcileAnnualPayrollTax(input: {
         socialSecurityBaseLeftForSelfEmployment: cents(Math.max(0, wageBase - ssWages)),
         employeeDeferralLimit: limitFor(t),
         employeeDeferrals: cents(deferred[t]),
-        employeeDeferralsOverLimit: cents(dropped[t]),
+        actualEmployeeDeferrals: cents(recordedDeferrals[t]),
+        employeeDeferralRemainingCapacity: cents(Math.max(0, limitFor(t) - deferred[t])),
+        employeeDeferralsOverLimit: cents(Math.max(0, deferred[t] - limitFor(t))),
         employeeDeferralLimitReachedOn: limitReachedOn[t],
+        employerContributions: cents(employerMoney[t]),
       };
     })
     .filter((t) => t.employerCount > 0);
@@ -238,4 +264,83 @@ export function reconcileAnnualPayrollTax(input: {
     anticipatedExcessSocialSecurityCredit: cents(taxpayers.reduce((s, t) => s + t.anticipatedExcessSocialSecurityCredit, 0)),
     additionalMedicare: { liability, withheld, balance: cents(liability - withheld) },
   };
+}
+
+/* ─── Contribution adjustment recommendation ─── */
+
+export interface DeferralAdjustmentRecommendation {
+  taxpayer: Taxpayer;
+  employeeDeferralLimit: number;
+  /** Recorded plus planned deferrals at the saved elections. */
+  projectedDeferrals: number;
+  projectedExcess: number;
+  /** First pay date the suggested amounts would apply from. */
+  effectiveFrom: string;
+  /** Excess that paychecks from `effectiveFrom` can no longer absorb (already contributed). */
+  unresolvedExcess: number;
+  employers: Array<{
+    employerKey: string;
+    name?: string;
+    /** Planned paychecks on or after `effectiveFrom`. */
+    paychecks: number;
+    /** Average saved election on those paychecks. */
+    currentPerPaycheck: number;
+    /** Election that keeps the year at the limit when every listed employer changes. */
+    suggestedPerPaycheck: number;
+  }>;
+}
+
+/**
+ * A SEPARATE suggestion for a person whose saved elections go past the annual
+ * employee limit: lower each employer's election by the same share from a pay
+ * date onward. Nothing is applied — the plan keeps the saved elections until
+ * the user confirms a dated change on the schedule itself, which is what moves
+ * take-home pay, taxable wages and the retirement projection.
+ */
+export function recommendDeferralAdjustments(
+  reconciliation: AnnualPayrollTaxReconciliation,
+  options: { effectiveFrom?: string } = {},
+): DeferralAdjustmentRecommendation[] {
+  const employerByKey = new Map(reconciliation.employers.map((e) => [e.key, e] as const));
+  const out: DeferralAdjustmentRecommendation[] = [];
+  for (const t of reconciliation.taxpayers) {
+    if (t.employeeDeferralsOverLimit <= 0) continue;
+    const planned = reconciliation.paychecks.filter((p) =>
+      p.employeeDeferral > 0 && (employerByKey.get(p.employerKey)?.taxpayer ?? payrollTaxpayerOfKey(p.employerKey)) === t.taxpayer);
+    if (planned.length === 0) continue;
+    const firstDate = planned.reduce((d, p) => (p.date < d ? p.date : d), planned[0].date);
+    const effectiveFrom = options.effectiveFrom && options.effectiveFrom > firstDate ? options.effectiveFrom : firstDate;
+    const adjustable = planned.filter((p) => p.date >= effectiveFrom);
+    const adjustableTotal = adjustable.reduce((s, p) => s + p.employeeDeferral, 0);
+    if (adjustableTotal <= 0) continue;
+    const target = Math.max(0, adjustableTotal - t.employeeDeferralsOverLimit);
+    const share = target / adjustableTotal;
+    const byEmployer = new Map<string, { total: number; count: number }>();
+    for (const p of adjustable) {
+      const b = byEmployer.get(p.employerKey) ?? { total: 0, count: 0 };
+      b.total += p.employeeDeferral;
+      b.count += 1;
+      byEmployer.set(p.employerKey, b);
+    }
+    out.push({
+      taxpayer: t.taxpayer,
+      employeeDeferralLimit: t.employeeDeferralLimit,
+      projectedDeferrals: t.employeeDeferrals,
+      projectedExcess: t.employeeDeferralsOverLimit,
+      effectiveFrom,
+      unresolvedExcess: cents(Math.max(0, t.employeeDeferralsOverLimit - adjustableTotal)),
+      employers: [...byEmployer.entries()].map(([employerKey, b]) => {
+        const current = b.total / b.count;
+        return {
+          employerKey,
+          name: employerByKey.get(employerKey)?.name,
+          paychecks: b.count,
+          currentPerPaycheck: cents(current),
+          // Rounded down so the suggested year never lands above the limit.
+          suggestedPerPaycheck: Math.floor(current * share * 100 + 1e-6) / 100,
+        };
+      }),
+    });
+  }
+  return out;
 }

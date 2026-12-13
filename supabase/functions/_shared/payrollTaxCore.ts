@@ -250,3 +250,105 @@ export function nextRecurringPayDate(current: Date, frequency: string, customDay
 }
 
 export const addRecurringMonths = plusMonths;
+
+/* ─── Employer and taxpayer identity ─── */
+
+/**
+ * Social Security wages are counted per employer, per person and per calendar
+ * year. One accumulator key = one employer for one taxpayer; the year is the
+ * walk itself. Two spouses at the same employer never share a wage base, and
+ * every schedule of one person at one employer does.
+ */
+export type PayrollTaxpayer = "primary" | "spouse";
+
+/** The employer's saved "who works here" wins; otherwise the record's own W-2 type. */
+export function resolvePayrollTaxpayer(role: unknown, subtype?: unknown): PayrollTaxpayer {
+  if (role === "spouse" || role === "primary") return role;
+  return String(subtype ?? "").toLowerCase().trim() === "w2_partner" ? "spouse" : "primary";
+}
+
+export function payrollAccumulatorKey(employerId: string, taxpayer: PayrollTaxpayer): string {
+  return taxpayer === "spouse" ? `${employerId}::spouse` : employerId;
+}
+
+export function payrollTaxpayerOfKey(key: string): PayrollTaxpayer {
+  return key.endsWith("::spouse") ? "spouse" : "primary";
+}
+
+const normalizedName = (v: unknown) => String(v ?? "").trim().toLowerCase();
+
+/**
+ * One employer id for recorded paychecks and planned occurrences alike:
+ * the saved company id, else the single known company with exactly that
+ * name, else the name itself. Similar or shared names are never merged.
+ */
+export function buildPayrollEmployerIdentity(
+  known: ReadonlyArray<{ id?: string | null; name?: string | null; role?: unknown }>,
+) {
+  const idsByName = new Map<string, Set<string>>();
+  const roles = new Map<string, unknown>();
+  for (const k of known) {
+    if (!k.id) continue;
+    const name = normalizedName(k.name);
+    if (name) {
+      if (!idsByName.has(name)) idsByName.set(name, new Set());
+      idsByName.get(name)!.add(String(k.id));
+    }
+    if (k.role === "primary" || k.role === "spouse") roles.set(String(k.id), k.role);
+  }
+  return {
+    employerId(sourceId: unknown, name: unknown): string {
+      if (sourceId) return String(sourceId);
+      const n = normalizedName(name);
+      const ids = n ? idsByName.get(n) : undefined;
+      return ids && ids.size === 1 ? [...ids][0] : `name::${n || "unknown"}`;
+    },
+    role(employerId: string): unknown {
+      return roles.get(employerId) ?? null;
+    },
+  };
+}
+
+/* ─── Single-paycheck edits ─── */
+
+const AUTOMATIC_PAYROLL_NOTE = /\n?\[paycheckmd-payroll:auto\]/g;
+
+/**
+ * A single-paycheck edit whose Social Security and Medicare were left on the
+ * calculated amounts carries this marker in its notes: the edit keeps its own
+ * pay, date and deductions while payroll tax still follows the employer's
+ * annual limits. Without the marker the amounts were typed in and are kept.
+ */
+export function isAutomaticPayrollNotes(notes: unknown): boolean {
+  return /\[paycheckmd-payroll:auto\]/.test(String(notes ?? ""));
+}
+
+export function withAutomaticPayrollNote(notes: string, automatic: boolean): string {
+  const text = String(notes ?? "").replace(AUTOMATIC_PAYROLL_NOTE, "");
+  return automatic ? `${text}\n[paycheckmd-payroll:auto]` : text;
+}
+
+/* ─── Chronological conversion ─── */
+
+/**
+ * Automatic conversion records an employer's paychecks in pay-date order,
+ * because each one is priced from the wages recorded before it. When an
+ * earlier paycheck of the same employer, person and year could not be
+ * recorded (it failed, or a likely recorded match is still awaiting review),
+ * the later ones wait until it is resolved. Other employers and people are
+ * never held back.
+ */
+export function createPayrollConversionSequence() {
+  const waiting = new Set<string>();
+  const id = (accumulatorKey: string, date: string) => `${accumulatorKey}|${String(date).slice(0, 4)}`;
+  return {
+    /** An earlier paycheck of this employer, person and year is unresolved. */
+    mustWait(accumulatorKey: string | null | undefined, date: string): boolean {
+      return !!accumulatorKey && waiting.has(id(accumulatorKey, date));
+    },
+    /** This paycheck stays unresolved: later ones of the same employer, person and year wait. */
+    hold(accumulatorKey: string | null | undefined, date: string): void {
+      if (accumulatorKey) waiting.add(id(accumulatorKey, date));
+    },
+  };
+}

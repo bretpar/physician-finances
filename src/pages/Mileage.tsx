@@ -353,7 +353,7 @@ export default function Mileage() {
         employerMatchFormulaByStream(plannerStreams, companies),
         undefined,
         selectedYear,
-        healthcarePretaxByStream(plannerStreams, companies),
+        healthcarePretaxByStream(plannerStreams, companies), companies as any,
       );
     } catch {
       return [];

@@ -14,7 +14,11 @@ import { addDays, addWeeks, addMonths, startOfDay, endOfYear, isAfter, isBefore,
 import { getFederalIncomeTaxWithheld } from "@/lib/federalWithholding";
 import { nextPayDate } from "@/lib/paySchedule";
 import { paycheckSection125 } from "@/lib/w2PayrollTax";
-import { walkPayrollTax, occurrenceFicaWages, socialSecurityWageBaseFor, type PayrollWalkEmployer } from "../../supabase/functions/_shared/payrollTaxCore";
+import {
+  walkPayrollTax, occurrenceFicaWages, socialSecurityWageBaseFor, buildPayrollEmployerIdentity, resolvePayrollTaxpayer,
+  payrollAccumulatorKey, isAutomaticPayrollNotes, type PayrollWalkEmployer, type PayrollTaxpayer,
+} from "../../supabase/functions/_shared/payrollTaxCore";
+import { scoreRecordedIncomeMatch, scoreRecordedBusinessMatch, pickLikelyMatch } from "../../supabase/functions/_shared/plannerMatchCore";
 import { planCompensationChange } from "@/lib/annualEmploymentPlan";
 import { isBusinessIncomeType } from "@/lib/ledgerRouting";
 import { PLANNER_CLEANUP_INVALIDATION_KEYS } from "@/lib/plannerCleanup";
@@ -218,6 +222,11 @@ export interface ProjectedPaycheck {
   /** If this is a bonus entry, the originating bonus event id */
   bonusEventId?: string;
   /**
+   * Single-paycheck edit whose Social Security / Medicare were left on the
+   * calculated amounts: they keep following the employer's annual limits.
+   */
+  payrollTaxAutomatic?: boolean;
+  /**
    * Set once the shared payroll walk has priced this W-2 occurrence
    * (`applyPlannedPayrollTax`). `ssWithholding`, `medicareWithholding`,
    * `taxesWithheld` and `netAmount` already reflect it.
@@ -267,56 +276,6 @@ export function isStreamExpired(stream: ProjectedIncomeStream): boolean {
  * - Similar gross amount (within 10%)
  * - Same income type/company_type
  */
-function normalizeCompanyTokens(s: string): Set<string> {
-  const stopwords = new Set([
-    "llc","inc","pc","pllc","corp","corporation","co","company","the","of","and",
-    "hospital","hospitals","medical","health","healthcare","clinic","group","md",
-    "payroll","direct","dep","deposit","ach","llp","pa","llc.","assoc","associates",
-  ]);
-  return new Set(
-    (s || "")
-      .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, " ")
-      .split(/\s+/)
-      .filter((t) => t.length >= 3 && !stopwords.has(t)),
-  );
-}
-
-function companyMatchStrength(paycheckLabel: string, entryCompany: string): "strong" | "weak" | "none" {
-  const p = (paycheckLabel || "").toLowerCase().trim();
-  const e = (entryCompany || "").toLowerCase().trim();
-  if (!p || !e) return "none";
-  if (p === e || p.includes(e) || e.includes(p)) return "strong";
-  const pt = normalizeCompanyTokens(p);
-  const et = normalizeCompanyTokens(e);
-  for (const t of pt) if (et.has(t)) return "strong";
-  return "none";
-}
-
-function isImportedCashMatchable(e: MatchableIncomeEntry): boolean {
-  const origin = String(e.origin_type || "").toLowerCase();
-  if (origin === "plaid_import" || origin === "imported") return true;
-  if (origin === "planner_converted" || origin === "ytd_catchup") return false;
-  const payroll =
-    Number(e.federal_withholding || 0) +
-    Number(e.state_withholding || 0) +
-    Number(e.ss_withholding || 0) +
-    Number(e.medicare_withholding || 0) +
-    Number(e.pre_tax_deductions || 0) +
-    Number(e.retirement_401k || 0) +
-    Number(e.healthcare_deduction || 0) +
-    Number(e.hsa_contribution || 0);
-  if (payroll > 0) return false;
-  const note = String(e.notes || "").toLowerCase();
-  if (note.includes("imported from")) return true;
-  const linkedTx = Boolean(e.linked_transaction_id);
-  const gross = Number(e.gross_amount || 0);
-  const dep = Number(e.deposited_amount || 0);
-  if (linkedTx && gross > 0 && Math.abs(gross - dep) < 0.01) return true;
-  if (linkedTx && payroll === 0) return true;
-  return false;
-}
-
 /**
  * Match a projected paycheck against actual income entries.
  * Returns the best matching income entry or null.
@@ -432,8 +391,6 @@ function findMatchingIncome(
   usedEntryIds: Set<string>,
   ownership?: LedgerOwnershipIndex,
 ): { entry: MatchableIncomeEntry; score: number } | null {
-  const pDate = parseISO(paycheck.date).getTime();
-  let bestMatch: { entry: MatchableIncomeEntry; score: number } | null = null;
   const identity: OccurrenceIdentity = {
     streamId: paycheck.streamId || "",
     date: paycheck.date,
@@ -441,7 +398,7 @@ function findMatchingIncome(
     streamCompanyType: paycheck.streamCompanyType,
     streamSourceId: paycheck.streamSourceId ?? null,
   };
-  const candidates: Array<{ entry: MatchableIncomeEntry; score: number }> = [];
+  const candidates: Array<{ row: MatchableIncomeEntry; score: number }> = [];
 
   for (const entry of incomeEntries) {
     if (usedEntryIds.has(entry.id)) continue;
@@ -449,67 +406,18 @@ function findMatchingIncome(
     // Stable identity wins: a row owned by another occurrence is off-limits.
     if (!ledgerRowAvailableForOccurrence(entry.id, identity, ownership)) continue;
     if (!sourceIdentityCompatible(identity, { sourceId: entry.source_id, incomeType: entry.income_type })) continue;
-
-    let score = 0;
-
-    // Date proximity (±3 days)
-    const eDate = parseISO(entry.income_date).getTime();
-    const daysDiff = Math.abs(pDate - eDate) / (1000 * 60 * 60 * 24);
-    if (daysDiff === 0) score += 40;
-    else if (daysDiff <= 1) score += 30;
-    else if (daysDiff <= 3) score += 15;
-    else continue; // Skip if more than 3 days apart
-
-    // Source/company match — prefer source_id, then normalized token, then substring
-    let companySignal: "source" | "strong" | "weak" | "none" = "none";
-    if (paycheck.streamSourceId && entry.source_id && paycheck.streamSourceId === entry.source_id) {
-      score += 30;
-      companySignal = "source";
-    } else {
-      const strength = companyMatchStrength(paycheck.label || "", entry.company || "");
-      if (strength === "strong") {
-        score += 30;
-        companySignal = "strong";
-      }
-    }
-
-    const importedCash = isImportedCashMatchable(entry);
-    const grossOnEntry = Number(entry.gross_amount || 0);
-    // If the entry has its own gross (accounting row), compare gross↔gross.
-    // Otherwise fall back to paycheck_amount (net deposit for imported cash).
-    const referenceAmount = grossOnEntry > 0 ? grossOnEntry : Number(entry.paycheck_amount);
-    if (referenceAmount > 0 && paycheck.grossAmount > 0) {
-      const diff = Math.abs(referenceAmount - paycheck.grossAmount);
-      const pct = diff / paycheck.grossAmount;
-      if (pct === 0) score += 30;
-      else if (pct <= 0.02) score += 25;
-      else if (pct <= 0.05) score += 15;
-      else if (pct <= 0.10) score += 5;
-      else if (importedCash && (companySignal === "source" || companySignal === "strong")) {
-        // Imported net-only row with strong source/company + date signal:
-        // don't disqualify. Small tolerance-based bonus for very rough closeness.
-        if (pct <= 0.5) score += 5;
-      }
-    }
-
-    // Date + amount alone is NOT enough — an identity signal (same source id
-    // or a strong company-name match) is required.
-    if (companySignal === "none") continue;
-
-    if (score >= 45) {
-      candidates.push({ entry, score });
-      if (!bestMatch || score > bestMatch.score) bestMatch = { entry, score };
-    }
+    // Date, identity and amount scoring is the shared likely-match rule
+    // (also used by the scheduled conversion job).
+    const score = scoreRecordedIncomeMatch(
+      { date: paycheck.date, grossAmount: paycheck.grossAmount, label: paycheck.label, sourceId: paycheck.streamSourceId },
+      entry,
+    );
+    if (score != null) candidates.push({ row: entry, score });
   }
 
-  // Ambiguous fallback: several equally plausible candidates → leave unmatched
-  // rather than guessing and mutating the wrong occurrence.
-  if (bestMatch) {
-    const tied = candidates.filter((c) => c.score === bestMatch!.score);
-    if (tied.length > 1) return null;
-  }
-
-  return bestMatch;
+  // Several equally plausible candidates → leave unmatched rather than guessing.
+  const best = pickLikelyMatch(candidates);
+  return best ? { entry: best.row, score: best.score } : null;
 }
 
 /**
@@ -525,8 +433,6 @@ function findMatchingBusinessTransaction(
   usedTxIds: Set<string>,
   ownership?: LedgerOwnershipIndex,
 ): { tx: MatchableBusinessTransaction; score: number } | null {
-  const pDate = parseISO(paycheck.date).getTime();
-  let best: { tx: MatchableBusinessTransaction; score: number } | null = null;
   const identity: OccurrenceIdentity = {
     streamId: paycheck.streamId || "",
     date: paycheck.date,
@@ -534,7 +440,7 @@ function findMatchingBusinessTransaction(
     streamCompanyType: paycheck.streamCompanyType,
     streamSourceId: paycheck.streamSourceId ?? null,
   };
-  const candidates: Array<{ tx: MatchableBusinessTransaction; score: number }> = [];
+  const candidates: Array<{ row: MatchableBusinessTransaction; score: number }> = [];
 
   for (const tx of transactions) {
     if (usedTxIds.has(tx.id)) continue;
@@ -542,51 +448,14 @@ function findMatchingBusinessTransaction(
     if (tx.transaction_type !== "income") continue;
     if (!ledgerRowAvailableForOccurrence(tx.id, identity, ownership)) continue;
     if (!sourceIdentityCompatible(identity, { sourceId: tx.source_id, incomeType: null })) continue;
-
-    let score = 0;
-    let identitySignal = false;
-    const tDate = parseISO(tx.transaction_date).getTime();
-    const daysDiff = Math.abs(pDate - tDate) / (1000 * 60 * 60 * 24);
-    if (daysDiff === 0) score += 40;
-    else if (daysDiff <= 1) score += 30;
-    else if (daysDiff <= 3) score += 15;
-    else continue;
-
-    if (paycheck.streamSourceId && tx.source_id && paycheck.streamSourceId === tx.source_id) {
-      score += 30;
-      identitySignal = true;
-    } else {
-      const pVendor = (paycheck.label || "").toLowerCase();
-      const tVendor = (tx.vendor || "").toLowerCase();
-      if (pVendor && tVendor && (pVendor.includes(tVendor) || tVendor.includes(pVendor))) {
-        score += 30;
-        identitySignal = true;
-      }
-    }
-
-    const amt = Number(tx.amount);
-    if (amt > 0 && paycheck.grossAmount > 0) {
-      const diff = Math.abs(amt - paycheck.grossAmount);
-      const pct = diff / paycheck.grossAmount;
-      if (pct === 0) score += 30;
-      else if (pct <= 0.02) score += 25;
-      else if (pct <= 0.05) score += 15;
-      else if (pct <= 0.10) score += 5;
-    }
-
-    // Same date + same amount is never enough on its own.
-    if (!identitySignal) continue;
-
-    if (score >= 45) {
-      candidates.push({ tx, score });
-      if (!best || score > best.score) best = { tx, score };
-    }
+    const score = scoreRecordedBusinessMatch(
+      { date: paycheck.date, grossAmount: paycheck.grossAmount, label: paycheck.label, sourceId: paycheck.streamSourceId },
+      tx,
+    );
+    if (score != null) candidates.push({ row: tx, score });
   }
-  if (best) {
-    const tied = candidates.filter((c) => c.score === best!.score);
-    if (tied.length > 1) return null;
-  }
-  return best;
+  const best = pickLikelyMatch(candidates);
+  return best ? { tx: best.row, score: best.score } : null;
 }
 
 /* ─── Queries ─── */
@@ -2075,16 +1944,72 @@ export function generateYearScopedProjectedPaychecks(
   }
   // Priced once, after the year's final set is known, so a paycheck moved in
   // from another year joins this year's employer wage count.
-  return applyPlannedPayrollTax(scoped.sort((a, b) => a.date.localeCompare(b.date)), rawArgs[0], rawArgs[2], args[11]);
+  return applyPlannedPayrollTax(scoped.sort((a, b) => a.date.localeCompare(b.date)), rawArgs[0], rawArgs[2], args[11], args[12]);
 }
 
 type ProjectedPaycheckArgs = [
   ...raw: Parameters<typeof generateRawProjectedPaychecks>,
   /** streamId → the employer's health premium is a pre-tax payroll benefit (see healthcarePretaxByStream). */
   healthcarePretaxStreams?: Record<string, boolean>,
+  /** Saved companies: resolve an employer by name and who works there (You / Spouse). */
+  payrollCompanies?: ReadonlyArray<PlannerPayrollCompany>,
 ];
 
-/** Same employer key everywhere: saved company id, else the normalized name. */
+export interface PlannerPayrollCompany {
+  id: string;
+  name?: string | null;
+  employeeRole?: string | null;
+  employee_role?: string | null;
+}
+
+/**
+ * Employer + taxpayer identity for the payroll walk, built once from the
+ * schedules and saved companies. Recorded paychecks and planned occurrences
+ * resolve through the same rules, so wages always land on one accumulator:
+ * employer × person (the calendar year is the walk).
+ */
+export function buildPlannerPayrollIdentity(
+  streams: ReadonlyArray<Pick<ProjectedIncomeStream, "id" | "source_id" | "company"> & { ui_income_subtype?: string | null }>,
+  companies: ReadonlyArray<PlannerPayrollCompany> = [],
+) {
+  const identity = buildPayrollEmployerIdentity([
+    ...companies.map((c) => ({ id: c.id, name: c.name, role: c.employeeRole ?? c.employee_role })),
+    ...streams.map((s) => ({ id: s.source_id, name: s.company })),
+  ]);
+  const describe = (sourceId: unknown, name: unknown, subtype: unknown) => {
+    const employerId = identity.employerId(sourceId, name);
+    const taxpayer = resolvePayrollTaxpayer(identity.role(employerId), subtype);
+    return { employerId, taxpayer };
+  };
+  const taxpayersByEmployer = new Map<string, Set<PayrollTaxpayer>>();
+  for (const s of streams) {
+    const d = describe(s.source_id, s.company, s.ui_income_subtype);
+    if (!taxpayersByEmployer.has(d.employerId)) taxpayersByEmployer.set(d.employerId, new Set());
+    taxpayersByEmployer.get(d.employerId)!.add(d.taxpayer);
+  }
+  return {
+    /** Accumulator key of a planned occurrence. */
+    keyForStream(stream: { source_id?: string | null; company?: string | null; ui_income_subtype?: string | null } | undefined, fallbackSourceId?: unknown, fallbackName?: unknown): string {
+      const d = describe(stream?.source_id ?? fallbackSourceId, stream?.company ?? fallbackName, stream?.ui_income_subtype);
+      return payrollAccumulatorKey(d.employerId, d.taxpayer);
+    },
+    /** Accumulator key of a recorded paycheck. */
+    keyForEntry(entry: { source_id?: string | null; company?: string | null; ui_income_subtype?: string | null; income_type?: string | null }): { key: string; employerId: string } {
+      const employerId = identity.employerId(entry.source_id, entry.company);
+      const role = identity.role(employerId);
+      const planned = taxpayersByEmployer.get(employerId);
+      const taxpayer: PayrollTaxpayer = role === "primary" || role === "spouse"
+        ? role
+        // No saved role: the only person planned at this employer, else the record's own type.
+        : planned && planned.size === 1
+          ? [...planned][0]
+          : resolvePayrollTaxpayer(null, entry.ui_income_subtype ?? entry.income_type);
+      return { key: payrollAccumulatorKey(employerId, taxpayer), employerId };
+    },
+  };
+}
+
+/** Accumulator key from an id or name alone (primary taxpayer). Prefer `buildPlannerPayrollIdentity`. */
 export function plannerEmployerKey(sourceId: unknown, name: unknown): string {
   return String(sourceId || `name::${String(name || "unknown").trim().toLowerCase()}`);
 }
@@ -2103,35 +2028,30 @@ export function healthcarePretaxByStream(
 }
 
 /**
- * Recorded W-2 wages and Social Security per employer for one calendar year,
- * so each employer's limits continue from what was actually paid. One
- * accumulator per employer: every schedule of the same company shares it.
+ * Recorded W-2 wages and Social Security for one calendar year, per employer
+ * and taxpayer, so each accumulator continues from what was actually paid.
+ * Every schedule of the same person at the same employer shares it; a spouse
+ * at the same employer has their own.
  */
 export function plannedPayrollBaselines(
   incomeEntries: ReadonlyArray<MatchableIncomeEntry> | undefined,
-  streams: ReadonlyArray<Pick<ProjectedIncomeStream, "id" | "source_id" | "company">>,
+  streams: ReadonlyArray<Pick<ProjectedIncomeStream, "id" | "source_id" | "company"> & { ui_income_subtype?: string | null }>,
   year: number,
   healthcarePretaxStreams: Record<string, boolean> = {},
+  companies: ReadonlyArray<PlannerPayrollCompany> = [],
 ): PayrollWalkEmployer[] {
+  const identity = buildPlannerPayrollIdentity(streams, companies);
   const pretaxSources = new Set(streams.filter((s) => s.source_id && healthcarePretaxStreams[s.id]).map((s) => s.source_id as string));
-  // Older records saved without a company link still belong to the employer of that name.
-  const sourceByName = new Map<string, string | null>();
-  for (const s of streams) {
-    if (!s.source_id) continue;
-    const name = String(s.company || "").trim().toLowerCase();
-    if (!name) continue;
-    sourceByName.set(name, sourceByName.has(name) && sourceByName.get(name) !== s.source_id ? null : s.source_id);
-  }
   const out = new Map<string, PayrollWalkEmployer>();
   for (const e of incomeEntries ?? []) {
     const row = e as any;
     if (!String(e.income_date || "").startsWith(`${year}-`)) continue;
     if (classifyStreamType(e.income_type) !== "w2" || row.source_bucket === "business" || row.is_actual === false) continue;
-    const sourceId = e.source_id || sourceByName.get(String(e.company || "").trim().toLowerCase()) || null;
-    const key = plannerEmployerKey(sourceId, e.company);
+    // Older records saved without a company link still belong to the one known employer of that name.
+    const { key, employerId } = identity.keyForEntry(row);
     const b = out.get(key) ?? { key, actualWages: 0, actualSocialSecurityWithheld: 0 };
     const gross = Math.max(0, Number(e.paycheck_amount) || 0);
-    b.actualWages! += Math.max(0, gross - paycheckSection125(row, !!sourceId && pretaxSources.has(sourceId)));
+    b.actualWages! += Math.max(0, gross - paycheckSection125(row, pretaxSources.has(employerId)));
     b.actualSocialSecurityWithheld! += Math.max(0, Number(e.ss_withholding) || 0);
     out.set(key, b);
   }
@@ -2155,8 +2075,10 @@ export function applyPlannedPayrollTax(
   streams: ReadonlyArray<ProjectedIncomeStream>,
   incomeEntries?: ReadonlyArray<MatchableIncomeEntry>,
   healthcarePretaxStreams: Record<string, boolean> = {},
+  companies: ReadonlyArray<PlannerPayrollCompany> = [],
 ): ProjectedPaycheck[] {
   if (paychecks.some((p) => p.payrollTax)) return paychecks;
+  const identity = buildPlannerPayrollIdentity(streams, companies);
   const streamById = new Map(streams.map((s) => [s.id, s] as const));
   const cents = (x: number) => Math.round(x * 100) / 100;
   const num = (v: unknown) => Number(v) || 0;
@@ -2184,7 +2106,7 @@ export function applyPlannedPayrollTax(
       return {
         id: String(i),
         date: p.date,
-        employerKey: plannerEmployerKey(stream?.source_id ?? p.streamSourceId, stream?.company ?? p.label),
+        employerKey: identity.keyForStream(stream, p.streamSourceId, p.label),
         ficaWages: occurrenceFicaWages({
           gross: num(p.grossAmount), otherPreTax, fsaTotal: fsaTotal(p.fsaDeductions ?? {}),
           hsa: num(p.hsaContribution), healthcare: num(p.healthcareDeduction),
@@ -2192,14 +2114,16 @@ export function applyPlannedPayrollTax(
         }),
         savedSocialSecurity: num(p.ssWithholding),
         savedMedicare: num(p.medicareWithholding),
-        // Bonuses, single-paycheck edits and totals without a Social Security /
-        // Medicare split are the user's own amounts.
-        fixed: p.type === "bonus" || !!p.isModified || !!p.hasDetailedBreakdown || !p.stateSeparate,
+        // Bonuses, typed-in single-paycheck amounts and totals without a
+        // Social Security / Medicare split are the user's own amounts. An
+        // edit that left payroll tax on the calculated amounts still follows
+        // the employer's limits at its (possibly moved) pay date.
+        fixed: p.type === "bonus" || !p.stateSeparate || ((!!p.isModified || !!p.hasDetailedBreakdown) && !p.payrollTaxAutomatic),
       };
     });
     const walk = walkPayrollTax({
       wageBase,
-      employers: plannedPayrollBaselines(incomeEntries, streams as any, year, healthcarePretaxStreams),
+      employers: plannedPayrollBaselines(incomeEntries, streams as any, year, healthcarePretaxStreams, companies),
       paychecks: walkInput,
     });
     const inputById = new Map(walkInput.map((w) => [w.id, w] as const));
@@ -2233,7 +2157,7 @@ export function applyPlannedPayrollTax(
 
 export function generateProjectedPaychecks(...args: ProjectedPaycheckArgs): ProjectedPaycheck[] {
   const rawArgs = args.slice(0, 11) as Parameters<typeof generateRawProjectedPaychecks>;
-  return applyPlannedPayrollTax(generateRawProjectedPaychecks(...rawArgs), rawArgs[0], rawArgs[2], args[11]);
+  return applyPlannedPayrollTax(generateRawProjectedPaychecks(...rawArgs), rawArgs[0], rawArgs[2], args[11], args[12]);
 }
 
 function generateRawProjectedPaychecks(
@@ -2487,6 +2411,14 @@ function generateRawProjectedPaychecks(
       const override = overrides?.find((o) => o.stream_id === r.streamId && (o.new_date || o.override_date) === r.date && o.action === "modify");
       Object.assign(r, projectFsa(Number(r.preTaxDeductions) || 0, fsaConfigs?.[r.streamId] ?? {}, r.date, readPlannerFsa(override ? override.notes : stream?.notes)));
     }
+  }
+
+  // Single-paycheck edits that left Social Security / Medicare on the
+  // calculated amounts keep following the employer's annual limits.
+  for (const r of rawPaychecks as Array<(typeof rawPaychecks)[number] & { payrollTaxAutomatic?: boolean }>) {
+    if (!r.isModified || r.type !== "paycheck") continue;
+    const override = overrides?.find((o) => o.stream_id === r.streamId && (o.new_date || o.override_date) === r.date && o.action === "modify");
+    if (isAutomaticPayrollNotes(override?.notes)) r.payrollTaxAutomatic = true;
   }
 
   if (employerMatchFormulas) {

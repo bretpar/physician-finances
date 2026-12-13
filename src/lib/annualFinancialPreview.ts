@@ -9,6 +9,9 @@
  *     at each employer's ceiling and the deposit grows by exactly that amount;
  *   • the anticipated excess Social Security credit is reported separately
  *     and is never added to a deposit;
+ *   • employee retirement is the saved payroll election, the same amount the
+ *     Planner and conversion use; what goes past the annual limit is flagged
+ *     and reported in `payrollTax`, never silently removed;
  *   • employer retirement is shown but never subtracted from take-home pay
  *     (the Planner's net already handles employers that do reduce pay);
  *   • business revenue, expenses, taxable profit, reserves and cash stay
@@ -17,12 +20,13 @@
  * Pure and read-only.
  */
 import type { FilingStatus } from "./taxBrackets";
-import { getProjectedTotals, applyPlannedPayrollTax, plannerEmployerKey, type ProjectedPaycheck, type ProjectedIncomeStream, type ProjectedMatchStatus, type MatchableIncomeEntry, type PlannerConversionRef } from "@/hooks/useProjectedIncome";
+import { getProjectedTotals, applyPlannedPayrollTax, plannerEmployerKey, buildPlannerPayrollIdentity, type ProjectedPaycheck, type ProjectedIncomeStream, type ProjectedMatchStatus, type MatchableIncomeEntry, type PlannerConversionRef } from "@/hooks/useProjectedIncome";
 import { normalizeFilingType } from "./filingTypes";
 import { isBusinessIncomeType } from "./ledgerRouting";
 import { deriveOtherPreTax } from "./plannerOccurrenceLedger";
 import { resolveIncomeEarnerFor } from "./incomeEarner";
 import { isProvisionalPayroll } from "./payrollConfirmation";
+import { payrollTaxpayerOfKey } from "../../supabase/functions/_shared/payrollTaxCore";
 import {
   reconcileAnnualPayrollTax,
   type AnnualPayrollTaxReconciliation,
@@ -78,8 +82,8 @@ export interface PreviewPaycheckRow extends PreviewAmounts {
   socialSecurityCeilingApplied: boolean;
   /** The 0.9% Additional Medicare was added for wages above $200,000 at this employer. */
   additionalMedicareApplied: boolean;
-  /** The deferral was reduced by the shared annual limit. */
-  deferralLimitApplied: boolean;
+  /** This paycheck's saved deferral goes past the person's annual limit. The amount is not reduced. */
+  deferralOverLimit: boolean;
   /** Amounts come from the confirmed recorded paycheck that replaced this projection. */
   recorded: boolean;
 }
@@ -175,7 +179,9 @@ export function buildAnnualFinancialPreview(input: {
   const priced = applyPlannedPayrollTax(
     [...input.paychecks], streams,
     (input.employerBaselines ?? []).length > 0 ? undefined : input.incomeEntries,
+    {}, companies,
   );
+  const identity = buildPlannerPayrollIdentity(streams, companies);
   const included = priced
     .filter((p) => statuses.has(p.matchStatus) && !p.isSkipped && p.date.startsWith(yearPrefix))
     .map((p, i) => ({ p, id: `${p.streamId}:${p.bonusEventId ?? ""}:${p.date}:${i}` }));
@@ -201,10 +207,14 @@ export function buildAnnualFinancialPreview(input: {
     const filing = normalizeFilingType(type);
     const kind: PreviewIncomeKind = filing === "w2" || filing === "scorp_w2" ? "w2" : isBusinessIncomeType(type) ? "business" : "other";
     const name = company?.nickname || company?.name || stream?.company || p.label;
+    // Employer + person, the same key the shared payroll walk counts wages on.
+    const key = p.payrollTax?.employerKey ?? identity.keyForStream(stream, p.streamSourceId, p.label);
     return {
       stream, company, kind, name,
-      key: previewEmployerKey(stream?.source_id, stream?.company ?? p.label),
-      taxpayer: resolveIncomeEarnerFor({ sourceId: stream?.source_id, companyName: stream?.company }, companies as any) as Taxpayer,
+      key,
+      taxpayer: (payrollTaxpayerOfKey(key) === "spouse"
+        ? "spouse"
+        : resolveIncomeEarnerFor({ sourceId: stream?.source_id, companyName: stream?.company }, companies as any)) as Taxpayer,
       // Canonical per-occurrence figures (income-tax withholding, Section 125, planned expenses).
       totals: getProjectedTotals([{ ...p, matchStatus: "active" }], streams, companies as any),
     };
@@ -218,6 +228,26 @@ export function buildAnnualFinancialPreview(input: {
     if (b) { b.taxpayer = b.taxpayer ?? d.taxpayer; b.name = b.name ?? d.name; }
     else baselines.set(d.key, { key: d.key, name: d.name, taxpayer: d.taxpayer });
   }
+  // Recorded contributions count toward the person's annual limit. A paycheck
+  // still shown as its planned occurrence (unconfirmed estimate, or a likely
+  // match awaiting review) is counted there, never twice.
+  if ((input.employerBaselines ?? []).length === 0) {
+    const awaitingReview = new Set(included.map(({ p }) => p.suggestedIncomeId).filter(Boolean) as string[]);
+    for (const e of (input.incomeEntries ?? []) as ReadonlyArray<Record<string, any>>) {
+      if (!String(e.income_date || "").startsWith(yearPrefix) || awaitingReview.has(e.id)) continue;
+      const filing = normalizeFilingType(e.income_type);
+      if ((filing !== "w2" && filing !== "scorp_w2") || e.source_bucket === "business" || e.is_actual === false) continue;
+      if (isProvisionalPayroll(e as any)) continue;
+      const employee = Math.max(0, n(e.retirement_401k));
+      const employer = Math.max(0, n(e.employer_retirement_contribution));
+      if (employee + employer <= 0) continue;
+      const { key } = identity.keyForEntry(e);
+      let b = baselines.get(key);
+      if (!b) { b = { key, name: e.company, taxpayer: payrollTaxpayerOfKey(key) === "spouse" ? "spouse" : resolveIncomeEarnerFor({ sourceId: e.source_id, companyName: e.company }, companies as any) as Taxpayer }; baselines.set(key, b); }
+      b.actualEmployeeDeferrals = (b.actualEmployeeDeferrals ?? 0) + employee;
+      b.actualEmployerContributions = (b.actualEmployerContributions ?? 0) + employer;
+    }
+  }
   const payrollTax = reconcileAnnualPayrollTax({
     taxYear: input.taxYear,
     filingStatus: input.filingStatus,
@@ -229,6 +259,7 @@ export function buildAnnualFinancialPreview(input: {
       id, date: p.date, employerKey: d.key,
       ficaWages: p.payrollTax?.ficaWages ?? Math.max(0, n(p.grossAmount) - d.totals.section125Deductions),
       employeeDeferral: n(p.retirement401k),
+      employerContribution: n(p.employerRetirementContribution),
       savedSocialSecurity: p.payrollTax ? p.payrollTax.savedSocialSecurity : n(p.ssWithholding),
       savedMedicare: p.payrollTax ? p.payrollTax.savedMedicare : n(p.medicareWithholding),
       fixed: p.payrollTax ? p.payrollTax.fixed : true,
@@ -246,16 +277,12 @@ export function buildAnnualFinancialPreview(input: {
     // figures from the shared payroll walk; nothing is recalculated here.
     const socialSecurity = actual ? n(actual.ss_withholding) : n(p.ssWithholding);
     const medicare = actual ? n(actual.medicare_withholding) : n(p.medicareWithholding);
-    let employeeRetirement = actual ? n(actual.retirement_401k) : n(p.retirement401k);
+    // The saved payroll election, exactly as the Planner and conversion use it.
+    const employeeRetirement = actual ? n(actual.retirement_401k) : n(p.retirement401k);
     let deposit = actual ? n(actual.deposited_amount) : n(p.netAmount);
     const ceiling = !actual && !!p.payrollTax?.socialSecurityCeilingApplied;
     const addl = !actual && n(p.payrollTax?.additionalMedicare) > 0;
-    let deferral = false;
-    if (!actual && d.kind === "w2" && r && !p.isModified && !p.hasDetailedBreakdown && r.employeeDeferral < employeeRetirement) {
-      deposit += employeeRetirement - r.employeeDeferral;
-      employeeRetirement = r.employeeDeferral;
-      deferral = true;
-    }
+    const deferral = !actual && d.kind === "w2" && !!r && r.employeeDeferralOverLimit > 0;
     const otherPreTax = actual
       ? n(actual.pre_tax_deductions)
       : p.hasDetailedBreakdown
@@ -276,7 +303,7 @@ export function buildAnnualFinancialPreview(input: {
       type: p.type,
       socialSecurityCeilingApplied: ceiling,
       additionalMedicareApplied: addl,
-      deferralLimitApplied: deferral,
+      deferralOverLimit: deferral,
       recorded: !!actual,
       paycheckCount: 1,
       grossCompensation: business ? 0 : cents(gross),

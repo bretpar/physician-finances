@@ -108,3 +108,14 @@
 - [x] Planner company and year totals from the selected year's dated paychecks (27 × $10,000 = $270,000; twelve × $6,000 = $72,000); confirmed recorded paychecks replace projections.
 - [x] 20 focused tests pass; typecheck and function check clean.
 - [ ] Deploy `planner-convert-daily` (shared walk, recurrence rule, rollover window) — waits on explicit authorization.
+
+
+# Phase 3 — final payroll, retirement and reconciliation corrections (Dec 13)
+- [x] Single-paycheck edit opens with the calculated Social Security / Medicare; unchanged amounts stay automatic (notes or date edits never restore stopped withholding, a moved paycheck is priced at its new date); typed amounts are kept.
+- [x] Social Security wages counted per employer, person and year in the Planner, annual preview, tax estimate and both conversion paths; recorded and planned paychecks resolve the employer the same way.
+- [x] Saved retirement elections used everywhere; limit, remaining capacity, projected excess and separate employer money reported; contribution change suggested separately ($30,000 vs $25,500 → $4,500 over, $6,000 employer).
+- [x] Scheduled and in-app conversion wait on a likely recorded match and on earlier unresolved paychecks of the same employer and person ($620, then $142.60).
+- [x] Paycheck details list each withholding, the total and "Social Security wage base reached".
+- [x] 18 focused tests pass; typecheck and function check clean; no regressions in related suites.
+- [ ] Deploy `planner-convert-daily` — waits on explicit authorization.
+- [ ] A dismissed likely match is not saved, so automatic conversion keeps waiting on it (manual conversion still works) — needs a decision.

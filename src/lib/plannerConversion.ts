@@ -27,10 +27,11 @@ import {
   type ProjectedPaycheck,
   upsertBusinessIncomeMirror,
   employerRetirementReducesByStream,
-  fsaConfigsByStream, healthcarePretaxByStream } from "@/hooks/useProjectedIncome";
+  fsaConfigsByStream, healthcarePretaxByStream, buildPlannerPayrollIdentity } from "@/hooks/useProjectedIncome";
 import { toCanonicalIncomeType } from "@/lib/filingTypes";
 import { getTodayLocalDateString } from "@/lib/localDate";
 import { buildOccurrenceLedgerFields } from "@/lib/plannerOccurrenceLedger";
+import { createPayrollConversionSequence } from "../../supabase/functions/_shared/payrollTaxCore";
 
 interface PlannerConversionRow {
   stream_id: string | null;
@@ -51,7 +52,7 @@ export interface ConversionRunResult {
     company: string;
     date: string;
     matchStatus: string;
-    decision: "converted" | "duplicate" | "exists" | "error" | "skipped_future" | "skipped_matched";
+    decision: "converted" | "duplicate" | "exists" | "error" | "skipped_future" | "skipped_matched" | "deferred_earlier_unresolved";
     bucket?: "personal" | "business";
     error?: string;
   }>;
@@ -406,7 +407,7 @@ export async function runPlannerConversionForCurrentUser(): Promise<ConversionRu
         .select("auto_convert_future_income_to_ledger, organization_id, timezone")
         .limit(1)
         .maybeSingle(),
-      supabase.from("companies").select("id, name, company_type, advanced_field_visibility"),
+      supabase.from("companies").select("id, name, company_type, advanced_field_visibility, employee_role"),
       (supabase as any).from("company_closure_periods").select("id, company_id, closed_on, reopened_on"),
     ]);
   // Fail closed: if closure periods can't be read, don't auto-convert at all
@@ -452,7 +453,7 @@ export async function runPlannerConversionForCurrentUser(): Promise<ConversionRu
       origin_planner_conversion_id: t.origin_planner_conversion_id ?? null,
     }));
 
-  const projectionCompanies = (companiesRes.data || []).map((c: any) => ({ id: c.id, companyType: c.company_type, advancedFieldVisibility: c.advanced_field_visibility }));
+  const projectionCompanies = (companiesRes.data || []).map((c: any) => ({ id: c.id, name: c.name, employeeRole: c.employee_role, companyType: c.company_type, advancedFieldVisibility: c.advanced_field_visibility }));
   // Use the user's chosen timezone (Tax Profile → Timezone) so a paycheck
   // dated 5/16 doesn't get converted late on 5/15 just because UTC has
   // already rolled over. Falls back to America/Los_Angeles when unset.
@@ -472,7 +473,7 @@ export async function runPlannerConversionForCurrentUser(): Promise<ConversionRu
     undefined,
     fsaConfigsByStream(streams, projectionCompanies),
     year,
-    healthcarePretaxByStream(streams, projectionCompanies),
+    healthcarePretaxByStream(streams, projectionCompanies), projectionCompanies,
   );
   // Year rollover: a late-December paycheck that was still unprocessed when
   // the year changed stays eligible for a short window instead of being lost.
@@ -496,6 +497,16 @@ export async function runPlannerConversionForCurrentUser(): Promise<ConversionRu
     bonusByKey.set(`${b.stream_id}:${b.scheduled_date}`, b);
   }
 
+  // Pay-date order per employer and person: a W-2 paycheck is priced from the
+  // wages recorded before it, so it waits while an earlier one is unresolved.
+  const payrollIdentity = buildPlannerPayrollIdentity(streams, projectionCompanies);
+  const sequence = createPayrollConversionSequence();
+  const sequenceKey = (p: ProjectedPaycheck, s: ProjectedIncomeStream | undefined): string | null => {
+    const type = toCanonicalIncomeType(s?.company_type ?? p.streamCompanyType ?? "");
+    if (type !== "w2") return null;
+    return p.payrollTax?.employerKey ?? payrollIdentity.keyForStream(s, p.streamSourceId, p.label);
+  };
+
   for (const p of paychecks) {
     const stream = streamById.get(p.streamId);
     const company = stream?.company || p.label || "(unknown)";
@@ -513,11 +524,18 @@ export async function runPlannerConversionForCurrentUser(): Promise<ConversionRu
       p.matchStatus === "converted" ||
       p.matchStatus === "suggested"
     ) {
+      // A likely recorded match awaiting review keeps this paycheck unresolved.
+      if (p.matchStatus === "suggested") sequence.hold(sequenceKey(p, stream), p.date);
       stats.audit!.push({ streamId: p.streamId, company, date: p.date, matchStatus: p.matchStatus, decision: "skipped_matched" });
       continue;
     }
 
     if (!stream) continue;
+    const seqKey = sequenceKey(p, stream);
+    if (sequence.mustWait(seqKey, p.date)) {
+      stats.audit!.push({ streamId: p.streamId, company, date: p.date, matchStatus: p.matchStatus, decision: "deferred_earlier_unresolved" });
+      continue;
+    }
 
     const bonus = p.type === "bonus" ? bonusByKey.get(`${p.streamId}:${p.date}`) : undefined;
 
@@ -540,6 +558,7 @@ export async function runPlannerConversionForCurrentUser(): Promise<ConversionRu
         decision: "error", error: (err as Error).message,
       });
       stats.errors++;
+      sequence.hold(seqKey, p.date);
       continue;
     }
 
@@ -549,7 +568,7 @@ export async function runPlannerConversionForCurrentUser(): Promise<ConversionRu
     if (result === "converted") stats.converted++;
     else if (result === "duplicate") stats.duplicateSkipped++;
     else if (result === "exists") stats.alreadyConverted++;
-    else stats.errors++;
+    else { stats.errors++; sequence.hold(seqKey, p.date); }
   }
 
   persistLastRun(stats);

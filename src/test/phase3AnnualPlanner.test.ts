@@ -79,7 +79,10 @@ describe("annual payroll tax reconciliation", () => {
     });
     expect(r.paychecks[0].socialSecurityWages).toBe(2300);
     expect(r.paychecks[0].socialSecurityCeilingReached).toBe(true);
-    expect(r.paychecks[1].employeeDeferral).toBe(400);
+    // The saved election is kept; the part past the shared limit is reported.
+    expect(r.paychecks[1].employeeDeferral).toBe(600);
+    expect(r.paychecks[1].employeeDeferralOverLimit).toBe(200);
+    expect(r.taxpayers[0].employeeDeferralsOverLimit).toBe(200);
     expect(r.taxpayers[0].employeeDeferralLimitReachedOn).toBe("2027-11-19");
   });
 });

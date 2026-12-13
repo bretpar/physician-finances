@@ -4,10 +4,14 @@ import {
   type PaycheckPlanDraft, type PaycheckPlanMethod, type PlanFieldSpecs,
 } from "@/lib/paycheckPlanMethods";
 import { parseISO } from "date-fns";
-import { PayrollLimitsNote } from "@/components/tax/PayrollLimitsNote";
+import { PayrollLimitsNote, RetirementLimitNote } from "@/components/tax/PayrollLimitsNote";
+import { getEmployeeDeferralLimit, getCatchUpForDateOfBirth } from "@/lib/retirementContributionRoom";
 import { buildAnnualFinancialPreview } from "@/lib/annualFinancialPreview";
 import { firstPayDateOnOrAfter, payDatesInYear } from "@/lib/paySchedule";
 import { rescaleAutomaticPayrollTax } from "@/lib/paycheckPlanMethods";
+import { hydrateOverridePayrollTax, finalizeOverridePayrollTax, type OverridePayrollHydration } from "@/lib/plannerPayrollOverride";
+import { withAutomaticPayrollNote } from "../../supabase/functions/_shared/payrollTaxCore";
+import { recommendDeferralAdjustments } from "@/lib/annualPayrollTax";
 import { InvestmentIncompleteNotice } from "@/components/tax/InvestmentIncompleteNotice";
 import { FSA_KINDS, FSA_LABELS, fsaTotal, readPlannerFsa, plannerFsaNotes, projectFsa, readFsaConfigs, type FsaKind } from "@/lib/fsaDeductions";
 import { employerMatchFormulaByStream, isW2CompanyType, plannerEmployerInput, plannerEmployerNotes } from "@/lib/employerMatchPaycheck";
@@ -201,6 +205,35 @@ export function sumDetailedWithholding(f: {
   federal_withholding: string; ss_withholding: string; medicare_withholding: string; state_withholding?: string;
 }): number {
   return buildTotalFederalPayrollTaxes(f);
+}
+
+/**
+ * Withholding lines for the paycheck detail card. With a classified breakdown:
+ * federal income tax, Social Security, Medicare, the 0.9% Additional Medicare,
+ * state (deducted separately) and the total — the same amounts the take-home
+ * figure uses. A total without a breakdown stays one line.
+ */
+export function withholdingDetailFields(e: ProjectedPaycheck): Array<{ label: string; value: string; mono?: boolean; subtle?: boolean }> {
+  const money = (v: number) => v.toLocaleString("en-US", { style: "currency", currency: "USD" });
+  const federal = Number(e.federalWithholding || 0);
+  const ss = Number(e.ssWithholding || 0);
+  const medicareAll = Number(e.medicareWithholding || 0);
+  const additional = Math.min(medicareAll, Number(e.payrollTax?.additionalMedicare || 0));
+  const medicare = Math.round((medicareAll - additional) * 100) / 100;
+  const state = e.stateSeparate ? Number(e.stateWithholding || 0) : 0;
+  const total = Math.round((Number(e.taxesWithheld || 0) + state) * 100) / 100;
+  const ceiling = !!e.payrollTax?.socialSecurityCeilingApplied;
+  const classified = !!e.stateSeparate && federal + ss + medicareAll + state > 0;
+  if (!classified) return total > 0 ? [{ label: "− Total withholding", value: money(total), mono: true }] : [];
+  return [
+    ...(federal > 0 ? [{ label: "− Federal income tax", value: money(federal), mono: true }] : []),
+    ...(ss > 0 || ceiling ? [{ label: "− Social Security", value: money(ss), mono: true }] : []),
+    ...(ceiling ? [{ label: "Social Security wage base reached", value: ss > 0 ? "Reduced" : "None withheld", subtle: true }] : []),
+    ...(medicare > 0 ? [{ label: "− Medicare", value: money(medicare), mono: true }] : []),
+    ...(additional > 0 ? [{ label: "− Additional Medicare (0.9%)", value: money(additional), mono: true }] : []),
+    ...(state > 0 ? [{ label: "− State income tax", value: money(state), mono: true }] : []),
+    { label: "Total withholding", value: money(total), mono: true },
+  ];
 }
 
 /** True when any withholding component (incl. state) is classified. */
@@ -503,6 +536,8 @@ export default function ProjectedIncome() {
   // Override edit state
   const [overrideTarget, setOverrideTarget] = useState<{ streamId: string; date: string } | null>(null);
   const [overrideSaving, setOverrideSaving] = useState(false);
+  /** Calculated Social Security / Medicare the edit dialog opened with, and the occurrence they belong to. */
+  const [overridePayroll, setOverridePayroll] = useState<{ entry: ProjectedPaycheck; hydrated: OverridePayrollHydration } | null>(null);
   /** UI-only: whether the Detailed breakdown card is expanded. Never affects saved values. */
   const [breakdownOpen, setBreakdownOpen] = useState(false);
 
@@ -589,7 +624,7 @@ export default function ProjectedIncome() {
   const projectedPaychecks = useMemo(() => {
     if (!streams || !bonuses) return [];
     return generateYearScopedProjectedPaychecks(streams, bonuses, incomeEntriesForMatching, overrides || [], plannerConversions || [], businessTxsForMatching,
-      employerRetirementReducesByStream(streams, companies), closureLookup, employerMatchFormulaByStream(streams, companies), fsaConfigsByStream(streams, companies), planYear, healthcarePretaxByStream(streams, companies));
+      employerRetirementReducesByStream(streams, companies), closureLookup, employerMatchFormulaByStream(streams, companies), fsaConfigsByStream(streams, companies), planYear, healthcarePretaxByStream(streams, companies), companies as any);
   }, [streams, bonuses, incomeEntriesForMatching, overrides, plannerConversions, businessTxsForMatching, companies, closureLookup, planYear]);
 
   const projectedTotals = useMemo(() => getProjectedTotals(projectedPaychecks, streams || []), [projectedPaychecks, streams]);
@@ -597,10 +632,9 @@ export default function ProjectedIncome() {
   // Company and annual totals come from the selected year's dated paychecks in
   // the shared annual preview (confirmed recorded paychecks replace their
   // projections) — never from pay frequency × amount.
-  const yearGrossByStream = useMemo(() => {
-    const out: Record<string, number> = {};
-    if (!streams) return out;
-    const preview = buildAnnualFinancialPreview({
+  const annualPreview = useMemo(() => {
+    if (!streams) return null;
+    return buildAnnualFinancialPreview({
       taxYear: planYear,
       filingStatus: ((taxSettings as any)?.filingStatus || "single") as any,
       paychecks: projectedPaychecks,
@@ -609,12 +643,24 @@ export default function ProjectedIncome() {
       includeStatuses: ["active", "past_due", "suggested", "matched", "converted"],
       incomeEntries: incomeEntriesForMatching as any,
       conversions: (plannerConversions || []) as any,
+      // Your own limit includes the age-based catch-up; a spouse's date of birth is not saved.
+      employeeDeferralLimit: {
+        primary: getEmployeeDeferralLimit(planYear, getCatchUpForDateOfBirth(planYear, (taxSettings as any)?.dateOfBirth ?? null)),
+      },
     });
-    for (const row of preview.paychecks) {
+  }, [streams, projectedPaychecks, companies, planYear, taxSettings, incomeEntriesForMatching, plannerConversions]);
+  const yearGrossByStream = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const row of annualPreview?.paychecks ?? []) {
       out[row.streamId] = Math.round(((out[row.streamId] || 0) + row.grossCompensation + row.businessRevenue) * 100) / 100;
     }
     return out;
-  }, [streams, projectedPaychecks, companies, planYear, taxSettings, incomeEntriesForMatching, plannerConversions]);
+  }, [annualPreview]);
+  // A separate suggestion only: the plan keeps the saved elections until a dated change is saved.
+  const deferralRecommendations = useMemo(
+    () => (annualPreview ? recommendDeferralAdjustments(annualPreview.payrollTax, { effectiveFrom: getTodayLocalDateString() }) : []),
+    [annualPreview],
+  );
 
   // Same source breakdown that supplies the shared forecast, never raw ledger
   // mirrors or a separate annual target calculation.
@@ -1238,13 +1284,15 @@ export default function ProjectedIncome() {
     const otherPreTax = hasDetailed
       ? deriveOtherPreTax(preTaxWithoutFsa, detail?.healthcareDeduction, detail?.hsaContribution)
       : preTaxWithoutFsa;
+    const payrollHydration = hydrateOverridePayrollTax(entry, detail);
+    setOverridePayroll({ entry, hydrated: payrollHydration });
     setOverrideForm({
       paycheck_amount: String(entry.grossAmount),
       taxes_withheld: String(entry.taxesWithheld),
       retirement_401k: String(entry.retirement401k),
       employer_retirement_contribution: plannerEmployerInput(existing?.action === "modify" ? existing : stream),
       pre_tax_deductions: String(otherPreTax),
-      notes: plannerEmployerNotes(plannerFsaNotes(existing?.notes || "", {})),
+      notes: withAutomaticPayrollNote(plannerEmployerNotes(plannerFsaNotes(existing?.notes || "", {})), false),
       fsa_included: Object.fromEntries(Object.entries(readPlannerFsa(existing ? existing.notes : stream?.notes)).map(([k, v]) => [k, String(v)])),
       // Date field shows where this occurrence currently sits.
       new_date: entry.date,
@@ -1255,8 +1303,11 @@ export default function ProjectedIncome() {
         Number(detail?.federalWithholding || 0) + Number(detail?.ssWithholding || 0) +
           Number(detail?.medicareWithholding || 0) + Number(detail?.stateWithholding || 0) > 0,
       federal_withholding: detail?.federalWithholding ? String(detail.federalWithholding) : "",
-      ss_withholding: detail?.ssWithholding ? String(detail.ssWithholding) : "",
-      medicare_withholding: detail?.medicareWithholding ? String(detail.medicareWithholding) : "",
+      // The occurrence's own calculated Social Security / Medicare (after the
+      // employer's annual limits), so the parts add up to the total above —
+      // never the parent schedule's per-paycheck amounts.
+      ss_withholding: payrollHydration.ss_withholding,
+      medicare_withholding: payrollHydration.medicare_withholding,
       state_withholding: detail?.stateWithholding ? String(detail.stateWithholding) : "",
       healthcare_deduction: detail?.healthcareDeduction ? String(detail.healthcareDeduction) : "",
       hsa_contribution: detail?.hsaContribution ? String(detail.hsaContribution) : "",
@@ -1280,6 +1331,16 @@ export default function ProjectedIncome() {
       overrideForm.new_date && overrideForm.new_date !== overrideTarget.date
         ? overrideForm.new_date
         : null;
+    // Social Security / Medicare left on the calculated amounts stay automatic
+    // (they keep following the employer's annual limits, also after a date
+    // change); typed-in amounts are saved exactly as entered.
+    const payrollTax = finalizeOverridePayrollTax({
+      entry: overridePayroll?.entry,
+      hydrated: overridePayroll?.hydrated,
+      financials: buildOverrideFinancials(overrideForm),
+      grossAmount: num(overrideForm.paycheck_amount),
+      notes: overrideForm.notes,
+    });
     const payload = {
       stream_id: overrideTarget.streamId,
       override_date: overrideTarget.date,
@@ -1287,8 +1348,8 @@ export default function ProjectedIncome() {
       paycheck_amount: num(overrideForm.paycheck_amount),
       // When a detailed breakdown exists it is the source of truth: the basic
       // totals are derived from the components, never added to them.
-      ...buildOverrideFinancials(overrideForm),
-      notes: plannerEmployerNotes(plannerFsaNotes(overrideForm.notes, Object.fromEntries(Object.entries(overrideForm.fsa_included ?? {}).filter(([, v]) => v !== "").map(([k, v]) => [k, num(v ?? "")]))), overrideForm.employer_retirement_contribution.trim() === "" ? "auto" : "manual"),
+      ...payrollTax.financials,
+      notes: plannerEmployerNotes(plannerFsaNotes(payrollTax.notes, Object.fromEntries(Object.entries(overrideForm.fsa_included ?? {}).filter(([, v]) => v !== "").map(([k, v]) => [k, num(v ?? "")]))), overrideForm.employer_retirement_contribution.trim() === "" ? "auto" : "manual"),
       new_date: movedDate,
     };
     setOverrideSaving(true);
@@ -1621,6 +1682,7 @@ export default function ProjectedIncome() {
       )}
 
         <PayrollLimitsNote reconciliation={payrollTaxReconciliation} />
+        <RetirementLimitNote reconciliation={annualPreview?.payrollTax} recommendations={deferralRecommendations} />
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg font-semibold text-foreground">Monthly Plan</h2>
@@ -1791,6 +1853,11 @@ export default function ProjectedIncome() {
                               </div>
                               {statusNote && (
                                 <p className={`text-[11px] leading-tight mt-0.5 truncate ${statusNoteTone}`}>{statusNote}</p>
+                              )}
+                              {entry.payrollTax?.socialSecurityCeilingApplied && !isSkipped && (
+                                <p className="text-[11px] leading-tight mt-0.5 truncate text-muted-foreground" data-testid="ss-wage-base-reached">
+                                  Social Security wage base reached
+                                </p>
                               )}
                             </div>
                           </div>
@@ -2854,6 +2921,15 @@ export default function ProjectedIncome() {
                               {taxSettings?.stateIncomeTaxEnabled && field("State income tax", "state_withholding")}
                               {field("Social Security", "ss_withholding")}
                               {field("Medicare", "medicare_withholding")}
+                              {overridePayroll?.hydrated.automatic && (
+                                <p className="col-span-2 text-xs text-muted-foreground" data-testid="override-payroll-auto-note">
+                                  {overridePayroll.hydrated.ceilingApplied
+                                    ? "Social Security wage base reached at this employer, so less is withheld on this paycheck. "
+                                    : ""}
+                                  Social Security and Medicare are calculated from this employer's pay so far this year and stay
+                                  automatic unless you change them here.
+                                </p>
+                              )}
                             </AccordionContent>
                           </AccordionItem>
                           <AccordionItem value="retirement">
@@ -3257,12 +3333,12 @@ export default function ProjectedIncome() {
             title: "Tax details",
             fields: [
               { label: "Gross", value: fmtFull(e.grossAmount), mono: true },
-              ...(e.taxesWithheld > 0 ? [{ label: "− Taxes withheld", value: fmtFull(e.taxesWithheld), mono: true }] : []),
+              ...withholdingDetailFields(e),
               ...(e.retirement401k > 0 ? [{ label: "− 401(k)", value: fmtFull(e.retirement401k), mono: true }] : []),
               ...FSA_KINDS.filter((k) => (e.fsaDeductions?.[k] || 0) > 0).map((k) => ({ label: `− ${FSA_LABELS[k]}`, value: fmtFull(e.fsaDeductions?.[k] ?? 0), mono: true })),
               ...(Math.max(0, e.preTaxDeductions - fsaTotal(e.fsaDeductions ?? {})) > 0 ? [{ label: "− Other pre-tax", value: fmtFull(Math.max(0, e.preTaxDeductions - fsaTotal(e.fsaDeductions ?? {}))), mono: true }] : []),
               ...(e.healthcareDeduction > 0 ? [{ label: "− Healthcare", value: fmtFull(e.healthcareDeduction), mono: true }] : []),
-              { label: "Projected net pay", value: fmtFull(Math.max(0, e.netAmount ?? 0)), mono: true },
+              { label: "Expected net deposit", value: fmtFull(Math.max(0, e.netAmount ?? 0)), mono: true },
               ...(fsaTotal(e.fsaDeductions ?? {}) > 0 ? [{ label: "FSA lowers net pay by", value: fmtFull(fsaTotal(e.fsaDeductions ?? {})), mono: true }] : []),
               ...((e.employerRetirementContribution || 0) > 0 || (e.type === "paycheck" && isW2CompanyType(e.streamCompanyType) && plannerEmployerInput(override?.action === "modify" ? override : streams.find((s) => s.id === e.streamId)) !== "")
                 ? [{ label: isW2CompanyType(e.streamCompanyType) ? e.employerMatchEstimated ? "Employer match · Estimated" : "Employer match · Manual" : "Employer retirement", value: fmtFull(e.employerRetirementContribution || 0), mono: true }] : []),

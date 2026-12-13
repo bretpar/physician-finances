@@ -171,7 +171,7 @@ export function useQuarterRecommendationInput(
             undefined,
             fsaConfigsByStream(streams || [], companies || []),
             taxYear,
-            healthcarePretaxByStream(streams || [], companies || []),
+            healthcarePretaxByStream(streams || [], companies || []), (companies || []) as any,
           ),
       ),
     [streams, bonuses, incomeEntries, overrides, plannerConversions, businessTxsForMatching, closureLookup, companies, taxYear, excludeTransactionId],

@@ -1,6 +1,6 @@
 import { Info } from "lucide-react";
 import { formatDate } from "@/lib/localDate";
-import type { AnnualPayrollTaxReconciliation } from "@/lib/annualPayrollTax";
+import type { AnnualPayrollTaxReconciliation, DeferralAdjustmentRecommendation } from "@/lib/annualPayrollTax";
 
 const money = (n: number) =>
   n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
@@ -38,6 +38,65 @@ export function PayrollLimitsNote({ reconciliation }: { reconciliation: AnnualPa
           federal tax return.
         </p>
       ))}
+    </div>
+  );
+}
+
+/**
+ * Employee retirement contributions against one person's yearly limit across
+ * all employers. Shown only when the saved payroll elections go past the
+ * limit: the plan keeps those elections (employers do not stop each other's
+ * contributions), and a lower amount is suggested separately.
+ */
+export function RetirementLimitNote({
+  reconciliation,
+  recommendations = [],
+}: {
+  reconciliation: AnnualPayrollTaxReconciliation | null | undefined;
+  recommendations?: DeferralAdjustmentRecommendation[];
+}) {
+  if (!reconciliation) return null;
+  const over = reconciliation.taxpayers.filter((t) => t.employeeDeferralsOverLimit >= 1);
+  if (over.length === 0) return null;
+  const several = reconciliation.taxpayers.length > 1;
+  return (
+    <div className="rounded-xl border border-border bg-muted/30 p-4 space-y-2" data-testid="retirement-limit-note">
+      <p className="flex items-center gap-2 text-sm font-semibold text-foreground">
+        <Info className="h-4 w-4 shrink-0 text-primary" />
+        Retirement contribution limit in {reconciliation.taxYear}
+      </p>
+      {over.map((t) => {
+        const rec = recommendations.find((r) => r.taxpayer === t.taxpayer);
+        return (
+          <div key={t.taxpayer} className="space-y-1 text-sm text-muted-foreground">
+            <p>
+              {several ? (t.taxpayer === "spouse" ? "Spouse: planned " : "You: planned ") : "Planned "}
+              paycheck contributions add up to <span className="font-medium text-foreground">{money(t.employeeDeferrals)}</span>,
+              which is <span className="font-medium text-foreground">{money(t.employeeDeferralsOverLimit)}</span> over the{" "}
+              {money(t.employeeDeferralLimit)} yearly limit across all employers
+              {t.employeeDeferralLimitReachedOn ? ` (reached around ${formatDate(t.employeeDeferralLimitReachedOn)})` : ""}.
+              Employer contributions of {money(t.employerContributions)} are separate and do not count toward it.
+            </p>
+            <p>
+              Each employer keeps taking the amount you elected, so the plan and paychecks still show it.
+              {rec && rec.employers.length > 0 && (
+                <>
+                  {" "}To stay within the limit, from {formatDate(rec.effectiveFrom)} you could lower contributions to about{" "}
+                  {rec.employers.map((e, i) => (
+                    <span key={e.employerKey}>
+                      {i > 0 ? (i === rec.employers.length - 1 ? " and " : ", ") : ""}
+                      <span className="font-medium text-foreground">{money(e.suggestedPerPaycheck)}</span> per paycheck
+                      {e.name ? <> at <span className="capitalize">{e.name}</span></> : null}
+                    </span>
+                  ))}
+                  . Change the income from that date to apply it; take-home pay and the tax estimate update then.
+                  {rec.unresolvedExcess >= 1 ? ` About ${money(rec.unresolvedExcess)} is already past the limit and cannot be fixed by later paychecks.` : ""}
+                </>
+              )}
+            </p>
+          </div>
+        );
+      })}
     </div>
   );
 }

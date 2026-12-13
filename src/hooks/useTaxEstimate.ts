@@ -1180,7 +1180,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
             employerMatchFormulaByStream(streams || [], companies),
             fsaConfigsByStream(streams || [], companies),
             explicitTaxYear,
-            healthcarePretaxByStream(streams || [], companies),
+            healthcarePretaxByStream(streams || [], companies), companies as any,
           ),
       );
       const projTotals = getProjectedTotals(projectedPaychecks, streams || [], companies || []);
@@ -1392,8 +1392,13 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       };
       // Name first (resolved from the saved company) so a paycheck without a
       // company id still joins the same employer as its Planner stream.
-      const employerKey = (sourceId: unknown, name: unknown) =>
-        String((sourceId ? companyById.get(String(sourceId))?.name : "") || name || sourceId || "unknown").trim().toLowerCase();
+      // Each person has their own wage count: a spouse at the same employer
+      // is a separate accumulator, never merged by the employer's name.
+      const employerKey = (sourceId: unknown, name: unknown, taxpayer?: "primary" | "spouse") => {
+        const base = String((sourceId ? companyById.get(String(sourceId))?.name : "") || name || sourceId || "unknown").trim().toLowerCase();
+        const who = taxpayer ?? resolveIncomeEarnerFor({ sourceId: (sourceId as string) ?? null, companyName: (name as string) ?? null }, earnerCompanies);
+        return who === "spouse" ? `${base}::spouse` : base;
+      };
       // ── Annual Social Security reconciliation (same employers, same wages) ─
       // Per employer and per taxpayer, in pay-date order: each employer stops
       // at the wage base on its own, so several employers can over-withhold.
@@ -1426,9 +1431,9 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       for (const c of (ytdCatchups || []) as any[]) {
         if (c.tax_year !== currentYear || c.source_type !== "w2") continue;
         const section125 = Number(c.healthcare_premiums || 0) + Number(c.dental_vision || 0) + Number(c.hsa_contribution || 0);
-        medicareEmployer(employerKey(c.company_id, c.company_name)).actualWages += Math.max(0, Number(c.gross_income || 0) - section125);
+        medicareEmployer(employerKey(c.company_id, c.company_name, c.owner_person === "spouse" ? "spouse" : undefined)).actualWages += Math.max(0, Number(c.gross_income || 0) - section125);
         const payrollRow = payrollEmployer(
-          employerKey(c.company_id, c.company_name),
+          employerKey(c.company_id, c.company_name, c.owner_person === "spouse" ? "spouse" : undefined),
           c.owner_person === "spouse" ? "spouse" : earnerOf(c.company_id, c.company_name),
           c.company_name,
         );

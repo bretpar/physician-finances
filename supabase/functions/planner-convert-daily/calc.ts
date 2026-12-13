@@ -2,7 +2,8 @@
 // Pure calculation helpers for the daily conversion job (unit-tested from src/test).
 // deno-lint-ignore no-explicit-any
 type Row = Record<string, any>;
-import { occurrenceFicaWages, pricePlannedPaycheck, socialSecurityWageBaseFor } from "../_shared/payrollTaxCore.ts";
+import { occurrenceFicaWages, pricePlannedPaycheck, socialSecurityWageBaseFor, isAutomaticPayrollNotes } from "../_shared/payrollTaxCore.ts";
+import { scoreRecordedIncomeMatch, scoreRecordedBusinessMatch, pickLikelyMatch } from "../_shared/plannerMatchCore.ts";
 // ── Mirrors src/hooks/useProjectedIncome.ts resolveOccurrenceDetail and
 // src/lib/plannerOccurrenceLedger.ts (splitStreamTax, buildOccurrenceLedgerFields).
 // Edge runtime cannot import app code; keep these in sync.
@@ -141,7 +142,10 @@ export function applyPayrollTax(
     hsa, healthcare, healthcarePretax: !!opts.healthcarePretax,
   });
   const wageBase = socialSecurityWageBaseFor(Number(String(o.date).slice(0, 4)));
-  const fixed = o.type === "bonus" || !!o.isModified || !!o.hasDetailedBreakdown || !o.stateSeparate;
+  // Same rule as the app: an edited paycheck keeps typed-in amounts, but one
+  // whose Social Security / Medicare were left automatic still follows the limits.
+  const automaticEdit = !!o.isModified && isAutomaticPayrollNotes(o.fsaNotes);
+  const fixed = o.type === "bonus" || !o.stateSeparate || ((!!o.isModified || !!o.hasDetailedBreakdown) && !automaticEdit);
   if (!opts.w2 || fixed || !wageBase) return { ...o, ficaWages: opts.w2 ? ficaWages : 0 };
   const priced = pricePlannedPaycheck({
     wageBase,
@@ -158,4 +162,51 @@ export function applyPayrollTax(
     medicareWithholding: priced.medicare,
     taxesWithheld: Math.round((num(o.taxesWithheld) - priced.takeHomeChange) * 100) / 100,
   };
+}
+
+const BUSINESS_INCOME_TYPES = new Set(["1099", "1099_schedule_c", "k1", "k1_partnership", "scorp_distribution"]);
+const isBusinessIncome = (t: unknown) => BUSINESS_INCOME_TYPES.has(String(t || "").toLowerCase().trim());
+
+/**
+ * The Planner's likely-match review rule, for the scheduled job: the recorded
+ * row (personal income entry or business income transaction) that the Planner
+ * would show as a match for this occurrence, or null. A match means the
+ * paycheck may already be recorded, so the job must not create another draft
+ * until the user confirms or dismisses it in the Planner.
+ *
+ * `used` holds rows already claimed by an earlier occurrence in this run and
+ * is updated here; `owners` maps a ledger row to the occurrence that already
+ * owns it through a saved conversion.
+ */
+export function findLikelyRecordedMatch(
+  occ: { date: string; amount: number; bonusId?: string | null },
+  stream: { id: string; company?: string | null; source_id?: string | null; company_type?: string | null },
+  rows: ReadonlyArray<Row>,
+  opts: { bucket: "personal" | "business"; used: Set<string>; owners?: Map<string, string> },
+): Row | null {
+  const selfKey = occ.bonusId ? `bonus:${occ.bonusId}` : `stream:${stream.id}:${occ.date}`;
+  const planned = { date: occ.date, grossAmount: num(occ.amount), label: String(stream.company || ""), sourceId: stream.source_id ?? null };
+  const plannedBusiness = isBusinessIncome(stream.company_type);
+  const candidates: Array<{ row: Row; score: number }> = [];
+  for (const r of rows) {
+    if (opts.used.has(r.id)) continue;
+    const owner = opts.owners?.get(r.id);
+    if (owner && owner !== selfKey) continue;
+    if (stream.source_id && r.source_id && stream.source_id !== r.source_id) continue;
+    let score: number | null;
+    if (opts.bucket === "business") {
+      if (r.status !== "active" || r.transaction_type !== "income") continue;
+      score = scoreRecordedBusinessMatch(planned, r);
+    } else {
+      if (r.status === "projected") continue;
+      // Never across W-2 and business income.
+      if (r.income_type && stream.company_type && isBusinessIncome(r.income_type) !== plannedBusiness) continue;
+      score = scoreRecordedIncomeMatch(planned, r);
+    }
+    if (score != null) candidates.push({ row: r, score });
+  }
+  const best = pickLikelyMatch(candidates);
+  if (!best) return null;
+  opts.used.add(best.row.id);
+  return best.row;
 }

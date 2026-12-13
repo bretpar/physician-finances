@@ -59,7 +59,7 @@ export function usePlannerAllocationCandidates(year: number | null) {
       streams, bonuses, (incomeEntries || []) as any, overrides || [], plannerConversions || [], businessTxs as any,
       employerRetirementReducesByStream(streams, companies), closureLookup,
       employerMatchFormulaByStream(streams, companies), fsaConfigsByStream(streams, companies), year,
-      healthcarePretaxByStream(streams, companies),
+      healthcarePretaxByStream(streams, companies), companies as any,
     );
     return all
       .filter((p) => !p.isSkipped && (p.matchStatus === "past_due" || p.matchStatus === "active" || p.matchStatus === "suggested"))

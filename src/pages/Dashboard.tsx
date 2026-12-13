@@ -162,7 +162,7 @@ export default function Dashboard() {
       employerMatchFormulaByStream(streams || [], companies),
       fsaConfigsByStream(streams || [], companies),
       projectionYear,
-      healthcarePretaxByStream(streams || [], companies),
+      healthcarePretaxByStream(streams || [], companies), companies as any,
     ),
     [streams, bonuses, incomeEntries, overrides, plannerConversions, businessTxsForMatching, closureLookup, companies, projectionYear],
   );
