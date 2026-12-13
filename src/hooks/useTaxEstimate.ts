@@ -856,21 +856,55 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     // Year-to-date catch-up deferrals by owner, for each person's own limit.
     const catchupDeferrals: Array<{ ownerPerson: unknown; companyId: unknown; companyName: unknown; amount: number }> = [];
     const allTxsForOverlap = transactions || [];
-    const catchupBuckets = (ytdCatchups || [])
-      .filter((c: YtdCatchupEntry) => c.tax_year === currentYr)
+    // ── Which recorded paychecks replace which year-to-date summary ──
+    // A paycheck reduces only the summary of its own employer, in the same
+    // income bucket and date range, and reduces at most one summary. Linked
+    // company IDs decide; a name is used only for records without an ID and
+    // only when it points to exactly one saved company (or to none at all).
+    const overlapNorm = (v: unknown) => String(v ?? "").trim().toLowerCase();
+    const overlapKnownIds = new Set(companies.map((co) => co.id));
+    const overlapNameKey = (name: unknown): string | null => {
+      const n = overlapNorm(name);
+      if (!n) return "none";
+      const named = companies.filter((co) => overlapNorm(co.name) === n);
+      if (named.length === 1) return `id:${named[0].id}`;
+      return named.length === 0 ? `name:${n}` : null; // several companies share the name: not attributable
+    };
+    const overlapKeyOf = (id: unknown, name: unknown): string | null =>
+      id && overlapKnownIds.has(String(id)) ? `id:${id}` : id && !overlapNorm(name) ? `id:${id}` : overlapNameKey(name);
+    const yearCatchups = (ytdCatchups || []).filter((c: YtdCatchupEntry) => c.tax_year === currentYr);
+    const overlapByCatchup = new Map<string, any[]>();
+    {
+      const bucketOfCatchup = (c: YtdCatchupEntry) => (c.source_type === "w2" ? "w2" : c.source_type === "1099_k1" ? "business" : "other");
+      const ordered = [...yearCatchups].sort((x, y) =>
+        String(x.period_start).localeCompare(String(y.period_start))
+        || String(x.period_end).localeCompare(String(y.period_end))
+        || String(x.id).localeCompare(String(y.id)));
+      const keys = ordered.map((c) => overlapKeyOf(c.company_id, c.company_name));
+      for (const e of (reconciledIncomeEntries || []) as any[]) {
+        if ((e.entry_kind || "regular_paycheck") === "ytd_catchup") continue;
+        const d = e.income_date as string | undefined;
+        if (!d || Number(String(d).slice(0, 4)) !== currentYr) continue;
+        const eKey = overlapKeyOf(e.source_id, e.company);
+        if (!eKey) continue;
+        const eBucket = bucketForFiling(e.income_type);
+        // First matching summary only: overlapping summaries never both take the credit.
+        const i = ordered.findIndex((c, idx) =>
+          keys[idx] === eKey && d >= c.period_start && d <= c.period_end && bucketOfCatchup(c) === eBucket);
+        if (i < 0) continue;
+        const list = overlapByCatchup.get(ordered[i].id) || [];
+        list.push(e);
+        overlapByCatchup.set(ordered[i].id, list);
+      }
+    }
+    const catchupBuckets = yearCatchups
       .reduce(
         (acc, c) => {
           const targetBucket: "w2" | "business" | "other" =
             c.source_type === "w2" ? "w2" : c.source_type === "1099_k1" ? "business" : "other";
           const bucket = acc[targetBucket];
 
-          const overlapping = (reconciledIncomeEntries || []).filter((e: any) => {
-            if ((e.entry_kind || "regular_paycheck") === "ytd_catchup") return false;
-            const d = e.income_date as string | undefined;
-            if (!d || d < c.period_start || d > c.period_end) return false;
-            if (Number(String(d).slice(0, 4)) !== c.tax_year) return false;
-            return bucketForFiling(e.income_type) === targetBucket;
-          });
+          const overlapping: any[] = overlapByCatchup.get(c.id) || [];
           const sum = (key: string) => overlapping.reduce((s: number, e: any) => s + Number(e[key] || 0), 0);
           const overlapGross = overlapping.reduce((s: number, e: any) => s + Number(e.paycheck_amount || e.gross_amount || 0), 0);
           const overlapFedW = sum("federal_withholding");
