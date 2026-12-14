@@ -25,7 +25,20 @@ export function deriveOtherPreTax(
   return remainder > 0 ? Math.round(remainder * 100) / 100 : 0;
 }
 
+import { postTaxTotal, withPayrollDetail, type PayrollDetail } from "./payrollDetail";
+
+/** Notes for a paycheck recorded from the Planner, carrying its labelled payroll detail. */
+export function plannerRecordNotes(isBonus: boolean, detail?: PayrollDetail | null): string {
+  return withPayrollDetail(`From planner${isBonus ? " (bonus)" : ""}`, isBonus ? null : detail);
+}
+
 export interface OccurrenceLedgerSource {
+  /**
+   * Labelled payroll detail. Pre-tax dental/vision are already INSIDE
+   * preTaxDeductions; only its after-tax amounts are an extra subtraction
+   * from Net Received.
+   */
+  payrollDetail?: PayrollDetail | null;
   /** FSA breakdown INCLUDED in preTaxDeductions, never an additional subtraction. */
   fsaDeductions?: Partial<Record<"health" | "dependent_care" | "limited_purpose", number>>;
   grossAmount: number;
@@ -135,7 +148,8 @@ export function buildOccurrenceLedgerFields(src: OccurrenceLedgerSource): Occurr
   const employerActual = src.employerMatchEstimated ? 0 : n(src.employerRetirementContribution);
   const employerCash = src.employerRetirementReducesPaycheck ? employerActual : 0;
   const stateCash = src.stateSeparate ? n(src.stateWithholding) : 0;
-  const deposited = Math.round(Math.max(0, gross - taxes - stateCash - otherPreTax - retirement - healthcare - hsa - employerCash) * 100) / 100;
+  const postTax = postTaxTotal(src.payrollDetail);
+  const deposited = Math.round(Math.max(0, gross - taxes - stateCash - otherPreTax - retirement - healthcare - hsa - employerCash - postTax) * 100) / 100;
   return {
     gross_amount: gross,
     paycheck_amount: gross,

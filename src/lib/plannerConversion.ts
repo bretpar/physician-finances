@@ -30,7 +30,7 @@ import {
   fsaConfigsByStream, healthcarePretaxByStream, buildPlannerPayrollIdentity } from "@/hooks/useProjectedIncome";
 import { toCanonicalIncomeType } from "@/lib/filingTypes";
 import { getTodayLocalDateString } from "@/lib/localDate";
-import { buildOccurrenceLedgerFields } from "@/lib/plannerOccurrenceLedger";
+import { buildOccurrenceLedgerFields, plannerRecordNotes } from "@/lib/plannerOccurrenceLedger";
 import { createPayrollConversionSequence } from "../../supabase/functions/_shared/payrollTaxCore";
 
 interface PlannerConversionRow {
@@ -246,7 +246,7 @@ async function convertOne(args: ConvertOneArgs): Promise<"converted" | "duplicat
         include_in_tax_estimate: true,
         include_in_cash_flow: false,
         status: "received",
-        notes: `From planner${paycheck.type === "bonus" ? " (bonus)" : ""}`,
+        notes: plannerRecordNotes(paycheck.type === "bonus", (paycheck as any).payrollDetail),
         origin_type: "planner_converted",
         origin_planner_conversion_id: conversionId,
         needs_review: true,
@@ -292,7 +292,7 @@ async function convertOne(args: ConvertOneArgs): Promise<"converted" | "duplicat
       amount: paycheck.grossAmount,
       account_source: "Planner",
       category: "Income",
-      notes: `From planner${paycheck.type === "bonus" ? " (bonus)" : ""}`,
+      notes: plannerRecordNotes(paycheck.type === "bonus", (paycheck as any).payrollDetail),
       entity: stream.company || "Unassigned",
       company_type: incomeType,
       source_id: stream.source_id,
@@ -321,7 +321,7 @@ async function convertOne(args: ConvertOneArgs): Promise<"converted" | "duplicat
     txId,
     userId,
     organizationId,
-    notes: `From planner${paycheck.type === "bonus" ? " (bonus)" : ""}`,
+    notes: plannerRecordNotes(paycheck.type === "bonus", (paycheck as any).payrollDetail),
     fields: {
       name: stream.company || paycheck.label,
       company: stream.company || paycheck.label,

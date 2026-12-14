@@ -1,0 +1,1027 @@
+/**
+ * Annual Financial Setup: the optional yearly review for returning users.
+ *
+ * Everything here is pure. A DRAFT is a set of choices about existing and new
+ * income sources, payroll amounts, retirement classification, the tax profile
+ * and anticipated other income for one target year. Nothing in a draft touches
+ * active records. `stageAnnualSetup` turns a draft into:
+ *
+ *   • the staged Planner schedules (existing ones untouched, ended or
+ *     followed by a successor; new ones added), which the SAME Planner,
+ *     annual preview and tax calculations then read; and
+ *   • the activation plan the single database function applies atomically.
+ *
+ * Schedule changes reuse `planCompensationChange` / `planEndEmployment`, so a
+ * change is a new schedule from a date while history keeps reading the old
+ * one, and an unchanged source reuses its schedule (never a duplicate).
+ * Ids for new companies, schedules and bonuses are generated in the draft, so
+ * activating twice inserts nothing twice.
+ */
+import type { ProjectedBonusEvent, ProjectedIncomeStream } from "@/hooks/useProjectedIncome";
+import { planCompensationChange, planEndEmployment } from "./annualEmploymentPlan";
+import { planFromAnnualCompensation, planFromPreviousPaycheck, isRepresentativePaycheck, type ConfirmedPaycheckRow, type PaycheckPlanMethod, type AmountProvenance } from "./paycheckPlanMethods";
+import { fullYearPayDates } from "./paySchedule";
+import { EMPLOYEE_SOCIAL_SECURITY_RATE } from "./annualPayrollTax";
+import { REGULAR_MEDICARE_TAX_RATE } from "./additionalMedicare";
+import { getFederalIncomeTaxWithheld } from "./federalWithholding";
+import { normalizeFilingType, resolveHealthcarePretaxPayroll, toCanonicalIncomeType, type FilingType } from "./filingTypes";
+import { readPayrollDetail, section125Detail, splitEmployeeDeferral, stripPayrollDetail, withPayrollDetail, type RetirementKind } from "./payrollDetail";
+import { defaultW4Elections, estimateFederalWithholding, readW4Elections, W4_ELECTIONS_KEY, type W4Elections } from "./federalWithholdingEstimate";
+import type { PreviewAmounts, AnnualFinancialPreview } from "./annualFinancialPreview";
+import type { PriorYearBasis } from "./safeHarbor";
+
+export const ANNUAL_SETUP_DRAFT_VERSION = 1;
+export const ANNUAL_SETUP_STEPS = [
+  "Companies and Employment",
+  "Income and Paychecks",
+  "Retirement Planning",
+  "Investments and Tax Profile",
+  "Annual Financial Plan",
+] as const;
+
+/** none = a saved company with no recurring schedule yet. */
+export type SetupAction = "unchanged" | "modify" | "end" | "new" | "none";
+export type SetupTaxpayer = "primary" | "spouse";
+export type SetupIncomeType = "w2" | "1099" | "k1" | "other";
+
+export interface SetupAmount {
+  /** copied = from the saved schedule or a confirmed paycheck; entered = typed here; auto = calculated estimate. */
+  mode: "copied" | "entered" | "auto";
+  amount: number;
+}
+
+export interface SetupPayrollFields {
+  federal: SetupAmount;
+  state: SetupAmount;
+  retirement: number;
+  employerRetirement: number;
+  healthcare: number;
+  hsa: number;
+  dental: number;
+  vision: number;
+  /** Explicit tax treatment of dental and vision. */
+  dentalVisionPretax: boolean;
+  /** Other pre-tax deductions (not health, HSA, dental or vision). */
+  otherPreTax: number;
+  /** General after-tax deductions. */
+  postTax: number;
+  /** 1099 / K-1: cash set aside for tax each period. */
+  taxReserve: number;
+  /** 1099 / K-1: planned business expenses each period. */
+  expensePerPeriod: number;
+  /** K-1: cash actually distributed each period (separate from the taxable allocation). */
+  distributionPerPeriod: number;
+}
+
+export interface SetupBonus { id: string; name: string; amount: number; date: string; taxesWithheld: number }
+
+export interface SetupSource {
+  key: string;
+  /** Existing schedule this source continues, if any. */
+  streamId: string | null;
+  /** Id of the schedule this source creates (new income, or the successor of a change). */
+  successorId: string;
+  companyId: string | null;
+  companyName: string;
+  incomeType: SetupIncomeType;
+  taxpayer: SetupTaxpayer;
+  action: SetupAction;
+  /** modify: first day of the change; end: last pay date; new: first pay date. */
+  effectiveDate: string;
+  method: PaycheckPlanMethod;
+  /** Confirmed paycheck used as the template (previous-paycheck method). */
+  representativeEntryId: string | null;
+  payFrequency: string;
+  customIntervalDays: number | null;
+  annualCompensation: number;
+  grossPerPaycheck: number;
+  grossProvenance: AmountProvenance;
+  fields: SetupPayrollFields;
+  /** Whether this employer's health premium is taken before tax. */
+  healthcarePretax: boolean;
+  /** Classification of the employee retirement amount. Empty = unclassified (legacy treatment). */
+  retirementKinds: Partial<Record<RetirementKind, number>>;
+  retirementConfirmed: boolean;
+  w4: W4Elections;
+  /** Form W-4 Step 4(c): extra federal withholding each paycheck at this employer. */
+  step4cExtra: number;
+  bonuses: SetupBonus[];
+}
+
+export interface SetupNewCompany { id: string; name: string; companyType: FilingType; employeeRole: SetupTaxpayer }
+
+export interface SetupTaxProfile {
+  filingStatus: string;
+  qualifyingChildrenCount: number;
+  otherDependentsCount: number;
+  stateOfResidence: string;
+  deductionType: "standard" | "itemized";
+  itemizedDeductionAmount: number;
+  /** Figures of the year BEFORE the target year, for the safe-harbor test. */
+  priorYearTax: number | null;
+  priorYearAgi: number | null;
+  priorYearBasis: PriorYearBasis;
+}
+
+export interface SetupOneTimeEvent { id: string; label: string; date: string; amount: number; treatment: "ordinary" | "long_term" }
+
+export interface SetupForecastIncome {
+  interest: number;
+  ordinaryDividends: number;
+  qualifiedDividends: number;
+  shortTermGains: number;
+  longTermGains: number;
+  otherIncome: number;
+  oneTimeEvents: SetupOneTimeEvent[];
+}
+
+export interface SetupPlannedPayment {
+  id: string;
+  date: string;
+  appliedTaxYear: number;
+  quarter: "Q1" | "Q2" | "Q3" | "Q4";
+  jurisdiction: "federal" | "state";
+  amount: number;
+}
+
+export interface SetupDeferralAdjustment { sourceKey: string; effectiveDate: string; perPaycheck: number }
+
+export interface AnnualSetupDraft {
+  version: number;
+  targetYear: number;
+  sources: SetupSource[];
+  newCompanies: SetupNewCompany[];
+  taxProfile: SetupTaxProfile;
+  /** Where each prefilled tax-profile value came from, for display. */
+  taxProfileProvenance: string;
+  forecastIncome: SetupForecastIncome;
+  plannedPayments: SetupPlannedPayment[];
+  /** Recommended contribution changes the user selected. Applied as dated schedule changes. */
+  deferralAdjustments: SetupDeferralAdjustment[];
+}
+
+/** The parts of an approved setup the tax estimate reads for its year. */
+export interface AnnualSetupAssumptions { taxProfile: SetupTaxProfile; forecastIncome: SetupForecastIncome }
+
+const n = (v: unknown) => {
+  const x = Number(v);
+  return Number.isFinite(x) ? x : 0;
+};
+const pos = (v: unknown) => Math.max(0, n(v));
+const cents = (x: number) => Math.round(x * 100) / 100;
+const isDate = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+
+export const newSetupId = (): string =>
+  typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+        const r = (Math.random() * 16) | 0;
+        return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
+      });
+
+/* ───────────────────────── Discovery ───────────────────────── */
+
+export interface AnnualSetupRecordRef { target_year: number; status: string }
+
+export interface AnnualSetupTarget {
+  targetYear: number;
+  /** Show the Dashboard invitation. */
+  invite: boolean;
+  hasDraft: boolean;
+  activated: boolean;
+}
+
+/**
+ * Which year the setup is for, and whether to invite. From December 15 the
+ * target is next year. After January 1 an unfinished setup for the running
+ * year keeps its invitation; a finished one, or none, does not invite.
+ */
+export function resolveAnnualSetupTarget(today: string, records: ReadonlyArray<AnnualSetupRecordRef> = []): AnnualSetupTarget {
+  const year = Number(today.slice(0, 4));
+  const inWindow = today.slice(5) >= "12-15";
+  const targetYear = inWindow ? year + 1 : year;
+  const record = records.find((r) => r.target_year === targetYear);
+  const activated = record?.status === "active";
+  const hasDraft = !!record && !activated;
+  return { targetYear, invite: !activated && (inWindow || hasDraft), hasDraft, activated };
+}
+
+const longDate = (iso: string) =>
+  new Date(`${iso}T12:00:00`).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+
+export function annualSetupCopy(targetYear: number, today: string, hasDraft = false) {
+  const started = today >= `${targetYear}-01-01`;
+  return {
+    heading: `Ready for ${targetYear}?`,
+    button: `${hasDraft ? "Continue" : "Start"} ${targetYear} Onboarding`,
+    explanation: `Review your employers, paychecks, retirement and tax details for ${targetYear}. Your existing financial information is filled in for you.`,
+    finishButton: `Finish ${targetYear} Setup`,
+    completionNote: started
+      ? `Feel free to update your responses or financial information at any time by visiting Settings → Annual Financial Setup. You can make adjustments throughout ${targetYear} as your financial situation changes.`
+      : `Feel free to update your responses or financial information before ${longDate(`${targetYear}-01-01`)}, by visiting Settings → Annual Financial Setup. You can also make adjustments throughout the year as your financial situation changes.`,
+  };
+}
+
+/* ───────────────────────── Prefill ───────────────────────── */
+
+export interface SetupCompany {
+  id: string;
+  name: string;
+  nickname?: string | null;
+  companyType: FilingType | string;
+  employeeRole?: SetupTaxpayer | null;
+  advancedFieldVisibility?: Record<string, any> | null;
+  payFrequency?: string | null;
+  currentExtraW4Withholding?: number | null;
+  [key: string]: unknown;
+}
+
+const emptyFields = (): SetupPayrollFields => ({
+  federal: { mode: "auto", amount: 0 },
+  state: { mode: "entered", amount: 0 },
+  retirement: 0, employerRetirement: 0, healthcare: 0, hsa: 0, dental: 0, vision: 0,
+  dentalVisionPretax: true, otherPreTax: 0, postTax: 0, taxReserve: 0, expensePerPeriod: 0, distributionPerPeriod: 0,
+});
+
+export function setupIncomeTypeFor(companyType: string | null | undefined): SetupIncomeType {
+  return toCanonicalIncomeType(companyType) as SetupIncomeType;
+}
+
+export function newSetupSource(input: {
+  targetYear: number;
+  company?: SetupCompany | null;
+  newCompany?: SetupNewCompany | null;
+  filingStatus?: string | null;
+}): SetupSource {
+  const c = input.company ?? null;
+  const nc = input.newCompany ?? null;
+  const type = setupIncomeTypeFor(c?.companyType ?? nc?.companyType ?? "w2");
+  return {
+    key: newSetupId(),
+    streamId: null,
+    successorId: newSetupId(),
+    companyId: c?.id ?? nc?.id ?? null,
+    companyName: c?.nickname || c?.name || nc?.name || "",
+    incomeType: type,
+    taxpayer: (c?.employeeRole ?? nc?.employeeRole ?? "primary") === "spouse" ? "spouse" : "primary",
+    action: "new",
+    effectiveDate: `${input.targetYear}-01-01`,
+    method: "gross_per_paycheck",
+    representativeEntryId: null,
+    payFrequency: c?.payFrequency || "biweekly",
+    customIntervalDays: null,
+    annualCompensation: 0,
+    grossPerPaycheck: 0,
+    grossProvenance: "entered",
+    fields: { ...emptyFields(), federal: { mode: type === "w2" ? "auto" : "entered", amount: 0 } },
+    healthcarePretax: c ? resolveHealthcarePretaxPayroll(normalizeFilingType(c.companyType as any), c.advancedFieldVisibility) : type === "w2",
+    retirementKinds: {},
+    retirementConfirmed: false,
+    w4: (c && readW4Elections(c.advancedFieldVisibility)) || defaultW4Elections(input.filingStatus),
+    step4cExtra: pos(c?.currentExtraW4Withholding),
+    bonuses: [],
+  };
+}
+
+/** The saved schedule's own amounts, as the starting point of a source. */
+export function sourceFromStream(stream: ProjectedIncomeStream, company: SetupCompany | null, targetYear: number, filingStatus?: string | null): SetupSource {
+  const base = newSetupSource({ targetYear, company, filingStatus });
+  const detail = readPayrollDetail(stream.notes);
+  const type = setupIncomeTypeFor(stream.company_type);
+  const classifiedPreTax = section125Detail(detail);
+  return {
+    ...base,
+    key: stream.id,
+    streamId: stream.id,
+    companyId: stream.source_id ?? null,
+    companyName: company?.nickname || company?.name || stream.company,
+    incomeType: type,
+    taxpayer: stream.ui_income_subtype === "w2_partner" ? "spouse" : base.taxpayer,
+    action: "unchanged",
+    effectiveDate: `${targetYear}-01-01`,
+    payFrequency: stream.pay_frequency,
+    customIntervalDays: stream.custom_interval_days ?? null,
+    grossPerPaycheck: pos(stream.paycheck_amount),
+    grossProvenance: "confirmed",
+    fields: {
+      federal: { mode: "copied", amount: cents(getFederalIncomeTaxWithheld(stream as any)) },
+      state: { mode: "copied", amount: pos(stream.state_withholding) },
+      retirement: pos(stream.retirement_401k),
+      employerRetirement: pos(stream.employer_retirement_contribution),
+      healthcare: pos(stream.healthcare_deduction),
+      hsa: pos(stream.hsa_contribution),
+      dental: pos(detail.dental),
+      vision: pos(detail.vision),
+      dentalVisionPretax: detail.dentalVisionPretax !== false,
+      otherPreTax: cents(Math.max(0, pos(stream.pre_tax_deductions) - classifiedPreTax)),
+      postTax: pos(detail.postTax),
+      taxReserve: pos(stream.additional_tax_reserve),
+      expensePerPeriod: pos(stream.forecast_expense_per_period),
+      distributionPerPeriod: 0,
+    },
+    retirementKinds: { ...(detail.ret ?? {}) },
+    retirementConfirmed: Object.keys(detail.ret ?? {}).length > 0,
+  };
+}
+
+/** Does this schedule still pay in (or after) the target year? */
+function continuesInto(stream: ProjectedIncomeStream, year: number): boolean {
+  if (!stream.is_active) return false;
+  if (stream.pay_frequency === "single" || stream.pay_frequency === "irregular") return false;
+  return !stream.end_date || stream.end_date >= `${year}-01-01`;
+}
+
+export interface SetupTaxSettings {
+  filingStatus?: string | null;
+  qualifyingChildrenCount?: number | null;
+  otherDependentsCount?: number | null;
+  stateOfResidence?: string | null;
+  deductionType?: string | null;
+  itemizedDeductionAmount?: number | null;
+  priorYearTaxInputs?: Record<string, { priorYearTax?: number | null; priorYearAgi?: number | null; basis?: string } | undefined> | null;
+}
+
+export function prefillAnnualSetupDraft(input: {
+  targetYear: number;
+  streams: ReadonlyArray<ProjectedIncomeStream>;
+  companies: ReadonlyArray<SetupCompany>;
+  taxSettings?: SetupTaxSettings | null;
+  /** The app's own estimate of the year before the target year, offered as an estimated prior-year figure. */
+  priorYearEstimate?: { tax: number | null; agi: number | null } | null;
+}): AnnualSetupDraft {
+  const ts = input.taxSettings ?? {};
+  const companyById = new Map(input.companies.map((c) => [c.id, c] as const));
+  const sources: SetupSource[] = [];
+  const withSchedule = new Set<string>();
+  for (const s of input.streams) {
+    if (!continuesInto(s, input.targetYear)) continue;
+    const company = s.source_id ? companyById.get(s.source_id) ?? null : null;
+    sources.push(sourceFromStream(s, company, input.targetYear, ts.filingStatus));
+    if (s.source_id) withSchedule.add(s.source_id);
+  }
+  // Saved employers and businesses with no recurring schedule are listed too, so nothing is retyped.
+  for (const c of input.companies) {
+    if (withSchedule.has(c.id)) continue;
+    sources.push({ ...newSetupSource({ targetYear: input.targetYear, company: c, filingStatus: ts.filingStatus }), key: `company:${c.id}`, action: "none" });
+  }
+  const saved = ts.priorYearTaxInputs?.[String(input.targetYear)];
+  const hasSaved = saved && (saved.priorYearTax != null || saved.priorYearAgi != null);
+  const est = input.priorYearEstimate;
+  return {
+    version: ANNUAL_SETUP_DRAFT_VERSION,
+    targetYear: input.targetYear,
+    sources,
+    newCompanies: [],
+    taxProfile: {
+      filingStatus: ts.filingStatus || "single",
+      qualifyingChildrenCount: pos(ts.qualifyingChildrenCount),
+      otherDependentsCount: pos(ts.otherDependentsCount),
+      stateOfResidence: ts.stateOfResidence || "",
+      deductionType: ts.deductionType === "itemized" ? "itemized" : "standard",
+      itemizedDeductionAmount: pos(ts.itemizedDeductionAmount),
+      priorYearTax: hasSaved ? saved!.priorYearTax ?? null : est?.tax ?? null,
+      priorYearAgi: hasSaved ? saved!.priorYearAgi ?? null : est?.agi ?? null,
+      priorYearBasis: hasSaved && saved!.basis === "final" ? "final" : "estimated",
+    },
+    taxProfileProvenance: hasSaved
+      ? "Filled in from your current Tax Profile and the prior-year figures you saved."
+      : est && (est.tax != null || est.agi != null)
+        ? `Filled in from your current Tax Profile. Prior-year figures are PaycheckMD's estimate for ${input.targetYear - 1}, not a filed return.`
+        : "Filled in from your current Tax Profile.",
+    forecastIncome: { interest: 0, ordinaryDividends: 0, qualifiedDividends: 0, shortTermGains: 0, longTermGains: 0, otherIncome: 0, oneTimeEvents: [] },
+    plannedPayments: [],
+    deferralAdjustments: [],
+  };
+}
+
+/** Read a saved draft defensively: anything missing falls back to a fresh prefill value. */
+export function normalizeAnnualSetupDraft(raw: unknown, fallback: AnnualSetupDraft): AnnualSetupDraft {
+  if (!raw || typeof raw !== "object") return fallback;
+  const r = raw as Partial<AnnualSetupDraft>;
+  if (!Array.isArray(r.sources)) return fallback;
+  return {
+    ...fallback,
+    ...r,
+    version: ANNUAL_SETUP_DRAFT_VERSION,
+    targetYear: fallback.targetYear,
+    sources: r.sources.map((s) => ({ ...s, fields: { ...emptyFields(), ...(s.fields ?? {}) }, bonuses: s.bonuses ?? [], retirementKinds: s.retirementKinds ?? {}, w4: { ...defaultW4Elections(), ...(s.w4 ?? {}) } })),
+    newCompanies: r.newCompanies ?? [],
+    taxProfile: { ...fallback.taxProfile, ...(r.taxProfile ?? {}) },
+    forecastIncome: { ...fallback.forecastIncome, ...(r.forecastIncome ?? {}), oneTimeEvents: r.forecastIncome?.oneTimeEvents ?? [] },
+    plannedPayments: r.plannedPayments ?? [],
+    deferralAdjustments: r.deferralAdjustments ?? [],
+  };
+}
+
+/**
+ * Saved schedules the draft does not know about yet (added in the Planner
+ * after the draft was started) are appended as "continue unchanged"; sources
+ * whose schedule no longer exists are dropped. Nothing else is touched.
+ */
+export function reconcileDraftWithSchedules(draft: AnnualSetupDraft, fresh: AnnualSetupDraft): AnnualSetupDraft {
+  const known = new Set(draft.sources.map((s) => s.streamId).filter(Boolean) as string[]);
+  const freshStreamIds = new Set(fresh.sources.map((s) => s.streamId).filter(Boolean) as string[]);
+  const kept = draft.sources.filter((s) => !s.streamId || freshStreamIds.has(s.streamId));
+  const companiesCovered = new Set(kept.map((s) => s.companyId).filter(Boolean) as string[]);
+  const added = fresh.sources.filter((s) => (s.streamId ? !known.has(s.streamId) : !!s.companyId && !companiesCovered.has(s.companyId)));
+  // A placeholder for a company that now has a schedule is no longer needed.
+  const scheduled = new Set([...kept, ...added].filter((s) => s.streamId).map((s) => s.companyId));
+  return { ...draft, sources: [...kept, ...added].filter((s) => s.action !== "none" || !scheduled.has(s.companyId)) };
+}
+
+/* ─────────────────── Representative paychecks ─────────────────── */
+
+export interface RepresentativeCandidate { entry: ConfirmedPaycheckRow & { id: string }; reason: string | null }
+
+/**
+ * Confirmed paychecks from one employer that can serve as the template,
+ * newest first. Left out: unconfirmed bank imports, bonuses, and paychecks
+ * far from this employer's usual pay. `planFromPreviousPaycheck` separately
+ * restores amounts that were only low because an annual limit was reached
+ * (typical of December).
+ */
+export function representativePaycheckCandidates(
+  entries: ReadonlyArray<Record<string, any>>,
+  source: Pick<SetupSource, "companyId" | "companyName">,
+  beforeYear: number,
+): RepresentativeCandidate[] {
+  const name = source.companyName.trim().toLowerCase();
+  const own = entries.filter((e) => {
+    if (!isDate(e.income_date) || e.income_date >= `${beforeYear}-01-01`) return false;
+    if (source.companyId ? e.source_id !== source.companyId && !(e.source_id == null && String(e.company || "").trim().toLowerCase() === name) : String(e.company || "").trim().toLowerCase() !== name) return false;
+    if (e.source_bucket === "business" || e.is_actual === false) return false;
+    if (/\(bonus\)|\bbonus\b/i.test(`${e.name ?? ""} ${e.notes ?? ""}`) || e.entry_kind === "ytd_catchup") return false;
+    return isRepresentativePaycheck(e as ConfirmedPaycheckRow);
+  });
+  if (own.length === 0) return [];
+  const sorted = own.map((e) => pos(e.paycheck_amount)).sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)];
+  return own
+    .filter((e) => median <= 0 || (pos(e.paycheck_amount) <= median * 1.5 && pos(e.paycheck_amount) >= median * 0.5))
+    .sort((a, b) => String(b.income_date).localeCompare(String(a.income_date)))
+    .map((e) => ({
+      entry: e as ConfirmedPaycheckRow & { id: string },
+      reason: String(e.income_date).slice(5, 7) === "12" ? "December paycheck: amounts reduced by an annual limit are restored." : null,
+    }));
+}
+
+/** Fill a source from a confirmed paycheck (method 1). Returns null when the paycheck cannot be used. */
+export function applyRepresentativePaycheck(
+  source: SetupSource,
+  paycheck: ConfirmedPaycheckRow & { id: string },
+  sameEmployerPaychecks: ReadonlyArray<ConfirmedPaycheckRow>,
+): { source: SetupSource; notes: string[] } | null {
+  const plan = planFromPreviousPaycheck({ paycheck, sameEmployerPaychecks, healthcarePretax: source.healthcarePretax });
+  if (!plan) return null;
+  const detail = readPayrollDetail((paycheck as any).notes);
+  const f = plan.fields;
+  const classified = section125Detail(detail);
+  return {
+    notes: plan.notes,
+    source: {
+      ...source,
+      method: "previous_paycheck",
+      representativeEntryId: paycheck.id,
+      grossPerPaycheck: plan.grossPerPaycheck,
+      grossProvenance: "confirmed",
+      fields: {
+        ...source.fields,
+        federal: { mode: "copied", amount: pos(f.federal_withholding?.amount) },
+        state: { mode: "copied", amount: pos(f.state_withholding?.amount) },
+        retirement: pos(f.retirement_401k?.amount),
+        employerRetirement: pos(f.employer_retirement_contribution?.amount),
+        healthcare: pos(f.healthcare_deduction?.amount),
+        hsa: pos(f.hsa_contribution?.amount),
+        dental: pos(detail.dental),
+        vision: pos(detail.vision),
+        dentalVisionPretax: detail.dentalVisionPretax !== false,
+        otherPreTax: cents(Math.max(0, pos(f.pre_tax_deductions?.amount) - classified)),
+        postTax: pos(detail.postTax),
+      },
+      retirementKinds: Object.keys(detail.ret ?? {}).length ? { ...detail.ret } : source.retirementKinds,
+    },
+  };
+}
+
+/* ─────────────────── One paycheck of a source ─────────────────── */
+
+export interface SetupPaycheckPreview {
+  gross: number;
+  payDatesInYear: number | null;
+  federal: number;
+  federalProvenance: AmountProvenance;
+  /** An automatic federal estimate was asked for but is not available: the last known amount is kept. */
+  federalEstimateMissing: string | null;
+  state: number;
+  socialSecurity: number;
+  medicare: number;
+  retirement: number;
+  employerRetirement: number;
+  healthcare: number;
+  hsa: number;
+  /** Other pre-tax including pre-tax dental and vision (the schedule's Other Pre-Tax total). */
+  preTaxTotal: number;
+  postTax: number;
+  /** Wages subject to federal income tax this period. */
+  federalTaxableWages: number;
+  ficaWages: number;
+  net: number;
+}
+
+export function resolveSetupPaycheck(source: SetupSource, taxYear: number, scheduleStart?: string): SetupPaycheckPreview {
+  const f = source.fields;
+  const isW2 = source.incomeType === "w2";
+  const anchor = scheduleStart || (isDate(source.effectiveDate) ? source.effectiveDate : `${taxYear}-01-01`);
+  const schedule = { start_date: anchor, pay_frequency: source.payFrequency, custom_interval_days: source.customIntervalDays };
+  const annual = source.method === "annual_compensation"
+    ? planFromAnnualCompensation({ annualCompensation: source.annualCompensation, schedule, taxYear })
+    : null;
+  const gross = cents(source.method === "annual_compensation" ? annual?.grossPerPaycheck ?? 0 : pos(source.grossPerPaycheck));
+  const dvPre = f.dentalVisionPretax ? pos(f.dental) + pos(f.vision) : 0;
+  const preTaxTotal = cents(pos(f.otherPreTax) + dvPre);
+  const postTax = cents(pos(f.postTax) + (f.dentalVisionPretax ? 0 : pos(f.dental) + pos(f.vision)));
+  const split = splitEmployeeDeferral(f.retirement, { ret: source.retirementKinds });
+  const traditional = split.sharedTraditional + split.gov457Traditional;
+  const healthPre = isW2 && source.healthcarePretax ? pos(f.healthcare) : 0;
+  const federalTaxableWages = cents(Math.max(0, gross - (isW2 ? traditional + preTaxTotal + pos(f.hsa) + healthPre : 0)));
+  const ficaWages = isW2 ? cents(Math.max(0, gross - pos(f.hsa) - dvPre - healthPre)) : 0;
+
+  let federal = pos(f.federal.amount);
+  let federalProvenance: AmountProvenance = f.federal.mode === "copied" ? "confirmed" : "entered";
+  let federalEstimateMissing: string | null = null;
+  if (isW2 && f.federal.mode === "auto") {
+    const est = estimateFederalWithholding({
+      taxYear, taxableWagesPerPeriod: federalTaxableWages, payFrequency: source.payFrequency,
+      customIntervalDays: source.customIntervalDays, w4: source.w4, step4cExtraPerPeriod: source.step4cExtra,
+    });
+    if (est.supported) { federal = est.perPaycheck; federalProvenance = "estimate"; }
+    else federalEstimateMissing = est.reason;
+  }
+  const socialSecurity = isW2 ? cents(ficaWages * EMPLOYEE_SOCIAL_SECURITY_RATE) : 0;
+  const medicare = isW2 ? cents(ficaWages * REGULAR_MEDICARE_TAX_RATE) : 0;
+  const state = pos(f.state.amount);
+  const net = cents(Math.max(0, gross - federal - state - socialSecurity - medicare - pos(f.retirement) - preTaxTotal - pos(f.healthcare) - pos(f.hsa) - postTax));
+  return {
+    gross,
+    payDatesInYear: source.payFrequency === "single" || source.payFrequency === "irregular" ? null : fullYearPayDates(schedule, taxYear).length,
+    federal: cents(federal), federalProvenance, federalEstimateMissing,
+    state, socialSecurity, medicare,
+    retirement: pos(f.retirement), employerRetirement: pos(f.employerRetirement),
+    healthcare: pos(f.healthcare), hsa: pos(f.hsa), preTaxTotal, postTax, federalTaxableWages, ficaWages, net,
+  };
+}
+
+/* ─────────────────────────── Staging ─────────────────────────── */
+
+export interface SetupIssue { sourceKey: string | null; level: "blocking" | "note"; message: string }
+
+export interface ActivationPlan {
+  new_companies: Array<Record<string, unknown>>;
+  end_streams: Array<{ id: string; end_date: string }>;
+  update_streams: Array<{ id: string; fields: Record<string, unknown> }>;
+  new_streams: Array<{ id: string; source_id: string | null; fields: Record<string, unknown> }>;
+  new_bonuses: Array<Record<string, unknown>>;
+  company_meta: Array<{ id: string; patch: Record<string, unknown>; employee_role?: string; current_extra_w4_withholding?: number }>;
+  prior_year_tax_input: { priorYearTax: number | null; priorYearAgi: number | null; basis: PriorYearBasis } | null;
+}
+
+export interface StagedAnnualSetup {
+  streams: ProjectedIncomeStream[];
+  bonuses: ProjectedBonusEvent[];
+  companies: SetupCompany[];
+  plan: ActivationPlan;
+  issues: SetupIssue[];
+  /** One resolved paycheck per source that produces a schedule. */
+  paychecks: Record<string, SetupPaycheckPreview>;
+  /** Schedule id each source ends up reading in the staged plan (for the preview's per-source rows). */
+  streamIdBySource: Record<string, string | null>;
+}
+
+function sourceKindFor(companyType: FilingType): string {
+  if (companyType === "w2") return "w2_employer";
+  if (companyType === "k1_partnership") return "k1_partnership";
+  if (companyType === "scorp_w2" || companyType === "scorp_distribution") return "s_corp";
+  if (companyType === "other") return "other_business";
+  return "1099_schedule_c";
+}
+
+function streamFieldsFor(source: SetupSource, p: SetupPaycheckPreview, startDate: string, baseNotes: string): Record<string, unknown> {
+  const isW2 = source.incomeType === "w2";
+  const f = source.fields;
+  return {
+    company: source.companyName,
+    company_type: source.incomeType,
+    ui_income_subtype: isW2 ? (source.taxpayer === "spouse" ? "w2_partner" : "w2_user") : source.incomeType === "1099" ? "1099_schedule_c" : source.incomeType === "k1" ? "k1_partnership" : "other_income",
+    pay_frequency: source.payFrequency,
+    custom_interval_days: source.payFrequency === "custom" ? source.customIntervalDays || 14 : null,
+    start_date: startDate,
+    end_date: null,
+    paycheck_amount: p.gross,
+    // Tax = federal income tax + Social Security + Medicare; state stays separate.
+    taxes_withheld: cents(p.federal + p.socialSecurity + p.medicare),
+    federal_withholding: p.federal,
+    state_withholding: p.state,
+    ss_withholding: p.socialSecurity,
+    medicare_withholding: p.medicare,
+    retirement_401k: p.retirement,
+    employer_retirement_contribution: p.employerRetirement,
+    pre_tax_deductions: p.preTaxTotal,
+    healthcare_deduction: p.healthcare,
+    hsa_contribution: p.hsa,
+    additional_tax_reserve: isW2 ? 0 : pos(f.taxReserve),
+    forecast_expense_per_period: source.incomeType === "1099" || source.incomeType === "k1" ? pos(f.expensePerPeriod) : 0,
+    notes: withPayrollDetail(baseNotes, {
+      dental: f.dental, vision: f.vision, dentalVisionPretax: f.dentalVisionPretax, postTax: f.postTax,
+      ret: source.retirementKinds,
+    }),
+  };
+}
+
+const asStream = (id: string, sourceId: string | null, fields: Record<string, unknown>, template?: ProjectedIncomeStream): ProjectedIncomeStream => ({
+  id,
+  user_id: template?.user_id ?? "",
+  organization_id: template?.organization_id ?? null,
+  source_id: sourceId,
+  is_active: true,
+  include_in_tax: true,
+  forecast_expense_notes: template?.forecast_expense_notes ?? "",
+  created_at: template?.created_at ?? "",
+  updated_at: template?.updated_at ?? "",
+  ...(fields as any),
+});
+
+export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
+  streams: ReadonlyArray<ProjectedIncomeStream>;
+  bonuses: ReadonlyArray<ProjectedBonusEvent>;
+  companies: ReadonlyArray<SetupCompany>;
+  /** Latest pay date already recorded from each schedule (a change may not start on or before it). */
+  lastRecordedDateByStream?: Record<string, string | undefined>;
+}): StagedAnnualSetup {
+  const year = draft.targetYear;
+  const issues: SetupIssue[] = [];
+  const streams = ctx.streams.map((s) => ({ ...s }));
+  const streamById = new Map(streams.map((s) => [s.id, s] as const));
+  const bonuses: ProjectedBonusEvent[] = ctx.bonuses.map((b) => ({ ...b }));
+  const companies: SetupCompany[] = ctx.companies.map((c) => ({ ...c }));
+  const companyById = new Map(companies.map((c) => [c.id, c] as const));
+  const plan: ActivationPlan = { new_companies: [], end_streams: [], update_streams: [], new_streams: [], new_bonuses: [], company_meta: [], prior_year_tax_input: null };
+  const paychecks: Record<string, SetupPaycheckPreview> = {};
+  const streamIdBySource: Record<string, string | null> = {};
+  const usedNewCompanies = new Set<string>();
+
+  const savedNames = new Set(ctx.companies.map((c) => c.name.trim().toLowerCase()));
+  for (const nc of draft.newCompanies) {
+    if (!nc.name.trim()) { issues.push({ sourceKey: null, level: "blocking", message: "A new company needs a name." }); continue; }
+    if (savedNames.has(nc.name.trim().toLowerCase())) {
+      issues.push({ sourceKey: null, level: "blocking", message: `${nc.name} is already one of your companies. Use the existing one instead of adding it again.` });
+    }
+  }
+
+  for (const src of draft.sources) {
+    const existing = src.streamId ? streamById.get(src.streamId) : undefined;
+    streamIdBySource[src.key] = existing?.id ?? null;
+    if (src.action === "none") continue;
+    const label = src.companyName || "This income";
+
+    if (src.action === "unchanged") {
+      if (!existing) issues.push({ sourceKey: src.key, level: "blocking", message: `${label}: its saved schedule no longer exists. Choose what to do with it.` });
+      continue;
+    }
+    if (src.action === "end") {
+      if (!existing) { issues.push({ sourceKey: src.key, level: "blocking", message: `${label}: its saved schedule no longer exists.` }); continue; }
+      const end = planEndEmployment({ stream: existing as any, lastPayDate: src.effectiveDate });
+      if (end.ok === false) { issues.push({ sourceKey: src.key, level: "blocking", message: `${label}: ${end.reason}` }); continue; }
+      const last = ctx.lastRecordedDateByStream?.[existing.id];
+      if (last && end.end_date < last) { issues.push({ sourceKey: src.key, level: "blocking", message: `${label}: a paycheck dated ${last} is already recorded. Choose a last pay date on or after it.` }); continue; }
+      existing.end_date = end.end_date;
+      plan.end_streams.push({ id: existing.id, end_date: end.end_date });
+      continue;
+    }
+
+    // modify | new: a schedule is produced.
+    if (!isDate(src.effectiveDate)) { issues.push({ sourceKey: src.key, level: "blocking", message: `${label}: choose the ${src.action === "new" ? "first pay date" : "date the change starts"}.` }); continue; }
+    let sourceId = src.companyId;
+    const newCompany = draft.newCompanies.find((c) => c.id === src.companyId);
+    if (newCompany) usedNewCompanies.add(newCompany.id);
+    if (!sourceId) { issues.push({ sourceKey: src.key, level: "blocking", message: `${label}: choose the company this income comes from.` }); continue; }
+    if (!newCompany && !companyById.has(sourceId)) { issues.push({ sourceKey: src.key, level: "blocking", message: `${label}: its company no longer exists.` }); continue; }
+
+    let startDate = src.effectiveDate;
+    let inPlace = false;
+    if (src.action === "modify") {
+      if (!existing) { issues.push({ sourceKey: src.key, level: "blocking", message: `${label}: its saved schedule no longer exists.` }); continue; }
+      const last = ctx.lastRecordedDateByStream?.[existing.id] ?? null;
+      if (src.effectiveDate <= existing.start_date) {
+        // The whole schedule is still in the future: change it where it is.
+        if (last) { issues.push({ sourceKey: src.key, level: "blocking", message: `${label}: paychecks are already recorded from this schedule. Choose a change date after ${last}.` }); continue; }
+        inPlace = true;
+        startDate = existing.start_date;
+      } else {
+        const change = planCompensationChange({
+          stream: existing as any, effectiveDate: src.effectiveDate, lastRecordedDate: last,
+          nextSchedule: { pay_frequency: src.payFrequency, custom_interval_days: src.customIntervalDays },
+        });
+        if (change.ok === false) { issues.push({ sourceKey: src.key, level: "blocking", message: `${label}: ${change.reason}` }); continue; }
+        existing.end_date = change.endExisting.end_date;
+        plan.end_streams.push(change.endExisting);
+        startDate = change.successorStartDate;
+      }
+    }
+    const p = resolveSetupPaycheck(src, year, startDate);
+    paychecks[src.key] = p;
+    if (p.gross <= 0) issues.push({ sourceKey: src.key, level: "blocking", message: `${label}: enter the pay for each paycheck or for the year.` });
+    if (p.federalEstimateMissing) issues.push({ sourceKey: src.key, level: "note", message: `${label}: no automatic federal withholding estimate. ${p.federalEstimateMissing} The last known amount is used.` });
+    if (src.incomeType === "w2" && p.state <= 0 && src.fields.state.mode !== "entered") {
+      issues.push({ sourceKey: src.key, level: "note", message: `${label}: state withholding is not estimated automatically. Enter it if your state withholds.` });
+    }
+    const fields = streamFieldsFor(src, p, startDate, stripPayrollDetail(existing?.notes ?? ""));
+    if (inPlace && existing) {
+      Object.assign(existing, fields, { end_date: existing.end_date });
+      const { company: _c, company_type: _t, ui_income_subtype: _u, end_date: _e, ...updatable } = fields;
+      plan.update_streams.push({ id: existing.id, fields: updatable });
+      streamIdBySource[src.key] = existing.id;
+    } else {
+      if (streamById.has(src.successorId)) {
+        issues.push({ sourceKey: src.key, level: "blocking", message: `${label}: this change was already applied. Reload the setup.` });
+        continue;
+      }
+      const staged = asStream(src.successorId, sourceId, fields, existing);
+      streams.push(staged);
+      streamById.set(staged.id, staged);
+      plan.new_streams.push({ id: src.successorId, source_id: sourceId, fields });
+      streamIdBySource[src.key] = src.successorId;
+    }
+
+    for (const b of src.bonuses) {
+      if (!isDate(b.date) || pos(b.amount) <= 0) continue;
+      const target = streamIdBySource[src.key]!;
+      const row = { id: b.id, stream_id: target, name: b.name || "Bonus", amount: pos(b.amount), taxes_withheld: pos(b.taxesWithheld), frequency: "one-time", scheduled_date: b.date };
+      plan.new_bonuses.push(row);
+      bonuses.push({ ...row, user_id: "", organization_id: null, created_at: "", updated_at: "" } as ProjectedBonusEvent);
+    }
+
+    // Employer settings the plan relies on.
+    const existingCompany = companyById.get(sourceId);
+    if (existingCompany) {
+      const patch: Record<string, unknown> = {};
+      if (src.incomeType === "w2") patch[W4_ELECTIONS_KEY] = { ...src.w4 };
+      const meta: ActivationPlan["company_meta"][number] = { id: sourceId, patch };
+      if (src.incomeType === "w2" && src.taxpayer !== (existingCompany.employeeRole === "spouse" ? "spouse" : "primary")) meta.employee_role = src.taxpayer;
+      if (src.incomeType === "w2" && pos(src.step4cExtra) !== pos(existingCompany.currentExtraW4Withholding)) meta.current_extra_w4_withholding = pos(src.step4cExtra);
+      if (Object.keys(patch).length || meta.employee_role || meta.current_extra_w4_withholding != null) {
+        plan.company_meta.push(meta);
+        existingCompany.advancedFieldVisibility = { ...(existingCompany.advancedFieldVisibility ?? {}), ...patch };
+        if (meta.employee_role) existingCompany.employeeRole = src.taxpayer;
+        if (meta.current_extra_w4_withholding != null) existingCompany.currentExtraW4Withholding = meta.current_extra_w4_withholding;
+      }
+    } else if (newCompany && !companyById.has(newCompany.id)) {
+      const meta: Record<string, unknown> = {};
+      if (src.incomeType === "w2") {
+        meta[W4_ELECTIONS_KEY] = { ...src.w4 };
+        if (src.healthcarePretax) meta.healthcare_pretax_payroll = "pretax";
+      }
+      const staged: SetupCompany = {
+        id: newCompany.id, name: newCompany.name.trim(), nickname: "", companyType: newCompany.companyType,
+        employeeRole: src.incomeType === "w2" ? src.taxpayer : newCompany.employeeRole, advancedFieldVisibility: meta,
+        payFrequency: src.payFrequency, currentExtraW4Withholding: pos(src.step4cExtra),
+        includeInTax: true, defaultSetasideMethod: "recommended", defaultSetasidePct: null, applyBusinessStateTax: true,
+        includeSETaxInRecommendation: true, notes: "", remainingPaychecksOverride: null, projectedAnnualGross: null,
+        expectedFederalWithholdingPerPaycheck: null, k1TaxTreatment: null,
+      };
+      companies.push(staged);
+      companyById.set(staged.id, staged);
+      plan.new_companies.push({
+        id: staged.id, name: staged.name, company_type: staged.companyType, source_kind: sourceKindFor(newCompany.companyType),
+        employee_role: src.incomeType === "w2" ? src.taxpayer : "", pay_frequency: src.incomeType === "w2" ? src.payFrequency : "",
+        advanced_field_visibility: meta, current_extra_w4_withholding: pos(src.step4cExtra),
+      });
+    }
+  }
+
+  for (const nc of draft.newCompanies) {
+    if (nc.name.trim() && !usedNewCompanies.has(nc.id)) {
+      issues.push({ sourceKey: null, level: "note", message: `${nc.name} has no income set up yet, so it is not added.` });
+    }
+  }
+  const tp = draft.taxProfile;
+  if (tp.priorYearTax != null || tp.priorYearAgi != null) {
+    plan.prior_year_tax_input = { priorYearTax: tp.priorYearTax, priorYearAgi: tp.priorYearAgi, basis: tp.priorYearBasis };
+  }
+  return { streams, bonuses, companies, plan, issues, paychecks, streamIdBySource };
+}
+
+/**
+ * The draft as it stands once the plan is applied: changed and new sources
+ * now point at the schedules they created and "continue unchanged", so a
+ * later revision starts from what is live and re-activating adds nothing.
+ */
+export function rebaseDraftAfterActivation(draft: AnnualSetupDraft, staged: StagedAnnualSetup, idFactory: () => string = newSetupId): AnnualSetupDraft {
+  return {
+    ...draft,
+    newCompanies: [],
+    deferralAdjustments: [],
+    sources: draft.sources.map((s) => {
+      if (s.action !== "modify" && s.action !== "new") return s;
+      const applied = staged.streamIdBySource[s.key];
+      if (!applied || !staged.paychecks[s.key]) return s;
+      return { ...s, key: applied, streamId: applied, successorId: idFactory(), action: "unchanged" as const, bonuses: [], grossProvenance: s.grossProvenance };
+    }),
+  };
+}
+
+/* ─────────────── Tax profile and anticipated income ─────────────── */
+
+export function annualSetupAssumptions(draft: AnnualSetupDraft): AnnualSetupAssumptions {
+  return { taxProfile: draft.taxProfile, forecastIncome: draft.forecastIncome };
+}
+
+/** Year-specific tax profile over the saved Tax Profile. Saved settings are not changed. */
+export function applyAnnualTaxProfile<T extends Record<string, any>>(rates: T, profile?: SetupTaxProfile | null): T {
+  if (!rates || !profile) return rates;
+  return {
+    ...rates,
+    filingStatus: profile.filingStatus || rates.filingStatus,
+    qualifyingChildrenCount: pos(profile.qualifyingChildrenCount),
+    otherDependentsCount: pos(profile.otherDependentsCount),
+    stateOfResidence: profile.stateOfResidence || rates.stateOfResidence,
+    deductionType: profile.deductionType,
+    itemizedDeductionAmount: profile.deductionType === "itemized" ? pos(profile.itemizedDeductionAmount) : rates.itemizedDeductionAmount,
+  };
+}
+
+export interface ForecastIncomeAddOn {
+  /** Ordinary-rate investment income still expected (interest, ordinary dividends, short-term gains). */
+  ordinaryInvestment: number;
+  /** Preferential-rate income still expected (qualified dividends, long-term gains). */
+  preferentialInvestment: number;
+  /** Other anticipated taxable income and one-time events still ahead. */
+  otherIncome: number;
+}
+
+/**
+ * Anticipated investment and other income that is NOT yet recorded. It is a
+ * forecast only: recorded investment income for the year replaces it dollar
+ * for dollar (never both), other anticipated income counts for the part of
+ * the year still ahead, and a one-time event drops out once its date passes.
+ */
+export function remainingForecastIncome(input: {
+  forecast?: SetupForecastIncome | null;
+  taxYear: number;
+  today: string;
+  recordedOrdinaryInvestment?: number;
+  recordedPreferentialInvestment?: number;
+}): ForecastIncomeAddOn {
+  const f = input.forecast;
+  if (!f) return { ordinaryInvestment: 0, preferentialInvestment: 0, otherIncome: 0 };
+  const yearStart = `${input.taxYear}-01-01`;
+  const yearEnd = `${input.taxYear}-12-31`;
+  if (input.today > yearEnd) return { ordinaryInvestment: 0, preferentialInvestment: 0, otherIncome: 0 };
+  const events = (f.oneTimeEvents ?? []).filter((e) => isDate(e.date) && e.date >= yearStart && e.date <= yearEnd && e.date > input.today);
+  const ordinaryEvents = events.filter((e) => e.treatment !== "long_term").reduce((s, e) => s + pos(e.amount), 0);
+  const longTermEvents = events.filter((e) => e.treatment === "long_term").reduce((s, e) => s + pos(e.amount), 0);
+  let remainingShare = 1;
+  if (input.today >= yearStart) {
+    const day = (iso: string) => Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10)));
+    remainingShare = Math.max(0, Math.min(1, (day(yearEnd) - day(input.today)) / (day(yearEnd) - day(yearStart) + 86400000)));
+  }
+  return {
+    ordinaryInvestment: cents(Math.max(0, pos(f.interest) + pos(f.ordinaryDividends) + pos(f.shortTermGains) - Math.max(0, n(input.recordedOrdinaryInvestment)))),
+    preferentialInvestment: cents(Math.max(0, pos(f.qualifiedDividends) + pos(f.longTermGains) + longTermEvents - Math.max(0, n(input.recordedPreferentialInvestment)))),
+    otherIncome: cents(pos(f.otherIncome) * remainingShare + ordinaryEvents),
+  };
+}
+
+/* ─────────────────────── Plan summary ─────────────────────── */
+
+export interface AnnualPlanTaxFigures {
+  /** Estimated annual household tax liability from the shared tax calculation; null when it could not be calculated. */
+  totalLiability: number | null;
+  federalLiability: number | null;
+  stateLiability: number | null;
+  federalWithholding: number;
+  stateWithholding: number;
+  /** Estimated payments already recorded for this tax year. */
+  recordedEstimatedPayments: number;
+}
+
+export interface AnnualPlanSummary {
+  taxYear: number;
+  w2Compensation: number;
+  businessRevenue: number;
+  businessExpenses: number;
+  businessProfit: number;
+  /** K-1 taxable income allocated for the year, and cash actually expected. Kept apart. */
+  k1TaxableIncome: number;
+  k1CashDistributions: number;
+  investmentIncome: number;
+  otherIncome: number;
+  annual: PreviewAmounts;
+  anticipatedExcessSocialSecurityCredit: number;
+  plannedReserves: number;
+  recordedEstimatedPayments: number;
+  plannedEstimatedPayments: number;
+  /** withholding + recorded + planned payments − liability; null when the liability is unknown. */
+  fundingSurplus: number | null;
+  /** Planned payments paid out of the reserves (not subtracted from cash a second time). */
+  paymentsFundedByReserves: number;
+  months: Array<{ month: number; income: number; deposits: number; businessCash: number; reserves: number; plannedPayments: number; availableCash: number }>;
+  availableCashAfterAllocations: number;
+}
+
+export function buildAnnualPlanSummary(input: {
+  draft: AnnualSetupDraft;
+  staged: StagedAnnualSetup;
+  preview: AnnualFinancialPreview;
+  tax: AnnualPlanTaxFigures;
+}): AnnualPlanSummary {
+  const { draft, staged, preview, tax } = input;
+  const year = draft.targetYear;
+  const f = draft.forecastIncome;
+  const sourceByStream = new Map<string, SetupSource>();
+  for (const s of draft.sources) {
+    const id = staged.streamIdBySource[s.key];
+    if (id) sourceByStream.set(id, s);
+  }
+  let k1Taxable = 0;
+  let k1Cash = 0;
+  for (const row of preview.paychecks) {
+    const src = sourceByStream.get(row.streamId);
+    if (src?.incomeType !== "k1" && row.kind !== "business") continue;
+    if (src?.incomeType === "k1") {
+      k1Taxable += row.businessRevenue;
+      k1Cash += row.type === "paycheck" && pos(src.fields.distributionPerPeriod) > 0 ? pos(src.fields.distributionPerPeriod) : row.expectedDeposits;
+    }
+  }
+  const federalPlanned = draft.plannedPayments.filter((p) => p.appliedTaxYear === year && p.jurisdiction === "federal").reduce((s, p) => s + pos(p.amount), 0);
+  const allPlanned = draft.plannedPayments.filter((p) => p.appliedTaxYear === year).reduce((s, p) => s + pos(p.amount), 0);
+  const reserves = preview.annual.taxReserves;
+  // Reserves are cash set aside, not payments. A planned payment is paid out
+  // of them first, so only the part beyond the reserves lowers available cash.
+  const fundedByReserves = Math.min(allPlanned, reserves);
+  const months = preview.months.map((m) => {
+    const planned = draft.plannedPayments
+      .filter((p) => isDate(p.date) && p.date.startsWith(`${year}-`) && Number(p.date.slice(5, 7)) - 1 === m.month)
+      .reduce((s, p) => s + pos(p.amount), 0);
+    return {
+      month: m.month,
+      income: cents(m.grossCompensation + m.businessRevenue),
+      deposits: m.expectedDeposits,
+      businessCash: cents(m.businessRevenue - m.businessExpenses),
+      reserves: m.taxReserves,
+      plannedPayments: cents(planned),
+      availableCash: m.availableCash,
+    };
+  });
+  const liability = tax.federalLiability;
+  return {
+    taxYear: year,
+    w2Compensation: preview.annual.grossCompensation,
+    businessRevenue: preview.annual.businessRevenue,
+    businessExpenses: preview.annual.businessExpenses,
+    businessProfit: cents(preview.annual.businessRevenue - preview.annual.businessExpenses),
+    k1TaxableIncome: cents(k1Taxable),
+    k1CashDistributions: cents(k1Cash),
+    investmentIncome: cents(pos(f.interest) + pos(f.ordinaryDividends) + pos(f.qualifiedDividends) + pos(f.shortTermGains) + pos(f.longTermGains)),
+    otherIncome: cents(pos(f.otherIncome) + (f.oneTimeEvents ?? []).filter((e) => isDate(e.date) && e.date.startsWith(`${year}-`)).reduce((s, e) => s + pos(e.amount), 0)),
+    annual: preview.annual,
+    anticipatedExcessSocialSecurityCredit: preview.anticipatedExcessSocialSecurityCredit,
+    plannedReserves: reserves,
+    recordedEstimatedPayments: cents(tax.recordedEstimatedPayments),
+    plannedEstimatedPayments: cents(allPlanned),
+    fundingSurplus: liability == null ? null : cents(tax.federalWithholding + tax.recordedEstimatedPayments + federalPlanned - liability),
+    paymentsFundedByReserves: cents(fundedByReserves),
+    months,
+    availableCashAfterAllocations: cents(preview.annual.availableCash - (allPlanned - fundedByReserves)),
+  };
+}
+
+/** The first approved plan, kept unchanged for later plan-versus-actual comparison. */
+export function buildAnnualBaseline(input: {
+  draft: AnnualSetupDraft;
+  preview: AnnualFinancialPreview;
+  summary: AnnualPlanSummary;
+  tax: AnnualPlanTaxFigures;
+  approvedOn: string;
+  assumptions: Record<string, unknown>;
+}) {
+  return {
+    version: 1,
+    targetYear: input.draft.targetYear,
+    approvedOn: input.approvedOn,
+    annual: input.preview.annual,
+    months: input.preview.months,
+    companies: input.preview.companies,
+    /** Dated totals: every planned paycheck of the approved year. */
+    paychecks: input.preview.paychecks.map((p) => ({
+      date: p.date, companyKey: p.companyKey, companyName: p.companyName, kind: p.kind, type: p.type, recorded: p.recorded,
+      gross: cents(p.grossCompensation + p.businessRevenue), federalWithholding: p.federalWithholding, stateWithholding: p.stateWithholding,
+      socialSecurity: p.socialSecurity, medicare: p.medicare, employeeRetirement: p.employeeRetirement, employerRetirement: p.employerRetirement,
+      payrollDeductions: p.payrollDeductions, deposit: p.expectedDeposits, taxReserve: p.taxReserves,
+    })),
+    summary: { ...input.summary, months: input.summary.months },
+    tax: input.tax,
+    anticipatedExcessSocialSecurityCredit: input.preview.anticipatedExcessSocialSecurityCredit,
+    assumptions: input.assumptions,
+    inputs: input.draft,
+  };
+}

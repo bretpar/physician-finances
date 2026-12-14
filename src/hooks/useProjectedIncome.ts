@@ -24,7 +24,8 @@ import { isBusinessIncomeType } from "@/lib/ledgerRouting";
 import { PLANNER_CLEANUP_INVALIDATION_KEYS } from "@/lib/plannerCleanup";
 import { getTodayLocalDateString } from "@/lib/localDate";
 import { excludeLinkedTransactionForIncomeEntry } from "@/lib/plaidTransactionExclusion";
-import { buildOccurrenceLedgerFields, deriveOtherPreTax, splitStreamTax, splitOverrideTax } from "@/lib/plannerOccurrenceLedger";
+import { buildOccurrenceLedgerFields, deriveOtherPreTax, splitStreamTax, splitOverrideTax, plannerRecordNotes } from "@/lib/plannerOccurrenceLedger";
+import { occurrencePayrollDetail, postTaxTotal, section125Detail, type PayrollDetail } from "@/lib/payrollDetail";
 
 /** Minimal interface for income entries used in matching — works with both IncomeEntry and PersonalIncomeEntry */
 export interface MatchableIncomeEntry {
@@ -178,6 +179,8 @@ export interface ProjectedPaycheck {
   fsaDeductions?: Record<FsaKind, number>;
   /** Only this amount was added from Settings; the rest was explicitly included. */
   fsaAddedAmount?: number;
+  /** Labelled detail from the schedule or the single-paycheck edit: dental, vision, after-tax amounts and the retirement classification. */
+  payrollDetail?: PayrollDetail;
   /** True when the employer amount is a formula estimate, not an entered amount. */
   employerMatchEstimated?: boolean;
   preTaxDeductions: number;
@@ -710,6 +713,7 @@ export function useConfirmSuggestedMatch() {
             grossAmount: gross,
             taxesWithheld: detail.taxesWithheld,
             retirement401k: Number(ov.retirement_401k ?? s.retirement_401k ?? 0) || 0,
+            payrollDetail: occurrencePayrollDetail(s.notes, ov.notes, !!overrideRow && ov.action === "modify"),
             preTaxDeductions: fsa.preTaxDeductions,
             fsaDeductions: fsa.fsaDeductions,
             healthcareDeduction: detail.healthcareDeduction,
@@ -799,6 +803,7 @@ export function useConfirmSuggestedMatch() {
             grossAmount: gross,
             taxesWithheld: detail.taxesWithheld,
             retirement401k: Number(ov.retirement_401k ?? s.retirement_401k ?? 0) || 0,
+            payrollDetail: occurrencePayrollDetail(s.notes, ov.notes, !!overrideRow && ov.action === "modify"),
             employerRetirementContribution: Number(
               overrideRow && ov.action === "modify"
                 ? ov.employer_retirement_contribution ?? 0
@@ -980,6 +985,7 @@ export function buildPlannedPersonalEntryFields(input: {
   employerRetirementReducesPaycheck?: boolean; healthcareDeduction: number; hsaContribution: number;
   federalWithholding: number; stateWithholding: number; ssWithholding: number; medicareWithholding: number;
   additionalTaxReserve?: number; hasDetailedBreakdown?: boolean; stateSeparate?: boolean; isBonus: boolean;
+  payrollDetail?: PayrollDetail | null;
 }): Record<string, unknown> {
   const ledger = buildOccurrenceLedgerFields({
     grossAmount: input.grossAmount,
@@ -999,6 +1005,7 @@ export function buildPlannedPersonalEntryFields(input: {
     additionalTaxReserve: input.additionalTaxReserve ?? 0,
     hasDetailedBreakdown: input.hasDetailedBreakdown,
     stateSeparate: input.stateSeparate,
+    payrollDetail: input.payrollDetail,
   });
   return {
     name: input.label,
@@ -1009,7 +1016,7 @@ export function buildPlannedPersonalEntryFields(input: {
     income_date: input.occurrenceDate,
     ...ledger,
     tax_category: "ordinary",
-    notes: `From planner${input.isBonus ? " (bonus)" : ""}`,
+    notes: plannerRecordNotes(input.isBonus, input.payrollDetail),
   };
 }
 
@@ -1048,6 +1055,8 @@ export function useManualPlannerConvert() {
       medicareWithholding: number;
       /** Optional — carried through from a detailed planner breakdown. */
       additionalTaxReserve?: number;
+      /** Labelled payroll detail of the occurrence (dental, vision, after-tax, retirement classification). */
+      payrollDetail?: PayrollDetail | null;
       /** True when `preTaxDeductions` is the planner AGGREGATE (health + HSA + other). */
       hasDetailedBreakdown?: boolean;
       /** Override snapshot: taxesWithheld excludes state; deduct state once. */
@@ -1177,6 +1186,7 @@ export function useManualPlannerConvert() {
         additionalTaxReserve: input.additionalTaxReserve ?? 0,
         hasDetailedBreakdown: input.hasDetailedBreakdown,
         stateSeparate: input.stateSeparate,
+        payrollDetail: input.payrollDetail,
       });
       const estimatedTakeHome = ledger.deposited_amount;
 
@@ -1207,7 +1217,7 @@ export function useManualPlannerConvert() {
             status: "received",
             // Planner estimate: provisional until Confirm Payroll Details.
             needs_review: true,
-            notes: `From planner${input.isBonus ? " (bonus)" : ""}`,
+            notes: plannerRecordNotes(input.isBonus, input.payrollDetail),
             origin_type: "planner_converted",
             origin_planner_conversion_id: conversionId,
           } as any)
@@ -1280,7 +1290,7 @@ export function useManualPlannerConvert() {
               amount: input.grossAmount,
               account_source: "Planner",
               category: "Income",
-              notes: `From planner${input.isBonus ? " (bonus)" : ""}`,
+              notes: plannerRecordNotes(input.isBonus, input.payrollDetail),
               entity: input.label || "Unassigned",
               company_type: input.incomeType,
               source_id: input.sourceId,
@@ -1338,7 +1348,7 @@ export function useManualPlannerConvert() {
           userId: user.id,
           organizationId: orgId,
           fields: mirrorFields,
-          notes: `From planner${input.isBonus ? " (bonus)" : ""}`,
+          notes: plannerRecordNotes(input.isBonus, input.payrollDetail),
         });
         if (ieErr) {
           console.warn("[planner-convert] business income_entry upsert failed", ieErr);
@@ -2122,7 +2132,7 @@ export function applyPlannedPayrollTax(
         date: p.date,
         employerKey: identity.keyForStream(stream, p.streamSourceId, p.label),
         ficaWages: occurrenceFicaWages({
-          gross: num(p.grossAmount), otherPreTax, fsaTotal: fsaTotal(p.fsaDeductions ?? {}),
+          gross: num(p.grossAmount), otherPreTax, fsaTotal: fsaTotal(p.fsaDeductions ?? {}) + section125Detail(p.payrollDetail),
           hsa: num(p.hsaContribution), healthcare: num(p.healthcareDeduction),
           healthcarePretax: !!healthcarePretaxStreams[p.streamId],
         }),
@@ -2427,6 +2437,19 @@ function generateRawProjectedPaychecks(
     }
   }
 
+  // Labelled payroll detail (dental, vision, after-tax amounts, retirement
+  // classification) from the schedule, or from the single-paycheck edit when
+  // that edit carries its own. Bonuses have none.
+  for (const r of rawPaychecks as Array<(typeof rawPaychecks)[number] & { payrollDetail?: PayrollDetail }>) {
+    if (r.type !== "paycheck") continue;
+    const stream = streams.find((s) => s.id === r.streamId);
+    const override = r.isModified
+      ? overrides?.find((o) => o.stream_id === r.streamId && (o.new_date || o.override_date) === r.date && o.action === "modify")
+      : undefined;
+    const detail = occurrencePayrollDetail(stream?.notes, override?.notes, !!override);
+    if (Object.keys(detail).length) r.payrollDetail = detail;
+  }
+
   // Single-paycheck edits that left Social Security / Medicare on the
   // calculated amounts keep following the employer's annual limits.
   for (const r of rawPaychecks as Array<(typeof rawPaychecks)[number] & { payrollTaxAutomatic?: boolean; payrollSocialSecurityAutomatic?: boolean; payrollMedicareAutomatic?: boolean }>) {
@@ -2480,7 +2503,8 @@ function generateRawProjectedPaychecks(
       - employerPaycheckReductions({
           employerRetirement: raw.employerRetirementContribution,
           employerRetirementReducesPaycheck: !!employerRetirementReducesByStream?.[raw.streamId],
-        });
+        })
+      - postTaxTotal((raw as { payrollDetail?: PayrollDetail }).payrollDetail);
 
     if (raw.isSkipped) {
       paychecks.push({ ...raw, netAmount: 0, matchStatus: "skipped" });
@@ -2668,7 +2692,7 @@ export function getProjectedTotals(
       const healthcarePretax = stream?.source_id != null && healthcarePretaxCompanyIds.has(stream.source_id);
       const health = healthcarePretax ? Number(p.healthcareDeduction || 0) : 0;
       const hsa = Number(p.hsaContribution || 0);
-      const fsa = fsaTotal(p.fsaDeductions ?? {});
+      const fsa = fsaTotal(p.fsaDeductions ?? {}) + section125Detail(p.payrollDetail);
       acc.section125Deductions += Math.min(otherPreTax, fsa) + hsa + health;
       // Payroll HSA and designated health premiums are federal pre-tax too.
       acc.preTaxDeductions += hsa + health;

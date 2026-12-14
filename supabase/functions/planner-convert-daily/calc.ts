@@ -3,6 +3,7 @@
 // deno-lint-ignore no-explicit-any
 type Row = Record<string, any>;
 import { occurrenceFicaWages, pricePlannedPaycheck, socialSecurityWageBaseFor, automaticPayrollParts } from "../_shared/payrollTaxCore.ts";
+import { occurrencePayrollDetail, postTaxTotal, section125Detail, readPayrollDetail, withPayrollDetail } from "../_shared/payrollDetailCore.ts";
 import { scoreRecordedIncomeMatch, scoreRecordedBusinessMatch, pickLikelyMatch } from "../_shared/plannerMatchCore.ts";
 // ── Mirrors src/hooks/useProjectedIncome.ts resolveOccurrenceDetail and
 // src/lib/plannerOccurrenceLedger.ts (splitStreamTax, buildOccurrenceLedgerFields).
@@ -49,6 +50,8 @@ export function resolveOccurrence(s: Row, ov: Row | undefined, date: string) {
     employerRetirement: modified ? num(ov?.employer_retirement_contribution) : num(s.employer_retirement_contribution),
     preTaxDeductions: modified ? num(ov?.pre_tax_deductions) : num(s.pre_tax_deductions),
     fsaNotes: modified ? ov?.notes : s.notes,
+    // Labelled detail (dental, vision, after-tax, retirement classification): same rule as the app.
+    payrollDetail: occurrencePayrollDetail(s.notes, ov?.notes, !!modified),
     healthcareDeduction: pick(ov?.healthcare_deduction, s.healthcare_deduction),
     hsaContribution: pick(ov?.hsa_contribution, s.hsa_contribution),
     // Withholding classifications come only from the edited occurrence (never inherited).
@@ -68,7 +71,8 @@ export function ledgerFields(o: Row, employerReduces: boolean) {
   const otherPre = o.hasDetailedBreakdown ? (rem > 0 ? Math.round(rem * 100) / 100 : 0) : num(o.preTaxDeductions);
   const gross = num(o.amount), taxes = num(o.taxesWithheld), ret = num(o.retirement401k);
   const deposited = Math.round(Math.max(0, gross - taxes - (o.stateSeparate ? num(o.stateWithholding) : 0) - otherPre - ret
-    - healthcare - hsa - (employerReduces ? num(o.employerRetirement) : 0)) * 100) / 100;
+    - healthcare - hsa - (employerReduces ? num(o.employerRetirement) : 0)
+    - (o.type === "bonus" ? 0 : postTaxTotal(o.payrollDetail))) * 100) / 100;
   return {
     gross_amount: gross, paycheck_amount: gross, deposited_amount: deposited,
     federal_withholding: num(o.federalWithholding), state_withholding: num(o.stateWithholding),
@@ -81,6 +85,12 @@ export function ledgerFields(o: Row, employerReduces: boolean) {
     healthcare_deduction: healthcare, hsa_contribution: hsa,
     additional_tax_reserve: num(o.additionalTaxReserve),
   };
+}
+
+/** Notes for a paycheck recorded by the job, carrying its labelled payroll detail (mirrors plannerRecordNotes). */
+export function recordNotes(o: Row): string {
+  const bonus = o.type === "bonus";
+  return withPayrollDetail(`From planner${bonus ? " (bonus)" : ""}`, bonus ? null : o.payrollDetail);
 }
 
 /** Edge equivalent of projectFsa; parity tested, no inferred FSA from unlabeled money. */
@@ -116,7 +126,8 @@ export function healthcarePretax(companyType: unknown, metadata: Row | null | un
 export function recordedFicaWages(row: Row, pretax: boolean): number {
   return occurrenceFicaWages({
     gross: num(row.paycheck_amount), otherPreTax: num(row.pre_tax_deductions),
-    fsaTotal: Math.max(0, num(row.fsa_health)) + Math.max(0, num(row.fsa_dependent_care)) + Math.max(0, num(row.fsa_limited_purpose)),
+    fsaTotal: Math.max(0, num(row.fsa_health)) + Math.max(0, num(row.fsa_dependent_care)) + Math.max(0, num(row.fsa_limited_purpose))
+      + section125Detail(readPayrollDetail(row.notes)),
     hsa: num(row.hsa_contribution), healthcare: num(row.healthcare_deduction), healthcarePretax: pretax,
   });
 }
@@ -138,7 +149,8 @@ export function applyPayrollTax(
   const otherPreTax = o.hasDetailedBreakdown ? (rem > 0 ? rem : 0) : num(o.preTaxDeductions);
   const ficaWages = occurrenceFicaWages({
     gross: num(o.amount), otherPreTax,
-    fsaTotal: Math.max(0, num(fsa.health)) + Math.max(0, num(fsa.dependent_care)) + Math.max(0, num(fsa.limited_purpose)),
+    fsaTotal: Math.max(0, num(fsa.health)) + Math.max(0, num(fsa.dependent_care)) + Math.max(0, num(fsa.limited_purpose))
+      + (o.type === "bonus" ? 0 : section125Detail(o.payrollDetail)),
     hsa, healthcare, healthcarePretax: !!opts.healthcarePretax,
   });
   const wageBase = socialSecurityWageBaseFor(Number(String(o.date).slice(0, 4)));

@@ -66,6 +66,10 @@ import { resolveApplicableHsaLimit } from "@/lib/hsaLimits";
 import { buildEngineItemizedInputs } from "@/lib/saltDeduction";
 import { resolveIncomeEarnerFor } from "@/lib/incomeEarner";
 import { payrollTaxpayerOfKey } from "../../supabase/functions/_shared/payrollTaxCore";
+import { applyAnnualTaxProfile, remainingForecastIncome, type AnnualSetupAssumptions } from "@/lib/annualSetup";
+import { useActiveAnnualSetupAssumptions } from "@/hooks/useAnnualSetup";
+import { readPayrollDetail, splitEmployeeDeferral } from "@/lib/payrollDetail";
+import type { ProjectedIncomeStream, ProjectedBonusEvent } from "@/hooks/useProjectedIncome";
 import { computeEmployeeDeferralExclusion, employeeDeferralExclusionLimits, emptyDeferrals, type EmployeeDeferralExclusion } from "@/lib/employeeDeferralExclusion";
 import { validateIncomeLinks, type LinkIssue } from "@/lib/incomeLinkValidation";
 import { type MergeLineageFinding } from "@/lib/taxRecordSelection";
@@ -86,6 +90,18 @@ export interface TaxEstimateOptions {
    * estimate and a 2027 estimate never share limits or brackets.
    */
   taxYear?: number;
+  /**
+   * Annual Financial Setup preview: calculate with STAGED Planner schedules,
+   * companies and year assumptions in place of the saved ones. Recorded
+   * income, payments and every calculation path are unchanged. Nothing is
+   * saved. Pass a memoized object.
+   */
+  planOverride?: {
+    streams: ProjectedIncomeStream[];
+    bonuses: ProjectedBonusEvent[];
+    companies?: any[];
+    assumptions?: AnnualSetupAssumptions | null;
+  } | null;
 }
 
 /**
@@ -217,23 +233,37 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   // has only projections. The saved Planned/Actual choice applies to the
   // running year alone.
   const taxMode: TaxMode = taxCtx.position === "past" ? "actual" : taxCtx.position === "future" ? "forecast" : storedTaxMode;
-  const priorYearInput = useMemo(
-    () => resolvePriorYearTaxInput({ taxYear: currentYear, byYear: ratesRaw?.priorYearTaxInputs, legacyLastYearTax: ratesRaw?.lastYearTax }),
-    [currentYear, ratesRaw?.priorYearTaxInputs, ratesRaw?.lastYearTax],
-  );
+  // Year-specific assumptions from the Annual Financial Setup: the approved
+  // setup for this tax year, or the draft being previewed. Other years and
+  // the saved Tax Profile are untouched.
+  const planOverride = options.planOverride ?? null;
+  const activeSetupAssumptions = useActiveAnnualSetupAssumptions(currentYear, !planOverride);
+  const setupAssumptions: AnnualSetupAssumptions | null = planOverride ? planOverride.assumptions ?? null : activeSetupAssumptions;
+  const priorYearInput = useMemo(() => {
+    const tp = planOverride ? setupAssumptions?.taxProfile : null;
+    if (tp && (tp.priorYearTax != null || tp.priorYearAgi != null)) {
+      return { priorYearTax: tp.priorYearTax, priorYearAgi: tp.priorYearAgi, basis: tp.priorYearBasis };
+    }
+    return resolvePriorYearTaxInput({ taxYear: currentYear, byYear: ratesRaw?.priorYearTaxInputs, legacyLastYearTax: ratesRaw?.lastYearTax });
+  }, [currentYear, ratesRaw?.priorYearTaxInputs, ratesRaw?.lastYearTax, planOverride, setupAssumptions]);
   // The statutory Social Security wage base follows the tax year being calculated.
   const rates = useMemo(
     () => (ratesRaw
-      ? { ...ratesRaw, ssWageCap: resolveEffectiveSsWageCap(ratesRaw.ssWageCap, ratesRaw.customSsWageCapEnabled, currentYear) }
+      ? applyAnnualTaxProfile(
+          { ...ratesRaw, ssWageCap: resolveEffectiveSsWageCap(ratesRaw.ssWageCap, ratesRaw.customSsWageCapEnabled, currentYear) },
+          setupAssumptions?.taxProfile,
+        )
       : ratesRaw),
-    [ratesRaw, currentYear],
+    [ratesRaw, currentYear, setupAssumptions],
   );
   const milQ = useMileageYTD(currentYear);
   const { data: mileageEntries, isLoading: milLoading } = milQ;
   const strQ = useProjectedStreams();
-  const { data: streams, isLoading: strLoading } = strQ;
+  const { data: savedStreams, isLoading: strLoading } = strQ;
+  const streams = planOverride ? planOverride.streams : savedStreams;
   const bonQ = useProjectedBonuses();
-  const { data: bonuses, isLoading: bonLoading } = bonQ;
+  const { data: savedBonuses, isLoading: bonLoading } = bonQ;
+  const bonuses = planOverride ? planOverride.bonuses : savedBonuses;
   const ovrQ = useStreamOverrides();
   const { data: overrides, isLoading: ovrLoading } = ovrQ;
   const convQ = usePlannerConversions();
@@ -257,7 +287,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   const itemizedDeductionsAllowed = featureAccessStatus("itemizedDeductions") === "allowed";
   const hoQ = useHomeOfficeDeductions(currentYear);
   const { data: homeOfficeDeductions = [], isLoading: hoLoading } = hoQ;
-  const { companies, closureLookup, loading: companiesLoading, loadFailed: companiesLoadFailed, reload: reloadCompanies } = useCompanies();
+  const { companies: savedCompanies, closureLookup, loading: companiesLoading, loadFailed: companiesLoadFailed, reload: reloadCompanies } = useCompanies();
+  const companies = (planOverride?.companies ?? savedCompanies) as typeof savedCompanies;
   const ytdQ = useYtdCatchupEntries();
   const { data: ytdCatchups, isLoading: ytdLoading } = ytdQ;
   // Local calendar date (not UTC) so the year does not roll over early.
@@ -1058,7 +1089,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     const buildInput = (
       scope: typeof scopedTaxData.actualOnlyTaxInputs,
       incomeScope: "actualOnly" | "actualPlusPlanned",
-    ): Omit<UnifiedTaxInput, "includeProjectedIncome"> & { onboardingForecast: OnboardingForecastRow[]; payrollTaxReconciliation: AnnualPayrollTaxReconciliation; employeeDeferralExclusion: EmployeeDeferralExclusion } => {
+    ): Omit<UnifiedTaxInput, "includeProjectedIncome"> & { onboardingForecast: OnboardingForecastRow[]; payrollTaxReconciliation: AnnualPayrollTaxReconciliation; employeeDeferralExclusion: EmployeeDeferralExclusion; governmental457Exclusion: EmployeeDeferralExclusion; forecastIncomeAddOn: ReturnType<typeof remainingForecastIncome> } => {
       const incomeEntriesClean = scope.incomeEntries;
       const personal = scope.personalEntries;
 
@@ -1139,7 +1170,13 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       ) + personalHsaW2Pretax + personalHealthcarePretax;
       const personalSection125 = personal.reduce((sum, e) => sum + (classifyPersonalIncome(e as any) === "w2" ? paycheckSection125(e as any, isHealthcarePretax(e as any)) : 0), 0);
       const personalNonW2HsaAboveLine = personalHsaAboveLine + individualHsaTotal;
-      const personalRetirement = personal.reduce((s, e) => s + Number(e.retirement_401k || 0), 0);
+      // Roth deferrals never reduce taxable income; everything else keeps its
+      // existing treatment (unclassified amounts are traditional).
+      const deferralSplitOf = (amount: unknown, notes: unknown) => splitEmployeeDeferral(amount, readPayrollDetail(notes as string));
+      const personalRetirement = personal.reduce((s, e) => {
+        const split = deferralSplitOf(e.retirement_401k, (e as any).notes);
+        return s + split.sharedTraditional + split.gov457Traditional;
+      }, 0);
 
       const totalPersonalIncome = personalW2 + personalOrdinary + personalCapGains + personalRental - personalLosses;
       const personalNonW2Income = Math.max(0, personalOrdinary + personalCapGains + personalRental - personalLosses);
@@ -1549,9 +1586,21 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       // taxable (it is not added to wages, only not subtracted). Saved and
       // planned paycheck amounts are untouched.
       const confirmedDeferrals = emptyDeferrals();
+      const rothDeferrals = emptyDeferrals();
+      // Governmental 457(b) has its own annual limit, separate from 401(k)/403(b).
+      const confirmed457 = emptyDeferrals();
+      const planned457 = emptyDeferrals();
+      const roth457 = emptyDeferrals();
+      let plannedRothTotal = 0;
       for (const e of personal as any[]) {
         const amount = Number(e.retirement_401k || 0);
-        if (amount > 0) confirmedDeferrals[earnerOf(e.source_id, e.company)] += amount;
+        if (!(amount > 0)) continue;
+        const who = earnerOf(e.source_id, e.company);
+        const split = deferralSplitOf(amount, e.notes);
+        confirmedDeferrals[who] += split.sharedTraditional;
+        rothDeferrals[who] += split.sharedRoth;
+        confirmed457[who] += split.gov457Traditional;
+        roth457[who] += split.gov457Roth;
       }
       for (const c of catchupDeferrals) {
         confirmedDeferrals[c.ownerPerson === "spouse" ? "spouse" : earnerOf(c.companyId, c.companyName)] += c.amount;
@@ -1564,23 +1613,49 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         const who = p.payrollTax?.employerKey
           ? payrollTaxpayerOfKey(p.payrollTax.employerKey)
           : earnerOf(stream?.source_id ?? p.streamSourceId, stream?.company ?? p.label);
-        plannedDeferrals[who] += Number(p.retirement401k);
+        const split = splitEmployeeDeferral(p.retirement401k, p.payrollDetail);
+        plannedDeferrals[who] += split.sharedTraditional;
+        planned457[who] += split.gov457Traditional;
+        if (incomeScope === "actualPlusPlanned") {
+          rothDeferrals[who] += split.sharedRoth;
+          roth457[who] += split.gov457Roth;
+          plannedRothTotal += split.sharedRoth + split.gov457Roth;
+        }
       }
       const employeeDeferralExclusion = computeEmployeeDeferralExclusion({
         limit: employeeDeferralExclusionLimits(currentYear, (rates as any)?.dateOfBirth ?? null),
         confirmed: confirmedDeferrals,
         planned: incomeScope === "actualPlusPlanned" ? plannedDeferrals : undefined,
         standalone: standaloneRetirementRouting[incomeScope].standaloneEmployee402g,
+        roth: rothDeferrals,
+      });
+      const governmental457Exclusion = computeEmployeeDeferralExclusion({
+        limit: employeeDeferralExclusionLimits(currentYear, (rates as any)?.dateOfBirth ?? null),
+        confirmed: confirmed457,
+        planned: incomeScope === "actualPlusPlanned" ? planned457 : undefined,
+        roth: roth457,
+      });
+      // Anticipated income from the Annual Financial Setup that is not recorded
+      // yet. Forecast only: it never enters the actual-only figures.
+      const forecastIncomeAddOn = remainingForecastIncome({
+        forecast: incomeScope === "actualPlusPlanned" ? setupAssumptions?.forecastIncome : null,
+        taxYear: currentYear,
+        today: todayStr,
+        recordedOrdinaryInvestment: netStockGain,
+        recordedPreferentialInvestment: longTermCapitalGains,
       });
 
       // Personal Income dividends and taxable interest are already in ordinary
       // income (personalOrdinary); here they only join the §1411 base.
-      const netInvestmentIncome = Math.max(0, investmentPosition.netInvestmentIncome + personalCapGains + personalRental + personalNetInvestmentIncome(personal));
+      const netInvestmentIncome = Math.max(0, investmentPosition.netInvestmentIncome + personalCapGains + personalRental + personalNetInvestmentIncome(personal))
+        + forecastIncomeAddOn.ordinaryInvestment + forecastIncomeAddOn.preferentialInvestment;
 
       return {
         onboardingForecast,
         payrollTaxReconciliation,
         employeeDeferralExclusion,
+        governmental457Exclusion,
+        forecastIncomeAddOn,
         spouseW2FicaWages,
         projectedSpouseW2FicaWages: projectedSpouseW2FicaWages + onboardingForecast.filter((row) =>
           resolveIncomeEarnerFor({ sourceId: row.companyId, companyName: row.companyName }, earnerCompanies) === "spouse"
@@ -1637,9 +1712,9 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         personalPreTax: personalPreTax + cu.w2.payrollPreTax + cu.w2.hsa + cu.other.payrollPreTax,
         personalNonW2HsaAboveLine: cappedPersonalNonW2Hsa,
         // Only the part within each person's annual limit is excluded.
-        personalRetirement: Math.max(0, personalRetirement + cu.w2.retirement + cu.other.retirement - employeeDeferralExclusion.confirmedExcess),
-        netStockGain,
-        longTermCapitalGains,
+        personalRetirement: Math.max(0, personalRetirement + cu.w2.retirement + cu.other.retirement - employeeDeferralExclusion.confirmedExcess - governmental457Exclusion.confirmedExcess),
+        netStockGain: netStockGain + forecastIncomeAddOn.ordinaryInvestment,
+        longTermCapitalGains: longTermCapitalGains + forecastIncomeAddOn.preferentialInvestment,
         businessExpenses: businessExpenses + homeOfficeDeduction + forecastBusinessExpenses + cu.business.expenses,
         mileageDeduction,
         // EMPLOYEE pre-tax plan money only, classified by the canonical engine.
@@ -1656,11 +1731,11 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         remainingPayPeriods,
         projectedW2Income: projTotals.w2Income + savedW2Addon.futureGross + onboardingW2Gross,
         projectedSEIncome,
-        projectedOtherIncome: projTotals.otherIncome + Math.max(0, projTotals.seIncome - projectedSEIncome),
+        projectedOtherIncome: projTotals.otherIncome + Math.max(0, projTotals.seIncome - projectedSEIncome) + forecastIncomeAddOn.otherIncome,
         projectedFederalWithheld: projTotals.federalWithheld + savedW2Addon.futureFederalWithheld + provisionalFederalWithheld,
         projectedStateWithheld: projTotals.stateWithheld + provisionalStateWithheld,
         projectedPreTax: projTotals.preTaxDeductions,
-        projectedRetirement: Math.max(0, projTotals.retirement401k - employeeDeferralExclusion.plannedExcess),
+        projectedRetirement: Math.max(0, projTotals.retirement401k - plannedRothTotal - employeeDeferralExclusion.plannedExcess - governmental457Exclusion.plannedExcess),
         projectedSeRetirement: (projTotals as any).retirement401kSe ?? 0,
         projectedHealthInsuranceDeduction: projTotals.healthInsuranceDeduction,
         filingStatus: rates.filingStatus as FilingStatus,
@@ -1710,7 +1785,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   // generateProjectedPaychecks inside buildInput. Omitting them froze the
   // headline Projected Income / Projected Taxes numbers after an occurrence
   // edit or a planner conversion.
-}, [isLoading, inputsFailed, currentYear, explicitTaxYear, taxCtx.position, priorYearInput, investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup, options.excludeTransactionId]);
+}, [isLoading, inputsFailed, currentYear, explicitTaxYear, taxCtx.position, priorYearInput, investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup, options.excludeTransactionId, setupAssumptions]);
 
   // While saved records are re-read in the background, every figure below keeps
   // coming from the last fully loaded set, so an estimate never passes through
@@ -1775,6 +1850,20 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         confirmed: {
           primary: actual.employeeDeferralExclusion.confirmed.primary * annualizationFactor,
           spouse: actual.employeeDeferralExclusion.confirmed.spouse * annualizationFactor,
+        },
+        roth: {
+          primary: actual.employeeDeferralExclusion.roth.primary * annualizationFactor,
+          spouse: actual.employeeDeferralExclusion.roth.spouse * annualizationFactor,
+        },
+      }).confirmedExcluded + computeEmployeeDeferralExclusion({
+        limit: actual.governmental457Exclusion.limit,
+        confirmed: {
+          primary: actual.governmental457Exclusion.confirmed.primary * annualizationFactor,
+          spouse: actual.governmental457Exclusion.confirmed.spouse * annualizationFactor,
+        },
+        roth: {
+          primary: actual.governmental457Exclusion.roth.primary * annualizationFactor,
+          spouse: actual.governmental457Exclusion.roth.spouse * annualizationFactor,
         },
       }).confirmedExcluded,
       netStockGain: actual.netStockGain * annualizationFactor,

@@ -5,7 +5,7 @@
 // using the service role key. Idempotent: the planner_conversions unique
 // constraints prevent double-conversion if cron fires more than once per day.
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { resolveOccurrence, ledgerFields, applyFsa, applyPayrollTax, healthcarePretax, recordedFicaWages, findLikelyRecordedMatch } from "./calc.ts";
+import { resolveOccurrence, ledgerFields, applyFsa, applyPayrollTax, healthcarePretax, recordedFicaWages, findLikelyRecordedMatch, recordNotes } from "./calc.ts";
 import {
   nextRecurringPayDate, addRecurringMonths, buildPayrollEmployerIdentity, resolvePayrollTaxpayer,
   payrollAccumulatorKey, createPayrollConversionSequence, type PayrollTaxpayer,
@@ -350,7 +350,7 @@ Deno.serve(async (req) => {
     const employerYtd = async (year: number) => {
       if (ytdByYear.has(year)) return ytdByYear.get(year)!;
       const { data, error } = await admin.from("income_entries")
-        .select("paycheck_amount, source_id, company, income_type, ui_income_subtype, ss_withholding, pre_tax_deductions, fsa_health, fsa_dependent_care, fsa_limited_purpose, hsa_contribution, healthcare_deduction")
+        .select("paycheck_amount, source_id, company, income_type, ui_income_subtype, notes, ss_withholding, pre_tax_deductions, fsa_health, fsa_dependent_care, fsa_limited_purpose, hsa_contribution, healthcare_deduction")
         .eq("user_id", userId).eq("source_bucket", "personal").eq("is_actual", true)
         .in("income_type", W2_TYPES)
         .gte("income_date", `${year}-01-01`).lte("income_date", `${year}-12-31`);
@@ -560,7 +560,7 @@ Deno.serve(async (req) => {
           include_in_tax_estimate: true,
           include_in_cash_flow: false,
           status: "received",
-          notes: `From planner${occ.type === "bonus" ? " (bonus)" : ""}`,
+          notes: recordNotes(occ),
           origin_type: "planner_converted",
           origin_planner_conversion_id: conversionId,
           needs_review: true,
@@ -588,7 +588,7 @@ Deno.serve(async (req) => {
           amount: occ.amount,
           account_source: "Planner",
           category: "Income",
-          notes: `From planner${occ.type === "bonus" ? " (bonus)" : ""}`,
+          notes: recordNotes(occ),
           entity: stream.company || "Unassigned",
           company_type: incomeType,
           source_id: stream.source_id,
@@ -623,7 +623,7 @@ Deno.serve(async (req) => {
           ? await admin.from("income_entries").update(mirror).eq("id", (existingIe as any).id)
           : await admin.from("income_entries").insert({
               user_id: userId, organization_id: stream.organization_id ?? orgId, ...mirror,
-              notes: `From planner${occ.type === "bonus" ? " (bonus)" : ""}`,
+              notes: recordNotes(occ),
             });
         if (mErr) console.warn("planner-convert-daily mirror upsert failed", mErr);
         await admin.from("planner_conversions")

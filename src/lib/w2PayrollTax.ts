@@ -22,6 +22,7 @@
 //
 // See `src/test/w2PayrollTax.test.ts` for the audit fixtures.
 
+import { readPayrollDetail, section125Detail } from "./payrollDetail";
 import {
   SS_WAGE_BASE,
   getTaxYearConfig,
@@ -172,8 +173,11 @@ export function paycheckSection125(row: {
   pre_tax_deductions?: number | null; fsa_health?: number | null;
   fsa_dependent_care?: number | null; fsa_limited_purpose?: number | null;
   hsa_contribution?: number | null; healthcare_deduction?: number | null;
+  /** Labelled detail: pre-tax dental/vision inside pre_tax_deductions are Section 125 too. */
+  notes?: string | null;
 }, healthcarePretax = false): number {
   const positive = (v: unknown) => Math.max(0, Number(v) || 0);
   const fsa = positive(row.fsa_health) + positive(row.fsa_dependent_care) + positive(row.fsa_limited_purpose);
-  return Math.min(positive(row.pre_tax_deductions), fsa) + positive(row.hsa_contribution) + (healthcarePretax ? positive(row.healthcare_deduction) : 0);
+  const classified = fsa + section125Detail(readPayrollDetail(row.notes));
+  return Math.min(positive(row.pre_tax_deductions), classified) + positive(row.hsa_contribution) + (healthcarePretax ? positive(row.healthcare_deduction) : 0);
 }

@@ -53,6 +53,13 @@ export interface EmployeeDeferralExclusionInput {
   planned?: DeferralByTaxpayer;
   /** Employee deferrals recorded outside paychecks that share this limit. */
   standalone?: DeferralByTaxpayer;
+  /**
+   * Roth deferrals that share the same limit. They never reduce taxable
+   * income, so they are not part of the amounts above; they use the limit
+   * first, which keeps the tax estimate on the cautious side when a person's
+   * traditional and Roth deferrals together go past it.
+   */
+  roth?: DeferralByTaxpayer;
 }
 
 export interface EmployeeDeferralExclusion {
@@ -69,18 +76,29 @@ export interface EmployeeDeferralExclusion {
   confirmedExcess: number;
   plannedExcess: number;
   standaloneExcess: number;
-  /** Total above the limit, per taxpayer and overall. */
+  /** Total above the limit, per taxpayer and overall (traditional and Roth together). */
   excessByTaxpayer: DeferralByTaxpayer;
   excess: number;
+  /** Roth deferrals counted against the limit, and the part of them above it. */
+  roth: DeferralByTaxpayer;
+  rothExcess: number;
 }
 
 export function computeEmployeeDeferralExclusion(input: EmployeeDeferralExclusionInput): EmployeeDeferralExclusion {
   const excluded = { confirmed: emptyDeferrals(), planned: emptyDeferrals(), standalone: emptyDeferrals() };
   const amounts = { confirmed: emptyDeferrals(), planned: emptyDeferrals(), standalone: emptyDeferrals() };
   const excessByTaxpayer = emptyDeferrals();
+  const roth = emptyDeferrals();
+  let rothExcess = 0;
   for (const t of TAXPAYERS) {
     const limit = input.limit[t];
     let room = Number.isFinite(limit) ? pos(limit) : Infinity;
+    const rothAmount = pos(input.roth?.[t]);
+    const rothAllowed = Math.min(rothAmount, room);
+    roth[t] = cents(rothAmount);
+    rothExcess = cents(rothExcess + rothAmount - rothAllowed);
+    excessByTaxpayer[t] = cents(excessByTaxpayer[t] + rothAmount - rothAllowed);
+    room -= rothAllowed;
     for (const part of ["confirmed", "planned", "standalone"] as const) {
       const amount = pos(input[part]?.[t]);
       const allowed = Math.min(amount, room);
@@ -104,5 +122,7 @@ export function computeEmployeeDeferralExclusion(input: EmployeeDeferralExclusio
     standaloneExcess: excessOf("standalone"),
     excessByTaxpayer,
     excess: total(excessByTaxpayer),
+    roth,
+    rothExcess,
   };
 }

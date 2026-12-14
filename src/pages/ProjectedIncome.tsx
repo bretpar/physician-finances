@@ -11,6 +11,7 @@ import { firstPayDateOnOrAfter, payDatesInYear } from "@/lib/paySchedule";
 import { rescaleAutomaticPayrollTax } from "@/lib/paycheckPlanMethods";
 import { hydrateOverridePayrollTax, finalizeOverridePayrollTax, type OverridePayrollHydration } from "@/lib/plannerPayrollOverride";
 import { withAutomaticPayrollNote } from "../../supabase/functions/_shared/payrollTaxCore";
+import { carryPayrollDetail, stripPayrollDetail } from "@/lib/payrollDetail";
 import { recommendDeferralAdjustments } from "@/lib/annualPayrollTax";
 import { InvestmentIncompleteNotice } from "@/components/tax/InvestmentIncompleteNotice";
 import { FSA_KINDS, FSA_LABELS, fsaTotal, readPlannerFsa, plannerFsaNotes, projectFsa, readFsaConfigs, type FsaKind } from "@/lib/fsaDeductions";
@@ -983,7 +984,7 @@ export default function ProjectedIncome() {
       additional_tax_reserve: String(s.additional_tax_reserve || 0),
       forecast_expense_per_period: String(s.forecast_expense_per_period || 0),
       forecast_expense_notes: s.forecast_expense_notes || "",
-      notes: plannerEmployerNotes(plannerFsaNotes(s.notes || "", {})),
+      notes: stripPayrollDetail(plannerEmployerNotes(plannerFsaNotes(s.notes || "", {}))),
       fsa_included: Object.fromEntries(Object.entries(readPlannerFsa(s.notes)).map(([k, v]) => [k, String(v)])),
       is_active: s.is_active,
       include_in_tax: s.include_in_tax,
@@ -1148,6 +1149,9 @@ export default function ProjectedIncome() {
     // Persistence uses the raw company toggles (NOT the presentation-only
     // relevance filter) so saved values and calculations stay unchanged.
     const persistField = (key: ToggleKey) => !!visibleFields[key];
+    // The saved schedule's notes: a hidden notes field and the labelled payroll
+    // detail are kept, never erased by a save that does not show them.
+    const editingStreamNotes = (editingId ? (streams || []).find((st) => st.id === editingId)?.notes : "") || "";
 
 
 
@@ -1197,7 +1201,7 @@ export default function ProjectedIncome() {
       additional_tax_reserve: persistField("additional_tax_reserve")
         ? num(form.additional_tax_reserve)
         : 0,
-      notes: plannerEmployerNotes(plannerFsaNotes(visibleFields.notes ? form.notes : "", Object.fromEntries(Object.entries(form.fsa_included ?? {}).filter(([, v]) => v !== "").map(([k, v]) => [k, num(v ?? "")]))), form.employer_retirement_contribution.trim() === "" ? "auto" : "manual"),
+      notes: carryPayrollDetail(plannerEmployerNotes(plannerFsaNotes(visibleFields.notes ? form.notes : stripPayrollDetail(plannerEmployerNotes(plannerFsaNotes(editingStreamNotes, {}))), Object.fromEntries(Object.entries(form.fsa_included ?? {}).filter(([, v]) => v !== "").map(([k, v]) => [k, num(v ?? "")]))), form.employer_retirement_contribution.trim() === "" ? "auto" : "manual"), editingStreamNotes),
       forecast_expense_per_period: (() => {
         const f = filingType;
         const isBiz = f === "1099_schedule_c" || f === "k1_partnership" || f === "scorp_distribution";
@@ -1292,7 +1296,7 @@ export default function ProjectedIncome() {
       retirement_401k: String(entry.retirement401k),
       employer_retirement_contribution: plannerEmployerInput(existing?.action === "modify" ? existing : stream),
       pre_tax_deductions: String(otherPreTax),
-      notes: withAutomaticPayrollNote(plannerEmployerNotes(plannerFsaNotes(existing?.notes || "", {})), false),
+      notes: stripPayrollDetail(withAutomaticPayrollNote(plannerEmployerNotes(plannerFsaNotes(existing?.notes || "", {})), false)),
       fsa_included: Object.fromEntries(Object.entries(readPlannerFsa(existing ? existing.notes : stream?.notes)).map(([k, v]) => [k, String(v)])),
       // Date field shows where this occurrence currently sits.
       new_date: entry.date,
@@ -1349,7 +1353,7 @@ export default function ProjectedIncome() {
       // When a detailed breakdown exists it is the source of truth: the basic
       // totals are derived from the components, never added to them.
       ...payrollTax.financials,
-      notes: plannerEmployerNotes(plannerFsaNotes(payrollTax.notes, Object.fromEntries(Object.entries(overrideForm.fsa_included ?? {}).filter(([, v]) => v !== "").map(([k, v]) => [k, num(v ?? "")]))), overrideForm.employer_retirement_contribution.trim() === "" ? "auto" : "manual"),
+      notes: carryPayrollDetail(plannerEmployerNotes(plannerFsaNotes(payrollTax.notes, Object.fromEntries(Object.entries(overrideForm.fsa_included ?? {}).filter(([, v]) => v !== "").map(([k, v]) => [k, num(v ?? "")]))), overrideForm.employer_retirement_contribution.trim() === "" ? "auto" : "manual"), existing?.notes ?? (streams || []).find((st) => st.id === overrideTarget.streamId)?.notes),
       new_date: movedDate,
     };
     setOverrideSaving(true);
@@ -1415,6 +1419,7 @@ export default function ProjectedIncome() {
         taxesWithheld: entry.taxesWithheld,
         preTaxDeductions: entry.preTaxDeductions,
         fsaDeductions: entry.fsaDeductions,
+        payrollDetail: entry.payrollDetail ?? null,
         hasDetailedBreakdown: Boolean(detail?.hasDetailedBreakdown),
         stateSeparate: Boolean(entry.stateSeparate ?? detail?.stateSeparate),
         existingTransactionId: pickExistingBankTransactionId(
