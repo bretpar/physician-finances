@@ -25,8 +25,9 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   Plus, Trash2, Pencil, ChevronDown, ChevronRight,
   DollarSign, TrendingUp, Calendar, PiggyBank, Shield,
-  X, RotateCcw, CheckCircle2, AlertCircle, Link2, ExternalLink,
+  X, RotateCcw, CheckCircle2, AlertCircle, Link2, ExternalLink, Copy,
 } from "lucide-react";
+import { buildPaycheckCopyTemplate, canCopyPaycheck } from "@/lib/plannerCopyPaycheck";
 import { Card, CardContent } from "@/components/ui/card";
 import { InfoTooltip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
@@ -499,6 +500,8 @@ export default function ProjectedIncome() {
 
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  /** Set while the editor holds a copy of an existing paycheck (saved as a new one-time paycheck). */
+  const [copySource, setCopySource] = useState<{ label: string; date: string; notes: string } | null>(null);
   const [form, setForm] = useState<StreamForm>(emptyForm());
   /** Edit only: date the change starts. Empty = change the whole schedule (unchanged behaviour). */
   const [effectiveFrom, setEffectiveFrom] = useState("");
@@ -936,6 +939,7 @@ export default function ProjectedIncome() {
     setForm(emptyForm(undefined, planYear));
     resetPlanHelpers();
     setEditingId(null);
+    setCopySource(null);
     setShowForm(false);
     setAdvancedOpen(false);
     setUsingCompanyDefaults(false);
@@ -949,6 +953,7 @@ export default function ProjectedIncome() {
     setForm(emptyForm(monthIdx, planYear));
     resetPlanHelpers();
     setEditingId(null);
+    setCopySource(null);
     setAdvancedOpen(false);
     setUsingCompanyDefaults(false);
     setDefaultedFields({});
@@ -958,9 +963,10 @@ export default function ProjectedIncome() {
     setShowForm(true);
   };
 
-  const startEdit = (s: ProjectedIncomeStream) => {
+  /** Editor values for a saved (or copied) planned income record. */
+  const streamToForm = (s: ProjectedIncomeStream): StreamForm => {
     const subtype = hydrateSubtype(s);
-    setForm({
+    return {
       company: s.company,
       source_id: s.source_id ?? null,
       source_name: s.source_id ? "" : (s.company || ""),
@@ -991,9 +997,13 @@ export default function ProjectedIncome() {
       fsa_included: Object.fromEntries(Object.entries(readPlannerFsa(s.notes)).map(([k, v]) => [k, String(v)])),
       is_active: s.is_active,
       include_in_tax: s.include_in_tax,
-    });
+    };
+  };
+
+  const openFormWith = (next: StreamForm, id: string | null) => {
+    setForm(next);
     resetPlanHelpers();
-    setEditingId(s.id);
+    setEditingId(id);
     setAdvancedOpen(false);
     setUsingCompanyDefaults(false);
     setDefaultedFields({});
@@ -1001,6 +1011,26 @@ export default function ProjectedIncome() {
     setSubmitAttempted(false);
     setTouched({});
     setShowForm(true);
+  };
+
+  const startEdit = (s: ProjectedIncomeStream) => {
+    setCopySource(null);
+    openFormWith(streamToForm(s), s.id);
+  };
+
+  /**
+   * Copy Paycheck: open the regular editor with this paycheck's amounts and
+   * employer as a NEW one-time paycheck. Nothing is saved until the user picks
+   * a date and saves; the original paycheck and its schedule are not written.
+   */
+  const openCopy = (entry: ProjectedPaycheck) => {
+    const stream = (streams || []).find((s) => s.id === entry.streamId);
+    if (!stream || !canCopyPaycheck(entry, stream)) return;
+    const template = buildPaycheckCopyTemplate({
+      entry, stream, override: overrideLookup.get(`${entry.streamId}:${entry.date}`) ?? null,
+    });
+    setCopySource({ label: entry.label, date: entry.date, notes: template.notes });
+    openFormWith(streamToForm(template as ProjectedIncomeStream), null);
   };
 
   const isOneTime = form.pay_frequency === "single";
@@ -1154,7 +1184,7 @@ export default function ProjectedIncome() {
     const persistField = (key: ToggleKey) => !!visibleFields[key];
     // The saved schedule's notes: a hidden notes field and the labelled payroll
     // detail are kept, never erased by a save that does not show them.
-    const editingStreamNotes = (editingId ? (streams || []).find((st) => st.id === editingId)?.notes : "") || "";
+    const editingStreamNotes = (editingId ? (streams || []).find((st) => st.id === editingId)?.notes : copySource?.notes) || "";
 
 
 
@@ -2058,6 +2088,19 @@ export default function ProjectedIncome() {
                                 </Button>
                               </>
                             )}
+                            {(isActive || isPastDue) && canCopyPaycheck(entry) && (
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                className="h-6 w-6"
+                                title="Copy Paycheck"
+                                aria-label="Copy Paycheck"
+                                data-testid="copy-paycheck"
+                                onClick={(e) => { e.stopPropagation(); openCopy(entry); }}
+                              >
+                                <Copy className="h-3 w-3" />
+                              </Button>
+                            )}
                             {isSkipped && !isConverted && (
                               <Button
                                 size="icon"
@@ -2187,8 +2230,13 @@ export default function ProjectedIncome() {
         <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>
-              {editingId ? "Edit Planned Income" : "Add Planned Income"}
+              {editingId ? "Edit Planned Income" : copySource ? "Copy Paycheck" : "Add Planned Income"}
             </DialogTitle>
+            {copySource && (
+              <p className="text-xs text-muted-foreground" data-testid="copy-paycheck-note">
+                Copied from the {copySource.label} paycheck on {formatDate(copySource.date)}. Pick a date for the new paycheck and adjust any amount. It is saved as a separate one-time paycheck; the original and its schedule are not changed.
+              </p>
+            )}
             <DialogDescription className="sr-only">
               Enter a date, income source, company, gross income, and how often it repeats. Everything else lives under Advanced Options.
             </DialogDescription>
@@ -3170,6 +3218,11 @@ export default function ProjectedIncome() {
                     <Pencil className="h-4 w-4 mr-2" /> Edit income
                   </Button>
                 )}
+                {(m_isActive || m_isPastDue) && canCopyPaycheck(e) && (
+                  <Button variant="outline" className="justify-start h-12" onClick={() => { close(); openCopy(e); }}>
+                    <Copy className="h-4 w-4 mr-2" /> Copy Paycheck
+                  </Button>
+                )}
                 {e.type === "bonus" && e.bonusEventId && !m_isMatched && !m_isConverted && !m_isSkipped && (
                   <Button variant="outline" className="justify-start h-12" onClick={() => {
                     close();
@@ -3367,6 +3420,11 @@ export default function ProjectedIncome() {
             {!isConverted && !isMatched && !isSkipped && (
               <Button variant="outline" size="sm" className="justify-start" onClick={() => { setDetailEntry(null); openConvert(e); }}>
                 <CheckCircle2 className="h-4 w-4 mr-2" /> Convert to ledger
+              </Button>
+            )}
+            {!isConverted && !isMatched && canCopyPaycheck(e) && (
+              <Button variant="outline" size="sm" className="justify-start" onClick={() => { const t = e; setDetailEntry(null); openCopy(t); }}>
+                <Copy className="h-4 w-4 mr-2" /> Copy Paycheck
               </Button>
             )}
             {(isConverted || isMatched) && (

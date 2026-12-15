@@ -1,0 +1,120 @@
+/**
+ * Copy Paycheck (Income Planner).
+ *
+ * Builds the template for a NEW, independent one-time planned paycheck from an
+ * existing projected W-2 occurrence. The template is opened in the regular
+ * Planned Income editor and saved through the normal add path, so it gets its
+ * own ID and is generated, priced, matched and converted like any other
+ * one-time planned paycheck. The original occurrence, its schedule and its
+ * single-paycheck edits are never written.
+ *
+ * Carried over: employer, gross pay, withholding, Social Security / Medicare,
+ * retirement, benefits, other pre-tax deductions, labelled payroll detail and
+ * the estimated-vs-manual employer amount. Not carried over: match status,
+ * bank links, conversion references or the original date (the user picks one).
+ *
+ * Pure.
+ */
+import type { ProjectedIncomeOverride, ProjectedIncomeStream, ProjectedPaycheck } from "@/hooks/useProjectedIncome";
+import { isW2CompanyType, plannerEmployerMode, plannerEmployerNotes } from "./employerMatchPaycheck";
+import { plannerFsaNotes, readPlannerFsa } from "./fsaDeductions";
+import { deriveOtherPreTax } from "./plannerOccurrenceLedger";
+import { occurrencePayrollDetail, stripPayrollDetail, withPayrollDetail } from "../../supabase/functions/_shared/payrollDetailCore";
+import { withAutomaticPayrollNote } from "../../supabase/functions/_shared/payrollTaxCore";
+
+const cents = (x: number) => Math.round(x * 100) / 100;
+const num = (v: unknown) => {
+  const x = Number(v);
+  return Number.isFinite(x) ? x : 0;
+};
+
+/** Only projected W-2 paychecks (not bonuses, not skipped dates) can be copied. */
+export function canCopyPaycheck(
+  entry: Pick<ProjectedPaycheck, "type" | "isSkipped" | "streamCompanyType">,
+  stream?: Pick<ProjectedIncomeStream, "company_type"> | null,
+): boolean {
+  if (entry.type !== "paycheck" || entry.isSkipped) return false;
+  return isW2CompanyType(stream?.company_type ?? entry.streamCompanyType ?? "");
+}
+
+export type PaycheckCopyTemplate = Pick<
+  ProjectedIncomeStream,
+  | "company" | "company_type" | "source_id" | "ui_income_subtype"
+  | "pay_frequency" | "custom_interval_days" | "start_date" | "end_date"
+  | "paycheck_amount" | "taxes_withheld" | "federal_withholding" | "state_withholding"
+  | "ss_withholding" | "medicare_withholding" | "retirement_401k" | "employer_retirement_contribution"
+  | "healthcare_deduction" | "hsa_contribution" | "pre_tax_deductions" | "additional_tax_reserve"
+  | "notes" | "forecast_expense_per_period" | "forecast_expense_notes" | "is_active" | "include_in_tax"
+>;
+
+/**
+ * `override` is the occurrence's saved single-paycheck edit, when it has one.
+ * `start_date` is left empty: the copy has no date until the user picks one.
+ */
+export function buildPaycheckCopyTemplate(input: {
+  entry: ProjectedPaycheck;
+  stream: ProjectedIncomeStream;
+  override?: ProjectedIncomeOverride | null;
+}): PaycheckCopyTemplate {
+  const { entry, stream } = input;
+  const edit = input.override?.action === "modify" ? input.override : null;
+
+  // Social Security / Medicare: the per-paycheck amounts BEFORE this year's
+  // employer limits were applied, so the shared payroll calculation prices the
+  // copy at its own pay date (a copy never inherits "limit already reached").
+  const shownSs = num(entry.ssWithholding);
+  const shownMedicare = num(entry.medicareWithholding);
+  const ss = entry.payrollTax ? num(entry.payrollTax.savedSocialSecurity) : shownSs;
+  const medicare = entry.payrollTax ? num(entry.payrollTax.savedMedicare) : shownMedicare;
+  // Total withholding moves by exactly the same difference, so the parts still
+  // add up; a total with no breakdown is carried as it is.
+  const taxes = Math.max(0, cents(num(entry.taxesWithheld) + (ss - shownSs) + (medicare - shownMedicare)));
+
+  // Employer FSA amounts from Settings are added again at the copy's own date.
+  const preTaxWithoutFsa = Math.max(0, num(entry.preTaxDeductions) - num(entry.fsaAddedAmount));
+  // A detailed single-paycheck edit stores health insurance and HSA inside the
+  // pre-tax total; a schedule stores them beside it.
+  const otherPreTax = entry.hasDetailedBreakdown
+    ? deriveOtherPreTax(preTaxWithoutFsa, entry.healthcareDeduction, entry.hsaContribution)
+    : preTaxWithoutFsa;
+
+  // Employer amount: a typed-in amount stays manual; an estimate stays automatic.
+  const employerRow = edit ?? stream;
+  const employerMode = plannerEmployerMode(employerRow);
+  const employer = employerMode === "manual" ? Math.max(0, num(employerRow.employer_retirement_contribution)) : 0;
+
+  // Notes: the schedule's own text plus the occurrence's labelled settings.
+  // Markers that belong to the original edit or its conversion are dropped.
+  let notes = stripPayrollDetail(withAutomaticPayrollNote(plannerEmployerNotes(plannerFsaNotes(stream.notes || "", {})), false)).trim();
+  notes = plannerFsaNotes(notes, readPlannerFsa(edit ? edit.notes : stream.notes));
+  notes = plannerEmployerNotes(notes, employerMode);
+  notes = withPayrollDetail(notes, entry.payrollDetail ?? occurrencePayrollDetail(stream.notes, edit?.notes, !!edit));
+
+  return {
+    company: stream.company,
+    company_type: stream.company_type,
+    source_id: stream.source_id ?? null,
+    ui_income_subtype: stream.ui_income_subtype ?? null,
+    pay_frequency: "single",
+    custom_interval_days: null,
+    start_date: "",
+    end_date: null,
+    paycheck_amount: num(entry.grossAmount),
+    taxes_withheld: taxes,
+    federal_withholding: num(entry.federalWithholding),
+    state_withholding: num(entry.stateWithholding),
+    ss_withholding: cents(ss),
+    medicare_withholding: cents(medicare),
+    retirement_401k: num(entry.retirement401k),
+    employer_retirement_contribution: employer,
+    healthcare_deduction: num(entry.healthcareDeduction),
+    hsa_contribution: num(entry.hsaContribution),
+    pre_tax_deductions: cents(otherPreTax),
+    additional_tax_reserve: num(entry.additionalTaxReserve),
+    notes,
+    forecast_expense_per_period: 0,
+    forecast_expense_notes: "",
+    is_active: true,
+    include_in_tax: true,
+  };
+}
