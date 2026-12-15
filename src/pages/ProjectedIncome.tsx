@@ -27,7 +27,7 @@ import {
   DollarSign, TrendingUp, Calendar, PiggyBank, Shield,
   X, RotateCcw, CheckCircle2, AlertCircle, Link2, ExternalLink, Copy,
 } from "lucide-react";
-import { buildPaycheckCopyTemplate, canCopyPaycheck } from "@/lib/plannerCopyPaycheck";
+import { buildPaycheckCopyTemplate, canCopyPaycheck, hiddenCopyAmounts, type PaycheckCopyTemplate } from "@/lib/plannerCopyPaycheck";
 import { Card, CardContent } from "@/components/ui/card";
 import { InfoTooltip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
@@ -501,7 +501,7 @@ export default function ProjectedIncome() {
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   /** Set while the editor holds a copy of an existing paycheck (saved as a new one-time paycheck). */
-  const [copySource, setCopySource] = useState<{ label: string; date: string; notes: string } | null>(null);
+  const [copySource, setCopySource] = useState<{ label: string; date: string; notes: string; template: PaycheckCopyTemplate } | null>(null);
   const [form, setForm] = useState<StreamForm>(emptyForm());
   /** Edit only: date the change starts. Empty = change the whole schedule (unchanged behaviour). */
   const [effectiveFrom, setEffectiveFrom] = useState("");
@@ -1029,7 +1029,7 @@ export default function ProjectedIncome() {
     const template = buildPaycheckCopyTemplate({
       entry, stream, override: overrideLookup.get(`${entry.streamId}:${entry.date}`) ?? null,
     });
-    setCopySource({ label: entry.label, date: entry.date, notes: template.notes });
+    setCopySource({ label: entry.label, date: entry.date, notes: template.notes, template });
     openFormWith(streamToForm(template as ProjectedIncomeStream), null);
   };
 
@@ -1248,6 +1248,10 @@ export default function ProjectedIncome() {
       is_active: form.is_active,
       include_in_tax: form.include_in_tax,
     };
+
+    // Copy Paycheck: amounts whose fields this employer's Settings hide keep
+    // the copied values (they could not be edited), never a silent zero.
+    if (!editingId && copySource) Object.assign(payload, hiddenCopyAmounts(copySource.template, visibleFields));
 
     const editedStream = editingId ? (streams || []).find((st) => st.id === editingId) : undefined;
     // A pay change keeps automatic Social Security / Medicare in step with the

@@ -8,16 +8,19 @@
  * one-time planned paycheck. The original occurrence, its schedule and its
  * single-paycheck edits are never written.
  *
- * Carried over: employer, gross pay, withholding, Social Security / Medicare,
- * retirement, benefits, other pre-tax deductions, labelled payroll detail and
- * the estimated-vs-manual employer amount. Not carried over: match status,
+ * Carried over (the occurrence's effective amounts, single-paycheck edits
+ * included): employer, gross pay, federal / state withholding, Social Security
+ * / Medicare, employee and employer retirement, health insurance, HSA, every
+ * FSA type, other pre-tax deductions, the tax reserve, labelled payroll detail
+ * (dental, vision, after-tax, retirement classification) and the
+ * estimated-vs-manual employer amount. Not carried over: match status,
  * bank links, conversion references or the original date (the user picks one).
  *
  * Pure.
  */
 import type { ProjectedIncomeOverride, ProjectedIncomeStream, ProjectedPaycheck } from "@/hooks/useProjectedIncome";
 import { isW2CompanyType, plannerEmployerMode, plannerEmployerNotes } from "./employerMatchPaycheck";
-import { plannerFsaNotes, readPlannerFsa } from "./fsaDeductions";
+import { FSA_KINDS, plannerFsaNotes, readPlannerFsa, type FsaKind } from "./fsaDeductions";
 import { deriveOtherPreTax } from "./plannerOccurrenceLedger";
 import { occurrencePayrollDetail, stripPayrollDetail, withPayrollDetail } from "../../supabase/functions/_shared/payrollDetailCore";
 import { withAutomaticPayrollNote } from "../../supabase/functions/_shared/payrollTaxCore";
@@ -70,13 +73,18 @@ export function buildPaycheckCopyTemplate(input: {
   // add up; a total with no breakdown is carried as it is.
   const taxes = Math.max(0, cents(num(entry.taxesWithheld) + (ss - shownSs) + (medicare - shownMedicare)));
 
-  // Employer FSA amounts from Settings are added again at the copy's own date.
-  const preTaxWithoutFsa = Math.max(0, num(entry.preTaxDeductions) - num(entry.fsaAddedAmount));
+  // FSA: the paycheck's own amounts for every FSA type, written as explicit
+  // amounts INCLUDED in the pre-tax total (zero included), so the copy keeps
+  // them at any date instead of picking up the employer's settings again.
+  const preTaxTotal = Math.max(0, num(entry.preTaxDeductions));
+  const fsaIncluded: Partial<Record<FsaKind, number>> = entry.fsaDeductions
+    ? Object.fromEntries(FSA_KINDS.map((k) => [k, cents(Math.max(0, num(entry.fsaDeductions?.[k])))]))
+    : readPlannerFsa(edit ? edit.notes : stream.notes);
   // A detailed single-paycheck edit stores health insurance and HSA inside the
   // pre-tax total; a schedule stores them beside it.
   const otherPreTax = entry.hasDetailedBreakdown
-    ? deriveOtherPreTax(preTaxWithoutFsa, entry.healthcareDeduction, entry.hsaContribution)
-    : preTaxWithoutFsa;
+    ? deriveOtherPreTax(preTaxTotal, entry.healthcareDeduction, entry.hsaContribution)
+    : preTaxTotal;
 
   // Employer amount: a typed-in amount stays manual; an estimate stays automatic.
   const employerRow = edit ?? stream;
@@ -86,7 +94,7 @@ export function buildPaycheckCopyTemplate(input: {
   // Notes: the schedule's own text plus the occurrence's labelled settings.
   // Markers that belong to the original edit or its conversion are dropped.
   let notes = stripPayrollDetail(withAutomaticPayrollNote(plannerEmployerNotes(plannerFsaNotes(stream.notes || "", {})), false)).trim();
-  notes = plannerFsaNotes(notes, readPlannerFsa(edit ? edit.notes : stream.notes));
+  notes = plannerFsaNotes(notes, fsaIncluded);
   notes = plannerEmployerNotes(notes, employerMode);
   notes = withPayrollDetail(notes, entry.payrollDetail ?? occurrencePayrollDetail(stream.notes, edit?.notes, !!edit));
 
@@ -117,4 +125,33 @@ export function buildPaycheckCopyTemplate(input: {
     is_active: true,
     include_in_tax: true,
   };
+}
+
+type VisibilityKey =
+  | "taxes_withheld" | "federal_withholding" | "state_withholding" | "ss_withholding" | "medicare_withholding"
+  | "retirement_401k" | "healthcare_deduction" | "hsa_contribution" | "pre_tax_deductions" | "additional_tax_reserve";
+
+/**
+ * Saving a copy: an amount whose editor field the employer's Settings hide
+ * could not be edited, so it keeps the copied value instead of being saved as
+ * zero. Returns only the fields to put back; visible fields keep what the
+ * user left in the editor (zero included).
+ */
+export function hiddenCopyAmounts(
+  template: PaycheckCopyTemplate,
+  visible: Partial<Record<VisibilityKey, boolean>>,
+): Partial<PaycheckCopyTemplate> {
+  const out: Partial<PaycheckCopyTemplate> = {};
+  const federal = !!visible.federal_withholding;
+  if (!federal) out.federal_withholding = template.federal_withholding;
+  if (!federal && !visible.taxes_withheld) out.taxes_withheld = template.taxes_withheld;
+  if (!federal && !visible.ss_withholding) out.ss_withholding = template.ss_withholding;
+  if (!federal && !visible.medicare_withholding) out.medicare_withholding = template.medicare_withholding;
+  if (!visible.state_withholding) out.state_withholding = template.state_withholding;
+  if (!visible.retirement_401k) out.retirement_401k = template.retirement_401k;
+  if (!visible.healthcare_deduction) out.healthcare_deduction = template.healthcare_deduction;
+  if (!visible.hsa_contribution) out.hsa_contribution = template.hsa_contribution;
+  if (!visible.pre_tax_deductions) out.pre_tax_deductions = template.pre_tax_deductions;
+  if (!visible.additional_tax_reserve) out.additional_tax_reserve = template.additional_tax_reserve;
+  return out;
 }
