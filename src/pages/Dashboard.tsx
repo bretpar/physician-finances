@@ -406,7 +406,10 @@ export default function Dashboard() {
       // An unconfirmed Planner estimate is still planned income, counted once.
       // A saved record dated after today has not happened yet: it shows as
       // planned until its date (still counted once, record untouched).
-      months[monthOf(t.transaction_date)][isProvisionalPayroll(t as any) || !isPastOrCurrent(t.transaction_date) ? "planned" : "actual"] += ytdMirrorAmounts.get(String(t.id)) ?? Math.abs(t.amount);
+      // Year-to-date summary rows: an actual bar uses the Actual Only amount, a
+      // planned bar the full-year amount (a later-dated row counts 0 as actual).
+      const plannedRow = isProvisionalPayroll(t as any) || !isPastOrCurrent(t.transaction_date);
+      months[monthOf(t.transaction_date)][plannedRow ? "planned" : "actual"] += (plannedRow ? ytdMirrorAmountsForecast : ytdMirrorAmounts).get(String(t.id)) ?? Math.abs(t.amount);
     }
     for (const e of personalEntries || []) {
       // Shared eligibility: a released or merged bank deposit stays visible for
