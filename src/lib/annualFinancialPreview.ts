@@ -33,6 +33,17 @@ import {
   type PayrollEmployerBaseline,
   type Taxpayer,
 } from "./annualPayrollTax";
+import { readPayrollDetail, splitEmployeeDeferral, type PayrollDetail } from "@/lib/payrollDetail";
+
+/**
+ * The part of an employee retirement amount that counts against the shared
+ * 401(k)/403(b) elective-deferral limit: traditional, Roth and unclassified
+ * money. Governmental 457(b) has a separate limit and is left out.
+ */
+function sharedLimitDeferral(amount: unknown, detail?: PayrollDetail | null): number {
+  const split = splitEmployeeDeferral(amount, detail);
+  return split.sharedTraditional + split.sharedRoth;
+}
 
 export interface PreviewCompany {
   id: string;
@@ -238,7 +249,8 @@ export function buildAnnualFinancialPreview(input: {
       const filing = normalizeFilingType(e.income_type);
       if ((filing !== "w2" && filing !== "scorp_w2") || e.source_bucket === "business" || e.is_actual === false) continue;
       if (isProvisionalPayroll(e as any)) continue;
-      const employee = Math.max(0, n(e.retirement_401k));
+      // Governmental 457(b) money has its own limit and never uses this one.
+      const employee = sharedLimitDeferral(e.retirement_401k, readPayrollDetail(e.notes));
       const employer = Math.max(0, n(e.employer_retirement_contribution));
       if (employee + employer <= 0) continue;
       const { key } = identity.keyForEntry(e);
@@ -258,7 +270,7 @@ export function buildAnnualFinancialPreview(input: {
     paychecks: described.filter(({ p, d }) => d.kind === "w2" && !recordedFor(p)).map(({ p, id, d }) => ({
       id, date: p.date, employerKey: d.key,
       ficaWages: p.payrollTax?.ficaWages ?? Math.max(0, n(p.grossAmount) - d.totals.section125Deductions),
-      employeeDeferral: n(p.retirement401k),
+      employeeDeferral: sharedLimitDeferral(p.retirement401k, p.payrollDetail),
       employerContribution: n(p.employerRetirementContribution),
       savedSocialSecurity: p.payrollTax ? p.payrollTax.savedSocialSecurity : n(p.ssWithholding),
       savedMedicare: p.payrollTax ? p.payrollTax.savedMedicare : n(p.medicareWithholding),

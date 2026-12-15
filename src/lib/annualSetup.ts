@@ -554,8 +554,8 @@ export function resolveSetupPaycheck(source: SetupSource, taxYear: number, sched
       taxYear, taxableWagesPerPeriod: federalTaxableWages, payFrequency: source.payFrequency,
       customIntervalDays: source.customIntervalDays, w4: source.w4, step4cExtraPerPeriod: source.step4cExtra,
     });
-    if (est.supported) { federal = est.perPaycheck; federalProvenance = "estimate"; }
-    else federalEstimateMissing = est.reason;
+    if ("reason" in est) federalEstimateMissing = est.reason;
+    else { federal = est.perPaycheck; federalProvenance = "estimate"; }
   }
   const socialSecurity = isW2 ? cents(ficaWages * EMPLOYEE_SOCIAL_SECURITY_RATE) : 0;
   const medicare = isW2 ? cents(ficaWages * REGULAR_MEDICARE_TAX_RATE) : 0;
