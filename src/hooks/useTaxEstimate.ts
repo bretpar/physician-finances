@@ -175,6 +175,18 @@ export interface ReconciledYtdSummary {
   section125: number;
   hsa: number;
   retirement: number;
+  /** Business summaries only: the business expenses saved on the summary. */
+  expenses: number;
+}
+
+/** K-1 partnership the user marked passive (existing K-1 tax treatment). */
+function isPassiveK1Company(company: { companyType?: string | null; k1TaxTreatment?: string | null } | null | undefined): boolean {
+  return !!company && normalizeFilingType(company.companyType) === "k1_partnership" && company.k1TaxTreatment === "passive";
+}
+
+function uniqueCompanyByName<T extends { name: string }>(companies: T[], name: string): T | undefined {
+  const matches = companies.filter((c) => c.name.trim().toLowerCase() === name);
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 export function useTaxEstimate(options: TaxEstimateOptions = {}): {
@@ -673,6 +685,11 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     const seEligibleByTx = new Map<string, number>();
     let seEligibleExpenses = 0;
     let businessStateEligibleTxExpenses = 0;
+    // Passive K-1 partnership income and its own expenses (k1TaxTreatment
+    // "passive" only): ordinary business income that is also net investment
+    // income. Never self-employment income.
+    let passiveK1Gross = 0;
+    let passiveK1Expenses = 0;
 
     const seEligibleTxIds = new Set<string>();
     const businessStateEligibleByTx = new Map<string, number>();
@@ -714,6 +731,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           seEligibleByTx.set(t.id, amt);
         } else {
           grossOtherBusiness += amt;
+          if (isPassiveK1Company(company)) passiveK1Gross += amt;
         }
       } else if (filing === "scorp_w2" || filing === "w2") {
         grossW2Business += amt;
@@ -760,6 +778,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       if (isSETaxableEntity({ filingType: filing, k1TaxTreatment: company.k1TaxTreatment, includeSETaxInRecommendation: company.includeSETaxInRecommendation })) {
         seEligibleExpenses += signedExpenses.amountOf(t as any);
       }
+      if (isPassiveK1Company(company)) passiveK1Expenses += signedExpenses.amountOf(t as any);
       // Business-state-eligible operating expenses, attributed by the
       // expense's OWN company (same eligibility as receipts). Independent of
       // whether that company currently has income in scope, so excluding an
@@ -860,6 +879,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       seEligibleGross,
       seEligibleExpenses,
       businessStateEligibleTxExpenses,
+      passiveK1Gross,
+      passiveK1Expenses,
     };
     };
 
@@ -1107,6 +1128,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
             periodStart: c.period_start, periodEnd: c.period_end, gross: cGross,
             federalWithheld: targetBucket === "business" ? 0 : cFedW, stateWithheld: cStateW,
             payrollPreTax: cPayrollPreTax, section125: targetBucket === "w2" ? cSection125 + cHsa : 0, hsa: cHsa, retirement: cRetire,
+            expenses: targetBucket === "business" ? Math.max(0, Number((c as any).business_expenses) || 0) : 0,
           });
 
           if (overlapping.length > 0 || (targetBucket === "business" && recon.receiptsById.has(String(c.id)))) {
@@ -1169,6 +1191,10 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
               bucket.seEligibleGross += cGross;
               bucket.seEligibleExpenses += catchupExpenses;
             }
+            if (isPassiveK1Company(linkedCompany)) {
+              bucket.passiveK1Gross += cGross;
+              bucket.passiveK1Expenses += catchupExpenses;
+            }
             if (isBusinessStateEligibleCompany(linkedCompany as any, rates as any)) {
               bucket.businessStateEligibleExpenses += catchupExpenses;
             }
@@ -1176,9 +1202,9 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           return acc;
         },
         {
-          w2: { gross: 0, federalWithheld: 0, stateWithheld: 0, payrollPreTax: 0, section125: 0, hsa: 0, retirement: 0, expenses: 0, seEligibleGross: 0, seEligibleExpenses: 0, businessStateEligibleExpenses: 0 },
-          business: { gross: 0, federalWithheld: 0, stateWithheld: 0, payrollPreTax: 0, section125: 0, hsa: 0, retirement: 0, expenses: 0, seEligibleGross: 0, seEligibleExpenses: 0, businessStateEligibleExpenses: 0 },
-          other: { gross: 0, federalWithheld: 0, stateWithheld: 0, payrollPreTax: 0, section125: 0, hsa: 0, retirement: 0, expenses: 0, seEligibleGross: 0, seEligibleExpenses: 0, businessStateEligibleExpenses: 0 },
+          w2: { gross: 0, federalWithheld: 0, stateWithheld: 0, payrollPreTax: 0, section125: 0, hsa: 0, retirement: 0, expenses: 0, seEligibleGross: 0, seEligibleExpenses: 0, businessStateEligibleExpenses: 0, passiveK1Gross: 0, passiveK1Expenses: 0 },
+          business: { gross: 0, federalWithheld: 0, stateWithheld: 0, payrollPreTax: 0, section125: 0, hsa: 0, retirement: 0, expenses: 0, seEligibleGross: 0, seEligibleExpenses: 0, businessStateEligibleExpenses: 0, passiveK1Gross: 0, passiveK1Expenses: 0 },
+          other: { gross: 0, federalWithheld: 0, stateWithheld: 0, payrollPreTax: 0, section125: 0, hsa: 0, retirement: 0, expenses: 0, seEligibleGross: 0, seEligibleExpenses: 0, businessStateEligibleExpenses: 0, passiveK1Gross: 0, passiveK1Expenses: 0 },
         },
       );
       return { catchupBuckets, countedCatchups, catchupDeferrals, reconciledYtdSummaries, overlapDebug };
@@ -1766,8 +1792,29 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
 
       // Personal Income dividends and taxable interest are already in ordinary
       // income (personalOrdinary); here they only join the §1411 base.
+      // Passive K-1 partnership income is net investment income (§1411) as well
+      // as ordinary business income. Counted once per source: recorded receipts
+      // and the reconciled year-to-date remainder, plus still-active Planner
+      // occurrences in the full-year view, less that partnership's own
+      // expenses. A net passive loss does not offset other investment income.
+      // Self-employment treatment is unchanged.
+      const plannedPassiveK1 = (byCompany: Record<string, number> | undefined) =>
+        incomeScope === "actualPlusPlanned"
+          ? Object.entries(byCompany || {}).reduce((sum, [key, amount]) => {
+              const company = key.startsWith("name::")
+                ? uniqueCompanyByName(companies, key.slice("name::".length))
+                : companyById.get(key);
+              return isPassiveK1Company(company) ? sum + (Number(amount) || 0) : sum;
+            }, 0)
+          : 0;
+      const passiveK1NetIncome = Math.max(
+        0,
+        canonicalBusiness.passiveK1Gross + cu.business.passiveK1Gross + plannedPassiveK1((projTotals as any).forecastBusinessGrossByCompany)
+          - canonicalBusiness.passiveK1Expenses - cu.business.passiveK1Expenses - plannedPassiveK1((projTotals as any).forecastBusinessExpensesByCompany),
+      );
       const netInvestmentIncome = Math.max(0, investmentPosition.netInvestmentIncome + personalCapGains + personalRental + personalNetInvestmentIncome(personal) + ledgerNonBusinessIncome)
-        + forecastIncomeAddOn.ordinaryInvestment + forecastIncomeAddOn.preferentialInvestment;
+        + forecastIncomeAddOn.ordinaryInvestment + forecastIncomeAddOn.preferentialInvestment
+        + passiveK1NetIncome;
 
       return {
         onboardingForecast,

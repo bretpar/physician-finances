@@ -27,6 +27,7 @@
 
 import { useSelectedFinancialYear } from "@/lib/financialYearStore";
 import { currentTaxYear } from "@/lib/taxYearContext";
+import { isInTaxYear } from "@/lib/taxYearScope";
 import { useMemo } from "react";
 import { logTaxBreakdown } from "@/lib/taxBreakdownDebug";
 import { useTransactions } from "@/hooks/useTransactions";
@@ -485,6 +486,13 @@ export function useTaxBreakdown(
       if (isExcludedFromBusiness(tx as any)) continue;
 
       if (txType === "expense") {
+        // Same scope as the canonical estimate: the selected tax year only,
+        // and in Actual Only nothing dated after today.
+        if (!isInTaxYear(tx.transaction_date, currentYear)) continue;
+        if (mode !== "forecast" && String(tx.transaction_date || "") > todayStr) continue;
+        // A year-to-date summary's expenses come from the summary below (as in
+        // the estimate), so its ledger copy is not added a second time.
+        if ((tx as any).origin_type === "ytd_catchup") continue;
         const knownCompany = tx.source_id
           ? companies.find((c) => c.id === tx.source_id)
           : companies.filter((c) => c.name === tx.entity).length === 1
@@ -513,6 +521,27 @@ export function useTaxBreakdown(
         else if (isLong) capGainsLong += amt;
         else capGainsShort += amt;
       }
+    }
+
+    // Year-to-date summary expenses, once per summary, whether or not a ledger
+    // copy exists. Already limited to the selected year and reporting basis.
+    for (const s of (mode === "forecast" ? reconciledYtdSummariesForecast : reconciledYtdSummaries)) {
+      const dollars = s.bucket === "business" ? Number(s.expenses) || 0 : 0;
+      if (dollars <= 0) continue;
+      const company = companyForRow(s.companyId, s.companyName);
+      if (!company || !matchCompany(company.name)) continue;
+      const cat = mapToScheduleC("Professional expenses");
+      const agg = expensesByCompany.get(company.id) ?? { total: 0, byCategory: new Map(), txCount: 0 };
+      agg.total += dollars;
+      agg.txCount += 1;
+      const catAgg = agg.byCategory.get(cat) ?? { total: 0, count: 0 };
+      catAgg.total += dollars;
+      catAgg.count += 1;
+      agg.byCategory.set(cat, catAgg);
+      expensesByCompany.set(company.id, agg);
+      // A summary with expenses but no remaining receipts still shows its card.
+      const ft = normalizeFilingType(company.companyType);
+      if (FILING_TO_KIND(ft) === "business") ensureAgg(company.name, ft, company.id);
     }
 
     // ── Mileage deductions per company (folded into Schedule C "car_truck") ──

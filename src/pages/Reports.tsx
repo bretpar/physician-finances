@@ -7,7 +7,7 @@ import { useState, useMemo } from "react";
 import { useTransactions, useTransactionHistory } from "@/hooks/useTransactions";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { buildReportsDataset, buildReportsTaxSummary, buildRecordedEstimatedPayments, paymentReportCutoff, unclassifiedPaymentsNote, HOUSEHOLD_ESTIMATE_NOTE } from "@/lib/reportsDataset";
+import { buildReportsDataset, isYtdSummaryReportRow, buildReportsTaxSummary, buildRecordedEstimatedPayments, paymentReportCutoff, unclassifiedPaymentsNote, HOUSEHOLD_ESTIMATE_NOTE } from "@/lib/reportsDataset";
 import { reportCutoff, inReportPeriod, isAwaitingActualReview } from "@/lib/reportsEligibility";
 import { getTodayLocalDateString } from "@/lib/localDate";
 import { useIncomeEntries } from "@/hooks/useIncome";
@@ -188,8 +188,9 @@ export default function Reports() {
         mileageEntries: reportMileage,
         homeOfficeDeductions,
         ytdMirrorAmounts,
+        ytdSummaries: reconciledYtdSummaries,
       }),
-    [taxYearNum, cutoff, taxCompany, transactions, transactionHistory, incomeEntries, lineageConfirmations, companies, reportMileage, homeOfficeDeductions, ytdMirrorAmounts],
+    [taxYearNum, cutoff, taxCompany, transactions, transactionHistory, incomeEntries, lineageConfirmations, companies, reportMileage, homeOfficeDeductions, ytdMirrorAmounts, reconciledYtdSummaries],
   );
   /** Active transactions with the confirmed gross applied (in memory only). */
   const reportTransactions = dataset.lineageTransactions as typeof transactions;
@@ -248,7 +249,8 @@ export default function Reports() {
         taxYear: taxYearNum,
         cutoff,
         companyFilter: taxCompany,
-        transactions: dataset.eligibleTransactions,
+        // Ledger rows only: the summaries are passed below, so they count once.
+        transactions: dataset.eligibleTransactions.filter((t) => !isYtdSummaryReportRow(t)),
         transactionsPrefiltered: true,
         personalEntries,
         investmentEntries,

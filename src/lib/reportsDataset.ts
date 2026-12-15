@@ -135,6 +135,61 @@ export interface ReportsDatasetArgs {
   homeOfficeDeductions?: readonly Row[] | null;
   /** Year-to-date mirror rows at the amount they count for (`useTaxEstimate().ytdMirrorAmounts`). */
   ytdMirrorAmounts?: ReadonlyMap<string, number> | null;
+  /**
+   * Canonical reconciled year-to-date summaries for this tax year
+   * (`useTaxEstimate().reconciledYtdSummaries`). A business summary's receipts
+   * and expenses are reported from the summary itself whenever no ledger row
+   * carries them, so the report does not depend on those ledger rows existing.
+   */
+  ytdSummaries?: ReadonlyArray<ReportYtdSummary> | null;
+}
+
+export interface ReportYtdSummary {
+  id: string;
+  bucket: "w2" | "business" | "other";
+  companyId: string | null;
+  companyName: string;
+  periodEnd: string;
+  /** Receipts the summary itself still carries (0 when a ledger row carries them). */
+  gross: number;
+  /** Business expenses saved on the summary. */
+  expenses?: number;
+}
+
+/** `origin_type` of the in-memory rows that stand for a year-to-date summary. */
+export const YTD_SUMMARY_ROW_ORIGIN = "ytd_summary";
+export const isYtdSummaryReportRow = (row: { origin_type?: string | null } | null | undefined) =>
+  row?.origin_type === YTD_SUMMARY_ROW_ORIGIN;
+
+/**
+ * In-memory report rows for business year-to-date summaries, dated at the
+ * summary's period end. Receipts: only the reconciled amount the summary still
+ * carries. Expenses: only when no active ledger row was created for them.
+ * Nothing is saved, created or repaired.
+ */
+function ytdSummaryReportRows(summaries: ReadonlyArray<ReportYtdSummary> | null | undefined, activeTransactions: readonly Row[], companies: readonly Row[]): Row[] {
+  if (!summaries || summaries.length === 0) return [];
+  const withExpenseRow = new Set<string>();
+  for (const t of activeTransactions) {
+    if (t.transaction_type === "expense" && t.origin_ytd_catchup_id) withExpenseRow.add(String(t.origin_ytd_catchup_id));
+  }
+  const rows: Row[] = [];
+  for (const s of summaries) {
+    if (s.bucket !== "business") continue;
+    const named = companies.filter((c) => String(c.name || "").trim().toLowerCase() === String(s.companyName || "").trim().toLowerCase());
+    const company = (s.companyId && companies.find((c) => String(c.id) === String(s.companyId))) || (named.length === 1 ? named[0] : undefined);
+    if (!company) continue; // cannot be placed on a business worksheet
+    const base = {
+      transaction_date: s.periodEnd, entity: company.name, source_id: company.id, company_type: company.companyType,
+      account_source: "Year-to-date summary", status: "active", excluded_from_reports: false, needs_review: false,
+      origin_type: YTD_SUMMARY_ROW_ORIGIN,
+    };
+    const gross = Number(s.gross) || 0;
+    if (gross > 0) rows.push({ ...base, id: `ytd-summary:${s.id}:income`, transaction_type: "income", amount: gross, category: "Income", vendor: `Year-to-date summary: ${company.name}` });
+    const expenses = Number(s.expenses) || 0;
+    if (expenses > 0 && !withExpenseRow.has(String(s.id))) rows.push({ ...base, id: `ytd-summary:${s.id}:expense`, transaction_type: "expense", amount: expenses, category: "Professional expenses", vendor: `Year-to-date summary expenses: ${company.name}` });
+  }
+  return rows;
 }
 
 const HOME_OFFICE_ID = "home_office";
@@ -218,7 +273,7 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
   // year-to-date summary row counts at its reconciled amount.
   const classifier = buildIncomeClassifier(companies as any[]);
   let unresolvedCount = 0, unresolvedAmount = 0;
-  const countable = applyYtdMirrorAmounts(
+  const ledgerCountable = applyYtdMirrorAmounts(
     (lineage.transactions as Row[]).filter((t) => {
       if (classifier.classify(t).cls !== "unresolved_import") return true;
       if (inReportPeriod(t.transaction_date, taxYear, cutoff)) { unresolvedCount += 1; unresolvedAmount += abs(t.amount); }
@@ -226,6 +281,10 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
     }) as any[],
     args.ytdMirrorAmounts,
   ) as Row[];
+  // Year-to-date summary receipts and expenses no ledger row carries: reported
+  // once from the summary, with the same date rules as every other row.
+  const summaryRows = ytdSummaryReportRows(args.ytdSummaries, active, companies);
+  const countable = summaryRows.length > 0 ? [...ledgerCountable, ...summaryRows] : ledgerCountable;
 
   const eligible: Row[] = [];
   let pendingCount = 0, pendingAmount = 0;
@@ -352,6 +411,8 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
 
   notes.push(`Recorded activity only, dated ${taxYear}-01-01 through ${cutoff}. Planned income, planned expenses, transfers, report-excluded and merged or duplicate records are not included.`);
   if (unresolvedCount > 0) notes.push(`${unresolvedCount} imported ${unresolvedCount === 1 ? "deposit" : "deposits"} (${money(unresolvedAmount)}) with no business or income type ${unresolvedCount === 1 ? "is" : "are"} not included until reviewed in Business Activity.`);
+  const reportedSummaryRows = eligible.filter(isYtdSummaryReportRow);
+  if (reportedSummaryRows.length > 0) notes.push(`Includes ${money(reportedSummaryRows.filter((t) => t.transaction_type === "income").reduce((s, t) => s + abs(t.amount), 0))} of income and ${money(reportedSummaryRows.filter((t) => t.transaction_type === "expense").reduce((s, t) => s + abs(t.amount), 0))} of expenses from year-to-date summaries that have no ledger entry, dated at the end of the summary period.`);
   if (pendingCount > 0) notes.push(`${pendingCount} automatically converted Planner ${pendingCount === 1 ? "record" : "records"} (${money(pendingAmount)}) still awaiting review in the ledger ${pendingCount === 1 ? "is" : "are"} not included until confirmed as actual.`);
   const applied = lineage.findings.filter((f) => f.status === "authoritative_gross_applied");
   if (applied.length > 0) notes.push(`${applied.length} merged ${applied.length === 1 ? "payment uses" : "payments use"} the confirmed gross income instead of the net bank deposit, counted once.`);
