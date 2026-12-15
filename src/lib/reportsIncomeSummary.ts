@@ -14,6 +14,7 @@
 import { classifyPersonalIncome } from "@/lib/incomeClassification";
 import { computeInvestmentPosition, type InvestmentPosition } from "@/lib/investmentCalculation";
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
+import { buildIncomeClassifier } from "@/lib/incomeTransactionClassification";
 import { isActiveK1Company, isPassiveK1Company } from "@/lib/reportingAggregation";
 import { inReportPeriod, isAwaitingActualReview } from "@/lib/reportsEligibility";
 
@@ -55,6 +56,12 @@ export interface ReportsIncomeSummaryArgs {
    * already reduced by the recorded paychecks and business income that
    * replaced them, so nothing here is counted twice.
    */
+  /**
+   * Year-to-date mirror rows at the amount they count for
+   * (`useTaxEstimate().ytdMirrorAmounts`); a mirror never counts at its saved
+   * amount once recorded income has replaced part of its summary.
+   */
+  ytdMirrorAmounts?: ReadonlyMap<string, number> | null;
   ytdSummaries?: ReadonlyArray<{
     bucket: "w2" | "business" | "other";
     companyId: string | null;
@@ -71,7 +78,9 @@ export function buildReportsIncomeSummary(args: ReportsIncomeSummaryArgs): Repor
   const companyByName = new Map(args.companies.map((c: any) => [c.name, c]));
   const companyById = new Map(args.companies.map((c: any) => [String(c.id), c]));
 
-  let bizW2 = 0, biz1099 = 0, k1Active = 0, k1Passive = 0, bizOther = 0;
+  let bizW2 = 0, biz1099 = 0, k1Active = 0, k1Passive = 0, bizOther = 0, ledgerInterest = 0;
+  // Same canonical classification as the tax estimate and Business Profit.
+  const classifier = buildIncomeClassifier(args.companies as any[]);
   for (const t of args.transactions) {
     if (t.transaction_type !== "income") continue;
     if (isExcludedFromBusiness(t)) continue;
@@ -79,9 +88,13 @@ export function buildReportsIncomeSummary(args: ReportsIncomeSummaryArgs): Repor
     if (!inReportPeriod(t.transaction_date, taxYear, cutoff)) continue;
     if (isAwaitingActualReview(t)) continue;
     if (!args.transactionsPrefiltered && companyFilter !== "all" && t.entity !== companyFilter) continue;
-    const amt = Math.abs(Number(t.amount) || 0);
-    const c: any = (t.source_id && companyById.get(String(t.source_id))) || companyByName.get(t.entity || "");
-    const ct = c?.companyType;
+    const mirrorAmount = args.ytdMirrorAmounts?.get(String(t.id));
+    const amt = mirrorAmount !== undefined ? mirrorAmount : Math.abs(Number(t.amount) || 0);
+    const classified = classifier.classify(t);
+    if (classified.cls === "unresolved_import") continue; // not income until classified
+    if (classified.cls === "taxable_interest") { ledgerInterest += amt; continue; }
+    const c: any = classified.company || (t.source_id && companyById.get(String(t.source_id))) || companyByName.get(t.entity || "");
+    const ct = c?.companyType ?? (classified.filing === "1099_schedule_c" || classified.filing === "k1_partnership" ? classified.filing : undefined);
     if (ct === "w2" || ct === "scorp_w2") bizW2 += amt;
     else if (ct === "1099_schedule_c") biz1099 += amt;
     else if (ct === "k1_partnership") {
@@ -105,7 +118,7 @@ export function buildReportsIncomeSummary(args: ReportsIncomeSummaryArgs): Repor
     confirmedDuplicateKeys: args.confirmedDuplicateKeys,
   });
 
-  let perW2 = 0, perOrdinary = 0, interest = 0, dividend = 0, ordinaryLosses = 0;
+  let perW2 = 0, perOrdinary = 0, interest = ledgerInterest, dividend = 0, ordinaryLosses = 0;
   for (const e of personal) {
     if (!inReportPeriod(e.income_date, taxYear, cutoff)) continue;
     if (investmentPosition.personalIdsHandled.has(String(e.id))) continue; // owned by the investment position

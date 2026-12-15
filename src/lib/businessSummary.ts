@@ -16,8 +16,9 @@
  *     YTD-catchup mirror row (`origin_type='ytd_catchup'`) whose `company_type`
  *     is in that set.
  *  2. Rows are excluded per `isExcludedFromBusiness` (personal, transfers,
- *     `excluded_from_reports`) and per the unassigned/auto-assigned-interest
- *     rule (Plaid interest with no company or an untouched auto-assignment).
+ *     `excluded_from_reports`); income rows additionally go through the
+ *     canonical `buildIncomeClassifier` (unresolved imports and unconfirmed
+ *     bank interest are never business revenue).
  *  3. Deductions = business expense transactions + Schedule-C mileage
  *     deduction (only mileage entries on Schedule-C companies).
  *  4. Profit = Revenue − Deductions.
@@ -31,6 +32,7 @@ import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { getMileageEntryDeduction } from "@/hooks/useMileage";
 import { isInTaxYear } from "@/lib/taxYearScope";
 import { applySameYearRefunds } from "@/lib/signedExpense";
+import { buildIncomeClassifier } from "@/lib/incomeTransactionClassification";
 
 export const BUSINESS_COMPANY_TYPES: ReadonlySet<string> = new Set([
   "1099_schedule_c",
@@ -51,6 +53,7 @@ export interface BusinessSummary {
 export interface BusinessSummaryCompany {
   id: string;
   companyType: string;
+  name?: string;
 }
 
 export interface BusinessSummaryInputs {
@@ -71,18 +74,12 @@ export interface BusinessSummaryInputs {
   taxYear?: number;
   /** With `taxYear`: cut recorded activity off at this date (Actual Only). */
   asOf?: string | null;
-}
-
-function isInterestIncome(tx: any): boolean {
-  if (tx?.transaction_type !== "income") return false;
-  const text = `${tx?.vendor || ""} ${tx?.category || ""}`.toLowerCase();
-  return /\binterest\b/.test(text);
-}
-
-function isUnassignedOrAutoAssignedInterest(tx: any): boolean {
-  if (!isInterestIncome(tx)) return false;
-  if (!tx.source_id) return true;
-  return (tx.source_type || "manual") === "plaid" && !tx.user_edited;
+  /**
+   * Year-to-date summary mirror rows at the amount they count for after
+   * recorded receipts replaced their share (`reconcileBusinessYtdSummaries`).
+   * Without it a mirror counts at its saved amount.
+   */
+  ytdMirrorAmounts?: ReadonlyMap<string, number> | null;
 }
 
 function companyPasses(sourceId: string | null | undefined, filter?: string): boolean {
@@ -100,6 +97,7 @@ export function computeBusinessSummary({
   includePlanned = false,
   taxYear,
   asOf,
+  ytdMirrorAmounts,
 }: BusinessSummaryInputs): BusinessSummary {
   const inScope = (date: string | null | undefined): boolean => {
     if (taxYear == null) return true;
@@ -124,16 +122,27 @@ export function computeBusinessSummary({
     );
   }
 
+  // Income rows go through the canonical classification shared with the tax
+  // estimate: unresolved imports, unconfirmed bank interest and rows that are
+  // not business income are out here exactly as they are out there.
+  const classifier = buildIncomeClassifier(
+    companies.map((c) => ({ id: c.id, name: c.name ?? "", companyType: c.companyType })),
+  );
   const isBusinessRow = (t: any): boolean => {
     if (!t) return false;
     if (isExcludedFromBusiness(t)) return false;
-    if (isUnassignedOrAutoAssignedInterest(t)) return false;
-    const sourceId = t.source_id as string | null | undefined;
-    const bySource = !!sourceId && businessCompanyIds.has(sourceId);
-    const byCatchup =
-      t.origin_type === "ytd_catchup" &&
-      BUSINESS_COMPANY_TYPES.has(String(t.company_type || ""));
-    if (!bySource && !byCatchup) return false;
+    let sourceId = t.source_id as string | null | undefined;
+    if (t.transaction_type === "income") {
+      const c = classifier.classify(t);
+      if (c.cls !== "business" || !c.filing || !BUSINESS_COMPANY_TYPES.has(c.filing)) return false;
+      sourceId = c.company?.id ?? sourceId;
+    } else {
+      const bySource = !!sourceId && businessCompanyIds.has(sourceId);
+      const byCatchup =
+        t.origin_type === "ytd_catchup" &&
+        BUSINESS_COMPANY_TYPES.has(String(t.company_type || ""));
+      if (!bySource && !byCatchup) return false;
+    }
     if (!companyPasses(sourceId, companyFilter)) return false;
     return true;
   };
@@ -143,7 +152,10 @@ export function computeBusinessSummary({
   for (const t of transactions) {
     if (!isBusinessRow(t)) continue;
     if (!inScope(t.transaction_date)) continue;
-    if (t.transaction_type === "income") revenue += Math.abs(Number(t.amount) || 0);
+    if (t.transaction_type === "income") {
+      const counted = ytdMirrorAmounts?.get(String(t.id));
+      revenue += counted !== undefined ? counted : Math.abs(Number(t.amount) || 0);
+    }
     else if (t.transaction_type === "expense") expenseRows.push(t);
   }
   // Signed: a negative expense is a refund and reduces its category (same-year rule).

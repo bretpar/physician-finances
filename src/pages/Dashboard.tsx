@@ -44,6 +44,10 @@ import { parseLocalDate } from "@/lib/localDate";
 
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { computeBusinessSummary } from "@/lib/businessSummary";
+import { buildIncomeClassifier } from "@/lib/incomeTransactionClassification";
+
+const fmtWhole = (n: number) =>
+  new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(n);
 import { getSelectedWithholdingProfileRate } from "@/lib/savingsRateSelection";
 import { getCanonicalBucketRatePct } from "@/lib/canonicalEventRecommendation";
 import { deriveUserTypeFromIncomeStreams } from "@/lib/entitlements";
@@ -65,7 +69,7 @@ export default function Dashboard() {
   const { data: investmentEntries } = useInvestmentIncomeEntries();
   const { data: payments = [] } = useTaxPayments();
   const { data: taxSavings = [] } = useTaxSavings();
-  const { actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, forecastDebug, taxMode, isLoading: estLoading, inputsFailed: estFailed, retryInputs: retryEstimate } = useTaxEstimate();
+  const { actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, forecastDebug, taxMode, isLoading: estLoading, inputsFailed: estFailed, retryInputs: retryEstimate, ytdMirrorAmounts, unresolvedIncomeImports, nonOperatingBusinessIncome } = useTaxEstimate();
   const { companies, closureLookup } = useCompanies();
   const { data: streams } = useProjectedStreams();
   const { data: bonuses } = useProjectedBonuses();
@@ -349,13 +353,27 @@ export default function Dashboard() {
     // future-dated records inside the year (same scope as the tax estimate).
     taxYear: currentYear,
     asOf: projection ? null : getTodayLocalDateString(),
+    // Year-to-date summary rows at their reconciled amount (same as the estimate).
+    ytdMirrorAmounts,
   });
   const businessProfitValue = businessSummary.profit;
   const w2TotalValue = activeDebug?.w2Income ?? summary.w2Income;
+  // Other = non-business other income, plus business income outside Schedule C
+  // and K-1 (S-corp distributions, "other" companies), which the tax estimate
+  // counts as business income but Business Profit does not show.
+  const otherBusinessValue = projection ? nonOperatingBusinessIncome.forecast : nonOperatingBusinessIncome.actual;
   const otherValueRaw = activeDebug
-    ? activeDebug.otherIncome - investmentsValue
+    ? activeDebug.otherIncome - investmentsValue + otherBusinessValue
     : Math.max(0, summary.personalIncome - summary.w2Income - investmentsValue);
   const otherValue = Math.max(0, otherValueRaw);
+  // Headline: income after business expenses, before personal deductions and
+  // taxes — exactly the four cards below. Display only: the tax estimate keeps
+  // its own gross income, net business profit, AGI and taxable income.
+  const incomeAfterExpensesValue = businessProfitValue + w2TotalValue + investmentsValue + otherValue;
+  const incomeBeforeExpensesValue = incomeAfterExpensesValue + businessSummary.deductions;
+  // What the tax estimate counts as gross income for the same view. Any gap is
+  // shown as it is, never adjusted away.
+  const estimateGrossDifference = activeDebug ? annualIncomeValue - incomeBeforeExpensesValue : 0;
 
   // ── Monthly income (actual + planned) ─────────────────────────────────────
   const monthlyIncome: MonthBreakdown[] = (() => {
@@ -370,14 +388,18 @@ export default function Dashboard() {
     const monthOf = (iso: string) => parseLocalDate(iso)?.getMonth() ?? -1;
     const isPastOrCurrent = (iso: string) => (parseLocalDate(iso)?.getTime() ?? Infinity) <= now.getTime();
 
+    // Same canonical classification as the tax estimate: unresolved imports are
+    // not income, and a year-to-date summary row counts at its reconciled amount.
+    const chartClassifier = buildIncomeClassifier(companies || []);
     for (const t of transactions || []) {
       if (t.transaction_type !== "income") continue;
       if (isExcludedFromBusiness(t as any)) continue;
       if (!inYear(t.transaction_date)) continue;
+      if (!chartClassifier.isCounted(t as any)) continue;
       // An unconfirmed Planner estimate is still planned income, counted once.
       // A saved record dated after today has not happened yet: it shows as
       // planned until its date (still counted once, record untouched).
-      months[monthOf(t.transaction_date)][isProvisionalPayroll(t as any) || !isPastOrCurrent(t.transaction_date) ? "planned" : "actual"] += Math.abs(t.amount);
+      months[monthOf(t.transaction_date)][isProvisionalPayroll(t as any) || !isPastOrCurrent(t.transaction_date) ? "planned" : "actual"] += ytdMirrorAmounts.get(String(t.id)) ?? Math.abs(t.amount);
     }
     for (const e of personalEntries || []) {
       // Shared eligibility: a released or merged bank deposit stays visible for
@@ -471,7 +493,18 @@ export default function Dashboard() {
       <div data-testid="dashboard-summary">
 
         <AnnualIncomeHero
-          amount={annualIncomeValue}
+          amount={incomeAfterExpensesValue}
+          title="Total Income After Business Expenses"
+          breakdown={[
+            { label: "Income before business expenses", amount: incomeBeforeExpensesValue },
+            { label: "Business expenses and mileage", amount: -businessSummary.deductions },
+            { label: "Income after business expenses", amount: incomeAfterExpensesValue, strong: true },
+          ]}
+          footnote={
+            Math.abs(estimateGrossDifference) >= 1
+              ? `Your tax estimate counts ${fmtWhole(annualIncomeValue)} of income before business expenses, ${fmtWhole(Math.abs(estimateGrossDifference))} ${estimateGrossDifference > 0 ? "more" : "less"} than shown here. That difference is not yet explained by these cards.`
+              : "Before personal deductions and taxes. Business income is shown after its expenses."
+          }
           modeLabel={
             yearPosition === "past" ? `Income recorded for ${currentYear}`
               : yearPosition === "future" ? `Projected income for ${currentYear}`
@@ -601,6 +634,18 @@ export default function Dashboard() {
           </>
         );
       })()}
+
+      {unresolvedIncomeImports.count > 0 && (
+        <div className="rounded-2xl border border-warning/40 bg-warning/10 px-4 py-3 text-sm" data-testid="unresolved-income-imports">
+          <p className="font-medium text-foreground">
+            {unresolvedIncomeImports.count === 1 ? "1 imported deposit is" : `${unresolvedIncomeImports.count} imported deposits are`} not counted as income yet ({fmtWhole(unresolvedIncomeImports.amount)})
+          </p>
+          <p className="mt-1 text-muted-foreground">
+            They have no business or income type. Until you review them they are left out of your income, Business Profit and tax estimate.
+          </p>
+          <Link to="/business-activity" className="mt-1 inline-block font-medium text-primary hover:underline">Review in Business Activity</Link>
+        </div>
+      )}
 
       <IncomeBreakdownCards
         businessProfit={businessProfitValue}

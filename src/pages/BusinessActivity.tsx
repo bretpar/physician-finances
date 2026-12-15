@@ -53,6 +53,9 @@ import { getCanonicalTotalFederalPayrollTaxes } from "@/lib/federalWithholding";
 import { syncIncomeEntryHsa } from "@/lib/incomeEntryHsaSync";
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { computeBusinessSummary, BUSINESS_COMPANY_TYPES } from "@/lib/businessSummary";
+import { buildIncomeClassifier, isInterestLikeIncome as isInterestIncomeTransaction, isUnassignedOrAutoAssignedInterest } from "@/lib/incomeTransactionClassification";
+import { reconcileBusinessYtdSummaries } from "@/lib/ytdBusinessReconciliation";
+import { useYtdCatchupEntries } from "@/hooks/useYtdCatchup";
 import { isExpenseRefund } from "@/lib/signedExpense";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { txTone } from "@/lib/transactionTones";
@@ -91,18 +94,6 @@ const fmt = (n: number) =>
 
 const num = (v: string) => parseFloat(v) || 0;
 const UNASSIGNED_COMPANY_VALUE = "__unassigned__";
-
-function isInterestIncomeTransaction(tx: Pick<DbTransaction, "transaction_type" | "vendor" | "category">): boolean {
-  if (tx.transaction_type !== "income") return false;
-  const text = `${tx.vendor || ""} ${tx.category || ""}`.toLowerCase();
-  return /\binterest\b/.test(text);
-}
-
-function isUnassignedOrAutoAssignedInterest(tx: DbTransaction): boolean {
-  if (!isInterestIncomeTransaction(tx)) return false;
-  if (!tx.source_id) return true;
-  return (tx.source_type || "manual") === "plaid" && !tx.user_edited;
-}
 
 /* ───── Income Form State ───── */
 interface IncomeFormState {
@@ -200,12 +191,24 @@ export default function Transactions() {
   const { companies, closedCompanyIds } = useCompanies();
   const queryClient = useQueryClient();
   const { data: rawTransactions = [], isLoading } = useTransactions();
+  const { data: ytdCatchupEntries } = useYtdCatchupEntries();
   // CANONICAL: collapse duplicate YTD catch-up mirror transactions so each
   // catch-up event renders exactly once in the business ledger.
   const transactions = useMemo(
     () => dedupeYtdBusinessMirrors(rawTransactions as unknown as Array<DbTransaction & { origin_ytd_catchup_id?: string | null; created_at?: string | null }>) as unknown as DbTransaction[],
     [rawTransactions],
   );
+  // Year-to-date summary rows at the amount they still stand for, from the
+  // whole ledger (never the filtered list) — same rule as the tax estimate.
+  const ytdMirrorAmounts = useMemo(() => {
+    const classifier = buildIncomeClassifier(companies);
+    return reconcileBusinessYtdSummaries({
+      catchups: (ytdCatchupEntries || []) as any[],
+      transactions: rawTransactions as any[],
+      companies,
+      isCountedReceipt: (t) => classifier.isCounted(t),
+    }).mirrorAmountByTxId;
+  }, [ytdCatchupEntries, rawTransactions, companies]);
   const deleteMutation = useDeleteTransaction();
   const addMutation = useAddTransaction();
   const updateMutation = useUpdateTransaction();
@@ -1387,6 +1390,9 @@ export default function Transactions() {
       mileageEntries: ytdMileage,
       companies,
       companyFilter: filterCompany,
+      // Year-to-date summary rows count at what is left after recorded income
+      // replaced their share (same amounts as the tax estimate).
+      ytdMirrorAmounts,
     });
     // Owner deductions from K-1 income entries (reduce taxable income, not profit)
     const ownerDeds = (incomeEntries || [])
@@ -1405,7 +1411,7 @@ export default function Transactions() {
       profit: shared.profit,
       ownerDeductions: ownerDeds,
     };
-  }, [filtered, incomeEntries, ytdMileage, filterCompany, companyById, companies]);
+  }, [filtered, incomeEntries, ytdMileage, filterCompany, companyById, companies, ytdMirrorAmounts]);
 
   if (isLoading) {
     return <div className="flex items-center justify-center py-20 text-muted-foreground">Loading…</div>;

@@ -97,6 +97,13 @@ export interface UnifiedTaxInput {
   projectedSEIncome: number;
   /** Future projected non-SE other income (S-Corp distributions, etc.) gross. */
   projectedOtherIncome: number;
+  /**
+   * The part of `projectedOtherIncome` that is NOT business income (anticipated
+   * other income from the annual setup). It reaches AGI through "other income";
+   * the remainder (passive K-1, S-corp distributions) through business income.
+   * Each projected dollar enters AGI exactly once.
+   */
+  projectedNonBusinessOtherIncome?: number;
   /** Future federal withholding expected from projected W-2 paychecks. */
   projectedFederalWithheld: number;
   /** Future state withholding expected from projected W-2 paychecks. */
@@ -350,6 +357,9 @@ export function computeUnifiedTaxEstimate(input: UnifiedTaxInput): UnifiedTaxRes
   const projW2 = includeProjectedIncome ? projectedW2Income : 0;
   const projSE = includeProjectedIncome ? projectedSEIncome : 0;
   const projOther = includeProjectedIncome ? projectedOtherIncome : 0;
+  // Split of projOther by AGI pathway (never both).
+  const projOtherNonBusiness = Math.min(projOther, Math.max(0, includeProjectedIncome ? (input.projectedNonBusinessOtherIncome ?? 0) : 0));
+  const projOtherBusiness = projOther - projOtherNonBusiness;
   const projIncome = projW2 + projSE + projOther;
 
   const projFedWH = includeProjectedIncome ? projectedFederalWithheld : 0;
@@ -369,9 +379,9 @@ export function computeUnifiedTaxEstimate(input: UnifiedTaxInput): UnifiedTaxRes
   const seIncome = seEligibleBusinessIncome + projSE;
 
   // Display: ALL business gross (actual + projected SE + projected other-business).
-  const grossBusinessIncome = businessIncome + projSE + projOther;
+  const grossBusinessIncome = businessIncome + projSE + projOtherBusiness;
 
-  // Other income = personal non-W2 + stock/ordinary investment + LTCG slice + projected other.
+  // Other income = personal non-W2 + stock/ordinary investment + LTCG slice + projected non-business other.
   // The LTCG slice flows through AGI here; the engine separates it out at the federal-tax step
   // so it gets taxed at long-term capital gains brackets instead of ordinary brackets.
   //
@@ -379,7 +389,10 @@ export function computeUnifiedTaxEstimate(input: UnifiedTaxInput): UnifiedTaxRes
   // It already flows through `grossBusinessIncome` → `netBusinessProfit` (after business
   // expenses) into `totalReturnIncomeBeforeAdjustments`, where it is taxed as ordinary
   // income. Re-adding it as "other income" would double-count the same dollars in AGI.
-  const otherIncome = personalNonW2Income + netStockGain + longTermCapitalGains + projOther;
+  // Projected non-SE business income follows the same rule as its actual
+  // counterpart: business income only. Only projected NON-business other income
+  // is added here.
+  const otherIncome = personalNonW2Income + netStockGain + longTermCapitalGains + projOtherNonBusiness;
 
   // combinedPreTax = ONLY W-2 payroll pre-tax deductions (NOT health insurance, NOT HSA from K-1/1099/individual).
   // healthInsuranceDeduction is tracked separately so the breakdown UI can label it explicitly.
