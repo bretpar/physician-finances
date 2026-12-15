@@ -187,8 +187,9 @@ export default function Reports() {
         companies,
         mileageEntries: reportMileage,
         homeOfficeDeductions,
+        ytdMirrorAmounts,
       }),
-    [taxYearNum, cutoff, taxCompany, transactions, transactionHistory, incomeEntries, lineageConfirmations, companies, reportMileage, homeOfficeDeductions],
+    [taxYearNum, cutoff, taxCompany, transactions, transactionHistory, incomeEntries, lineageConfirmations, companies, reportMileage, homeOfficeDeductions, ytdMirrorAmounts],
   );
   /** Active transactions with the confirmed gross applied (in memory only). */
   const reportTransactions = dataset.lineageTransactions as typeof transactions;

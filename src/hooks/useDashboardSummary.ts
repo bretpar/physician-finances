@@ -32,6 +32,8 @@ export function useDashboardSummary(
   investmentEntries?: InvestmentIncomeEntry[],
   /** Canonical position; when given it owns capital-sale personal rows and replaces the raw entry sum. */
   investmentPosition?: InvestmentPosition,
+  /** Canonical income eligibility (`buildIncomeClassifier().isCounted`); unresolved imports are not income. */
+  isCountedIncome?: (t: DbTransaction) => boolean,
 ): DashboardSummary {
   return useMemo(() => {
     const empty: DashboardSummary = {
@@ -48,7 +50,7 @@ export function useDashboardSummary(
     // Unconfirmed Planner estimates are projections, not recorded actuals.
     const txs = (transactions || []).filter((t) => !isExcludedFromBusiness(t as any) && !isProvisionalPayroll(t as any));
     const businessIncome = txs
-      .filter((t) => t.transaction_type === "income")
+      .filter((t) => t.transaction_type === "income" && (!isCountedIncome || isCountedIncome(t)))
       .reduce((s, t) => s + Math.abs(t.amount), 0);
     const businessExpenses = txs
       .filter((t) => t.transaction_type === "expense")
@@ -76,7 +78,7 @@ export function useDashboardSummary(
 
     // Business withholding from transactions (already excluded above).
     const txWithheld = txs
-      .filter((t) => t.transaction_type === "income")
+      .filter((t) => t.transaction_type === "income" && (!isCountedIncome || isCountedIncome(t)))
       .reduce((s, t) => s + Number(t.actual_withholding || 0), 0);
 
     // Legacy business income entries withholding
@@ -102,5 +104,5 @@ export function useDashboardSummary(
       w2Withheld,
       totalWithheld,
     };
-  }, [transactions, rates, incomeEntries, personalEntries, investmentEntries, investmentPosition]);
+  }, [transactions, rates, incomeEntries, personalEntries, investmentEntries, investmentPosition, isCountedIncome]);
 }

@@ -12,6 +12,8 @@
  * Saved records are never changed; lineage gross is an in-memory copy.
  */
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
+import { buildIncomeClassifier } from "@/lib/incomeTransactionClassification";
+import { applyYtdMirrorAmounts } from "@/lib/ytdBusinessReconciliation";
 import { resolveLineageForTaxContext } from "@/lib/lineageContext";
 import { selectLinkedEnrichmentEntries, type MergeLineageFinding } from "@/lib/taxRecordSelection";
 import { isActiveK1Company, isBusinessReportingCompany, isPassiveK1Company } from "@/lib/reportingAggregation";
@@ -131,6 +133,8 @@ export interface ReportsDatasetArgs {
   companies: readonly Row[];
   mileageEntries?: readonly Row[] | null;
   homeOfficeDeductions?: readonly Row[] | null;
+  /** Year-to-date mirror rows at the amount they count for (`useTaxEstimate().ytdMirrorAmounts`). */
+  ytdMirrorAmounts?: ReadonlyMap<string, number> | null;
 }
 
 const HOME_OFFICE_ID = "home_office";
@@ -209,9 +213,23 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
     confirmedGroupIds: args.lineageConfirmedGroupIds,
   });
 
+  // Canonical classification shared with the tax estimate and Business Profit:
+  // unresolved imports and unconfirmed bank interest are not income, and a
+  // year-to-date summary row counts at its reconciled amount.
+  const classifier = buildIncomeClassifier(companies as any[]);
+  let unresolvedCount = 0, unresolvedAmount = 0;
+  const countable = applyYtdMirrorAmounts(
+    (lineage.transactions as Row[]).filter((t) => {
+      if (classifier.classify(t).cls !== "unresolved_import") return true;
+      if (inReportPeriod(t.transaction_date, taxYear, cutoff)) { unresolvedCount += 1; unresolvedAmount += abs(t.amount); }
+      return false;
+    }) as any[],
+    args.ytdMirrorAmounts,
+  ) as Row[];
+
   const eligible: Row[] = [];
   let pendingCount = 0, pendingAmount = 0;
-  for (const t of lineage.transactions) {
+  for (const t of countable) {
     if (isExcludedFromBusiness(t)) continue; // transfers, report-excluded, personal
     if (!inReportPeriod(t.transaction_date, taxYear, cutoff)) continue;
     if (!passesFilter(companyOf(t)?.name, t.entity)) continue;
@@ -333,6 +351,7 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
     });
 
   notes.push(`Recorded activity only, dated ${taxYear}-01-01 through ${cutoff}. Planned income, planned expenses, transfers, report-excluded and merged or duplicate records are not included.`);
+  if (unresolvedCount > 0) notes.push(`${unresolvedCount} imported ${unresolvedCount === 1 ? "deposit" : "deposits"} (${money(unresolvedAmount)}) with no business or income type ${unresolvedCount === 1 ? "is" : "are"} not included until reviewed in Business Activity.`);
   if (pendingCount > 0) notes.push(`${pendingCount} automatically converted Planner ${pendingCount === 1 ? "record" : "records"} (${money(pendingAmount)}) still awaiting review in the ledger ${pendingCount === 1 ? "is" : "are"} not included until confirmed as actual.`);
   const applied = lineage.findings.filter((f) => f.status === "authoritative_gross_applied");
   if (applied.length > 0) notes.push(`${applied.length} merged ${applied.length === 1 ? "payment uses" : "payments use"} the confirmed gross income instead of the net bank deposit, counted once.`);
@@ -346,7 +365,7 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
 
   return {
     taxYear, cutoff,
-    lineageTransactions: lineage.transactions,
+    lineageTransactions: countable,
     eligibleTransactions: eligible,
     enrichmentEntries,
     scheduleC: combine(worksheets.filter((w) => w.kind === "schedule_c")),

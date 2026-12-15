@@ -77,7 +77,11 @@ export default function Dashboard() {
   const { data: plannerConversions } = usePlannerConversions();
   // One canonical investment position (realized gains, netted, current tax year).
   const investmentPosition = useInvestmentPosition();
-  const summary = useDashboardSummary(transactions, rates, incomeEntries, personalEntries, investmentEntries, investmentPosition.actual);
+  const isCountedIncome = useMemo(() => {
+    const classifier = buildIncomeClassifier(companies || []);
+    return (t: any) => classifier.isCounted(t);
+  }, [companies]);
+  const summary = useDashboardSummary(transactions, rates, incomeEntries, personalEntries, investmentEntries, investmentPosition.actual, isCountedIncome);
   const userType = deriveUserTypeFromIncomeStreams(rates?.householdIncomeStreams);
   const isW2Only = userType === "W2_ONLY";
   const { can: canFeature, isPremium } = useFeatureAccess(userType);
