@@ -1,5 +1,6 @@
 import { currentTaxYear as currentCalendarTaxYear } from "@/lib/taxYearContext";
 import { settingsGroupForParams, type SettingsGroup } from "@/lib/settingsDeepLink";
+import { AnnualSetupSettingsLink } from "@/components/annual-setup/AnnualSetupEntryPoints";
 import { Link as RouterLink } from "react-router-dom";
 import { ArrowLeftRight, ShieldCheck, FileText, LayoutDashboard, LifeBuoy } from "lucide-react";
 import { RelatedBusinessesSection } from "@/components/settings/RelatedBusinessesSection";
@@ -3026,6 +3027,7 @@ export default function Settings() {
             </button>
           ))}
         </nav>
+        <AnnualSetupSettingsLink />
       </div>
     );
   }

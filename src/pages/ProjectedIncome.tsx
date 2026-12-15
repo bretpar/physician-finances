@@ -1,4 +1,5 @@
 import { useFinancialYear } from "@/lib/financialYearStore";
+import { AnnualSetupPlannerLink } from "@/components/annual-setup/AnnualSetupEntryPoints";
 import {
   planFromAnnualCompensation, planFromGrossPerPaycheck, planFromPreviousPaycheck, isRepresentativePaycheck,
   type PaycheckPlanDraft, type PaycheckPlanMethod, type PlanFieldSpecs,
@@ -1471,6 +1472,7 @@ export default function ProjectedIncome() {
             ? "Your paycheck already withholds some taxes. This guide checks whether your current and expected withholding is enough for your projected household tax bill."
             : "Plan your expected income for the year and see how it affects your tax estimate."}
         </p>
+        <AnnualSetupPlannerLink year={planYear} />
       </div>
 
       <InvestmentIncompleteNotice />

@@ -49,6 +49,7 @@ import { getCanonicalBucketRatePct } from "@/lib/canonicalEventRecommendation";
 import { deriveUserTypeFromIncomeStreams } from "@/lib/entitlements";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
 import { Button } from "@/components/ui/button";
+import { AnnualSetupInvitation } from "@/components/annual-setup/AnnualSetupEntryPoints";
 import { selectW4SummaryPresentation } from "@/lib/w4SummaryPresentation";
 
 import { useMileageYTD, getIrsMileageRate } from "@/hooks/useMileage";
@@ -406,6 +407,7 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-6 max-w-3xl mx-auto">
+      <AnnualSetupInvitation />
       <header className="px-1 pb-1">
         <div className="flex items-center justify-between gap-3">
           <h1 className="text-lg font-medium text-foreground/90">Welcome Back, {greeting}</h1>

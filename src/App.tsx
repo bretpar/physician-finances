@@ -23,6 +23,7 @@ import Login from "@/pages/Login";
 import Signup from "@/pages/Signup";
 import ResetPassword from "@/pages/ResetPassword";
 import Onboarding from "@/pages/Onboarding";
+import AnnualSetup from "@/pages/AnnualSetup";
 import { OnboardingErrorBoundary } from "@/components/OnboardingErrorBoundary";
 import Estimate from "@/pages/Estimate";
 import Tax1099Deductions from "@/pages/blog/Tax1099Deductions";
@@ -139,6 +140,7 @@ function ProtectedRoutes() {
           <Route path="/link-review" element={<LinkReview />} />
           <Route path="/student-loans" element={<StudentLoans />} />
           <Route path="/settings" element={<Settings />} />
+          <Route path="/annual-setup" element={<AnnualSetup />} />
           <Route path="/debug/transactions" element={<DeveloperRoute><DebugTransactions /></DeveloperRoute>} />
           <Route path="/admin" element={<Admin />} />
           <Route path="/admin/data-isolation" element={<DataIsolationReport />} />
