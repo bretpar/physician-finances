@@ -17,7 +17,7 @@ import { useTaxModeStore, type TaxMode as SharedTaxMode } from "@/lib/taxModeSto
 import { useIncomeEntries, useWeightedIncome } from "@/hooks/useIncome";
 import { usePersonalIncomeEntries } from "@/hooks/usePersonalIncome";
 import { useTransactions, useTransactionHistory } from "@/hooks/useTransactions";
-import { resolveLineageForTaxContext } from "@/lib/lineageContext";
+import { resolveLineageForTaxContext, confirmedGrossByTransactionId } from "@/lib/lineageContext";
 import { useTaxSettings, resolveEffectiveSsWageCap } from "@/hooks/useTaxSettings";
 import { useMileageYTD, getMileageEntryDeduction } from "@/hooks/useMileage";
 import { useProjectedStreams, useProjectedBonuses, generateYearScopedProjectedPaychecks, getProjectedTotals, useStreamOverrides, usePlannerConversions } from "@/hooks/useProjectedIncome";
@@ -189,6 +189,8 @@ function uniqueCompanyByName<T extends { name: string }>(companies: T[], name: s
   return matches.length === 1 ? matches[0] : undefined;
 }
 
+const NO_CONFIRMED_GROSS: ReadonlyMap<string, number> = new Map();
+
 export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   estimate: TaxEstimate | null;
   isLoading: boolean;
@@ -210,6 +212,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   canonicalInputs: { actualOnlyTaxInputs: unknown; includePlannedTaxInputs: unknown } | null;
   recordSelection: RecordSelectionByScope | null;
   mergeLineageFindings: MergeLineageFinding[];
+  /** Display only: confirmed gross the estimate counts for a merged payment's surviving bank deposit. */
+  confirmedGrossByTransactionId: ReadonlyMap<string, number>;
   linkIssues: LinkIssue[];
   healthcareTreatmentUnsure: string[];
   /** Year-to-date summaries with the gross the estimate counts for each. */
@@ -948,6 +952,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
 
     return {
       mergeLineageFindings: lineage.findings,
+      confirmedGrossByTransactionId: confirmedGrossByTransactionId(lineage.transactions),
       unresolvedIncomeImports: {
         count: unresolvedImports.length,
         amount: unresolvedImports.reduce((sum, t) => sum + Math.abs(Number(t.amount) || 0), 0),
@@ -2107,6 +2112,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     /** Read-only: the exact records each canonical scope selected. */
     recordSelection: (scopedBaseInputs?.selection ?? null) as RecordSelectionByScope | null,
     mergeLineageFindings: scopedTaxData?.mergeLineageFindings ?? [],
+    confirmedGrossByTransactionId: scopedTaxData?.confirmedGrossByTransactionId ?? NO_CONFIRMED_GROSS,
     linkIssues,
     /** Company names whose health-premium treatment is "Not sure" with
      *  premiums present — the estimate excludes any exemption and needs

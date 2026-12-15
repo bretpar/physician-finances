@@ -43,3 +43,18 @@ export function resolveLineageForTaxContext<T extends Row, E extends Row>(args: 
   for (const [id, e] of relinked) if (!countedIds.has(id)) counted.push(e);
   return { transactions, incomeEntries: counted, findings: res.findings };
 }
+
+/**
+ * Confirmed gross for each active deposit whose merge lineage replaced the
+ * bank amount (`applyMergeLineageGross`), keyed by transaction id. Read from
+ * the lineage result itself, so displays use the same amount as the estimate
+ * and never re-derive it. The saved bank amount is untouched.
+ */
+export function confirmedGrossByTransactionId(lineageTransactions: readonly Row[]): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const t of lineageTransactions) {
+    if (t.lineage_net_deposit == null) continue;
+    out.set(String(t.id), Math.abs(Number(t.amount) || 0));
+  }
+  return out;
+}

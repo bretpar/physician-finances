@@ -44,6 +44,8 @@ import { parseLocalDate } from "@/lib/localDate";
 
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { computeBusinessSummary } from "@/lib/businessSummary";
+import { useHomeOfficeDeductions } from "@/hooks/useHomeOfficeDeductions";
+import { getIncludedHomeOfficeTotal } from "@/lib/homeOfficeDeduction";
 import { buildIncomeClassifier } from "@/lib/incomeTransactionClassification";
 
 const fmtWhole = (n: number) =>
@@ -69,7 +71,7 @@ export default function Dashboard() {
   const { data: investmentEntries } = useInvestmentIncomeEntries();
   const { data: payments = [] } = useTaxPayments();
   const { data: taxSavings = [] } = useTaxSavings();
-  const { actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, forecastDebug, taxMode, isLoading: estLoading, inputsFailed: estFailed, retryInputs: retryEstimate, ytdMirrorAmounts, ytdMirrorAmountsForecast, reconciledYtdSummaries, reconciledYtdSummariesForecast, unresolvedIncomeImports, nonOperatingBusinessIncome } = useTaxEstimate();
+  const { actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, forecastDebug, taxMode, isLoading: estLoading, inputsFailed: estFailed, retryInputs: retryEstimate, ytdMirrorAmounts, ytdMirrorAmountsForecast, confirmedGrossByTransactionId, reconciledYtdSummaries, reconciledYtdSummariesForecast, unresolvedIncomeImports, nonOperatingBusinessIncome } = useTaxEstimate();
   const { companies, closureLookup } = useCompanies();
   const { data: streams } = useProjectedStreams();
   const { data: bonuses } = useProjectedBonuses();
@@ -179,6 +181,8 @@ export default function Dashboard() {
   const now = useMemo(() => new Date(), []);
   // Every figure below belongs to the shared selected financial year.
   const { year: currentYear, context: financialYear, position: yearPosition, isCurrent: isCurrentYearView } = useFinancialYear();
+  // Home office is a tax-only deduction: shown beside recorded expenses, never as one.
+  const { data: homeOfficeDeductions = [] } = useHomeOfficeDeductions(currentYear);
   // Month "today" sits in: December for a finished year, January before a year starts.
   const currentMonth = yearPosition === "past" ? 11 : yearPosition === "future" ? 0 : now.getMonth();
   const defaultQuarter = defaultQuarterForYear(financialYear, getCurrentQuarter(now).quarter as 1 | 2 | 3 | 4);
@@ -360,6 +364,8 @@ export default function Dashboard() {
     // Year-to-date summary rows at their reconciled amount (same as the
     // estimate): Actual Only after confirmed receipts, Full Year after all.
     ytdMirrorAmounts: projection ? ytdMirrorAmountsForecast : ytdMirrorAmounts,
+    // Merged payments count once, at the confirmed gross the estimate uses.
+    confirmedGrossAmounts: confirmedGrossByTransactionId,
     // A summary no ledger row carries still counts, from the summary itself.
     ytdSummaries: projection ? reconciledYtdSummariesForecast : reconciledYtdSummaries,
   });
@@ -381,6 +387,26 @@ export default function Dashboard() {
   // What the tax estimate counts as gross income for the same view. Any gap is
   // shown as it is, never adjusted away.
   const estimateGrossDifference = activeDebug ? annualIncomeValue - incomeBeforeExpensesValue : 0;
+  // Recorded expenses (shown above) versus what the tax estimate deducts for
+  // business. The extra is tax-only: home office, vehicle mileage outside the
+  // recorded total, and anything else, each stated as it is.
+  const estimateBusinessDeductions = activeDebug
+    ? Number(activeDebug.grossBusinessIncome || 0) - Number(activeDebug.netBusinessProfit || 0)
+    : businessSummary.deductions;
+  // The estimate's vehicle (mileage) deduction is its total less its expense line.
+  const estimateMileageDeduction = activeDebug ? estimateBusinessDeductions - Number(activeDebug.businessExpenses || 0) : 0;
+  const additionalTaxDeductions = estimateBusinessDeductions - businessSummary.deductions;
+  const homeOfficeAdditional = getIncludedHomeOfficeTotal(homeOfficeDeductions);
+  const vehicleAdditional = activeDebug ? estimateMileageDeduction - businessSummary.mileageDeduction : 0;
+  const otherAdditional = additionalTaxDeductions - homeOfficeAdditional - vehicleAdditional;
+  const additionalParts = [
+    Math.abs(homeOfficeAdditional) >= 1 ? `home office ${fmtWhole(homeOfficeAdditional)}` : null,
+    Math.abs(vehicleAdditional) >= 1 ? `vehicle ${fmtWhole(vehicleAdditional)}` : null,
+    Math.abs(otherAdditional) >= 1 ? `other ${fmtWhole(otherAdditional)}` : null,
+  ].filter(Boolean).join(", ");
+  const additionalDeductionsNote = Math.abs(additionalTaxDeductions) >= 1
+    ? ` Your tax estimate deducts ${fmtWhole(estimateBusinessDeductions)} for business: the ${fmtWhole(businessSummary.deductions)} recorded here ${additionalTaxDeductions > 0 ? "plus" : "less"} ${fmtWhole(Math.abs(additionalTaxDeductions))} of ${additionalTaxDeductions > 0 ? "additional tax deductions" : "amounts it does not deduct"}${additionalParts ? ` (${additionalParts})` : ""}. Those are not subtracted from this total.`
+    : "";
 
   // ── Monthly income (actual + planned) ─────────────────────────────────────
   const monthlyIncome: MonthBreakdown[] = (() => {
@@ -409,7 +435,7 @@ export default function Dashboard() {
       // Year-to-date summary rows: an actual bar uses the Actual Only amount, a
       // planned bar the full-year amount (a later-dated row counts 0 as actual).
       const plannedRow = isProvisionalPayroll(t as any) || !isPastOrCurrent(t.transaction_date);
-      months[monthOf(t.transaction_date)][plannedRow ? "planned" : "actual"] += (plannedRow ? ytdMirrorAmountsForecast : ytdMirrorAmounts).get(String(t.id)) ?? Math.abs(t.amount);
+      months[monthOf(t.transaction_date)][plannedRow ? "planned" : "actual"] += (plannedRow ? ytdMirrorAmountsForecast : ytdMirrorAmounts).get(String(t.id)) ?? confirmedGrossByTransactionId.get(String(t.id)) ?? Math.abs(t.amount);
     }
     for (const e of personalEntries || []) {
       // Shared eligibility: a released or merged bank deposit stays visible for
@@ -507,13 +533,13 @@ export default function Dashboard() {
           title="Total Income After Business Expenses"
           breakdown={[
             { label: "Income before business expenses", amount: incomeBeforeExpensesValue },
-            { label: "Business expenses and mileage", amount: -businessSummary.deductions },
+            { label: "Recorded business expenses and mileage", amount: -businessSummary.deductions },
             { label: "Income after business expenses", amount: incomeAfterExpensesValue, strong: true },
           ]}
           footnote={
-            Math.abs(estimateGrossDifference) >= 1
+            (Math.abs(estimateGrossDifference) >= 1
               ? `Your tax estimate counts ${fmtWhole(annualIncomeValue)} of income before business expenses, ${fmtWhole(Math.abs(estimateGrossDifference))} ${estimateGrossDifference > 0 ? "more" : "less"} than shown here. That difference is not yet explained by these cards.`
-              : "Before personal deductions and taxes. Business income is shown after its expenses."
+              : "Before personal deductions and taxes. Business income is shown after its recorded expenses.") + additionalDeductionsNote
           }
           modeLabel={
             yearPosition === "past" ? `Income recorded for ${currentYear}`

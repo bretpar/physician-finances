@@ -49,6 +49,10 @@ export interface BusinessSummary {
   profit: number;     // revenue − deductions
   /** Expense refunds held out as possible prior-year recoveries (not applied). */
   refundsNeedingReview: number;
+  /** Merged payments counted at their confirmed gross instead of the bank deposit. */
+  confirmedGrossPayments: number;
+  /** Revenue those payments add over their bank deposits (already in `revenue`). */
+  confirmedGrossOverDeposits: number;
 }
 
 export interface BusinessSummaryCompany {
@@ -85,6 +89,13 @@ export interface BusinessSummaryInputs {
    */
   ytdMirrorAmounts?: ReadonlyMap<string, number> | null;
   /**
+   * Confirmed gross for merged payments whose surviving row is the bank
+   * deposit (`confirmedGrossByTransactionId`, from the canonical merge
+   * lineage). The row counts once, at this amount; without an entry it counts
+   * at its saved amount.
+   */
+  confirmedGrossAmounts?: ReadonlyMap<string, number> | null;
+  /**
    * Reconciled year-to-date summaries (`useTaxEstimate().reconciledYtdSummaries`).
    * A business summary reports a gross here only when no ledger row carries
    * it, so revenue is the same whether its mirror exists or how it is dated.
@@ -113,6 +124,7 @@ export function computeBusinessSummary({
   taxYear,
   asOf,
   ytdMirrorAmounts,
+  confirmedGrossAmounts,
   ytdSummaries,
 }: BusinessSummaryInputs): BusinessSummary {
   const inScope = (date: string | null | undefined): boolean => {
@@ -163,6 +175,8 @@ export function computeBusinessSummary({
   };
 
   let revenue = 0;
+  let confirmedGrossPayments = 0;
+  let confirmedGrossOverDeposits = 0;
   const expenseRows: any[] = [];
   for (const t of transactions) {
     if (!isBusinessRow(t)) continue;
@@ -172,7 +186,15 @@ export function computeBusinessSummary({
     if (asOf && t.transaction_type === "income" && isProvisionalPayroll(t)) continue;
     if (t.transaction_type === "income") {
       const counted = ytdMirrorAmounts?.get(String(t.id));
-      revenue += counted !== undefined ? counted : Math.abs(Number(t.amount) || 0);
+      const saved = Math.abs(Number(t.amount) || 0);
+      // A merged payment's surviving deposit counts once, at the confirmed
+      // gross the estimate uses (never both, never the larger by guess).
+      const confirmedGross = counted === undefined ? confirmedGrossAmounts?.get(String(t.id)) : undefined;
+      if (confirmedGross !== undefined) {
+        confirmedGrossPayments += 1;
+        confirmedGrossOverDeposits += confirmedGross - saved;
+      }
+      revenue += counted !== undefined ? counted : confirmedGross !== undefined ? confirmedGross : saved;
     }
     else if (t.transaction_type === "expense") expenseRows.push(t);
   }
@@ -220,5 +242,7 @@ export function computeBusinessSummary({
     deductions,
     profit: revenue - deductions,
     refundsNeedingReview: signed.heldAmount,
+    confirmedGrossPayments,
+    confirmedGrossOverDeposits,
   };
 }

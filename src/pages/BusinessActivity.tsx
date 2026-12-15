@@ -53,6 +53,7 @@ import { getCanonicalTotalFederalPayrollTaxes } from "@/lib/federalWithholding";
 import { syncIncomeEntryHsa } from "@/lib/incomeEntryHsaSync";
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { computeBusinessSummary, BUSINESS_COMPANY_TYPES } from "@/lib/businessSummary";
+import { useConfirmedGrossAmounts } from "@/hooks/useConfirmedGrossAmounts";
 import { buildIncomeClassifier, isInterestLikeIncome as isInterestIncomeTransaction, isUnassignedOrAutoAssignedInterest } from "@/lib/incomeTransactionClassification";
 import { isConfirmedRecordedReceipt, reconcileBusinessYtdSummaries } from "@/lib/ytdBusinessReconciliation";
 import { useYtdCatchupEntries } from "@/hooks/useYtdCatchup";
@@ -205,6 +206,8 @@ export default function Transactions() {
   // confirmed receipts dated through today replace a summary, and the totals
   // below leave out unconfirmed Planner estimates and later-dated rows.
   const actualAsOf = getTodayLocalDateString();
+  // Merged payments count at their confirmed gross, as in the tax estimate.
+  const confirmedGrossAmounts = useConfirmedGrossAmounts();
   const ytdMirrorAmounts = useMemo(() => {
     return reconcileBusinessYtdSummaries({
       catchups: (ytdCatchupEntries || []) as any[],
@@ -1410,6 +1413,7 @@ export default function Transactions() {
       // Year-to-date summary rows count at what is left after recorded income
       // replaced their share (same amounts as the tax estimate).
       ytdMirrorAmounts,
+      confirmedGrossAmounts,
     });
     // Owner deductions from K-1 income entries (reduce taxable income, not profit)
     const ownerDeds = (incomeEntries || [])
@@ -1427,8 +1431,10 @@ export default function Transactions() {
       mileageDeduction: shared.mileageDeduction,
       profit: shared.profit,
       ownerDeductions: ownerDeds,
+      confirmedGrossPayments: shared.confirmedGrossPayments,
+      confirmedGrossOverDeposits: shared.confirmedGrossOverDeposits,
     };
-  }, [filtered, incomeEntries, ytdMileage, filterCompany, companyById, companies, ytdMirrorAmounts, actualAsOf]);
+  }, [filtered, incomeEntries, ytdMileage, filterCompany, companyById, companies, ytdMirrorAmounts, actualAsOf, confirmedGrossAmounts]);
 
   if (isLoading) {
     return <div className="flex items-center justify-center py-20 text-muted-foreground">Loading…</div>;
@@ -1463,10 +1469,15 @@ export default function Transactions() {
         <div className="rounded-lg border border-border bg-card p-4">
           <p className="text-xs font-medium text-muted-foreground mb-1">Business Revenue</p>
           <p className="text-lg sm:text-xl font-bold text-card-foreground">{fmt(summaryStats.revenue)}</p>
+          {summaryStats.confirmedGrossPayments > 0 && (
+            <p className="mt-1 text-xs text-muted-foreground" data-testid="confirmed-gross-note">
+              {summaryStats.confirmedGrossPayments === 1 ? "1 merged payment is" : `${summaryStats.confirmedGrossPayments} merged payments are`} counted at confirmed gross pay, {fmt(Math.abs(summaryStats.confirmedGrossOverDeposits))} {summaryStats.confirmedGrossOverDeposits >= 0 ? "more" : "less"} than the bank deposits listed below.
+            </p>
+          )}
         </div>
         <div className="rounded-lg border border-border bg-card p-4">
           <div className="flex items-center gap-1 mb-1">
-            <p className="text-xs font-medium text-muted-foreground">Deductions</p>
+            <p className="text-xs font-medium text-muted-foreground">Recorded Expenses</p>
             {summaryStats.mileageDeduction > 0 && (
               <TooltipProvider delayDuration={150}>
                 <Tooltip>
@@ -1483,6 +1494,9 @@ export default function Transactions() {
             )}
           </div>
           <p className="text-lg sm:text-xl font-bold text-card-foreground">{fmt(summaryStats.expenses)}</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Recorded expenses and mileage only. Home office and other tax-only deductions are applied in your tax estimate.
+          </p>
         </div>
       </div>
 
