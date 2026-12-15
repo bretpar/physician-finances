@@ -129,7 +129,7 @@ export default function Reports() {
   const hoQ = useHomeOfficeDeductions(taxYearNum);
   const { data: homeOfficeDeductions = [] } = hoQ;
   // Recorded-actuals estimate for the SELECTED year, from that year's rules.
-  const { actualEstimate: yearActualEstimate, actualDebug, isLoading: taxEstimateLoading, taxYearContext, inputsFailed: estimateInputsFailed, retryInputs: retryEstimateInputs } = useTaxEstimate({ taxYear: taxYearNum });
+  const { actualEstimate: yearActualEstimate, actualDebug, isLoading: taxEstimateLoading, taxYearContext, reconciledYtdSummaries, inputsFailed: estimateInputsFailed, retryInputs: retryEstimateInputs } = useTaxEstimate({ taxYear: taxYearNum });
   // No estimate is shown for a year whose federal rules are not in the app.
   const actualEstimate = taxYearContext.rulesSupported ? yearActualEstimate : null;
   const settingsQ = useTaxSettings();
@@ -256,8 +256,10 @@ export default function Reports() {
         filingStatus: taxSettings?.filingStatus,
         carryforward: carryforwardForYear(taxSettings, taxYearNum),
         confirmedDuplicateKeys: investmentDuplicateKeys,
+        // Canonical reconciled year-to-date income (same amounts as the estimate).
+        ytdSummaries: reconciledYtdSummaries,
       }),
-    [dataset.eligibleTransactions, personalEntries, investmentEntries, stockTransactions, investmentDuplicateKeys, taxSettings, taxYearNum, cutoff, taxCompany, companies],
+    [reconciledYtdSummaries, dataset.eligibleTransactions, personalEntries, investmentEntries, stockTransactions, investmentDuplicateKeys, taxSettings, taxYearNum, cutoff, taxCompany, companies],
   );
   const incomeSummary = useMemo(() => {
     const { investmentPosition: _position, ...rows } = incomeFull;

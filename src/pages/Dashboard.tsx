@@ -208,21 +208,29 @@ export default function Dashboard() {
       if (t.transaction_type !== "income") continue;
       if (isExcludedFromBusiness(t as any)) continue;
       const d = parseLocalDate(t.transaction_date);
-      if (d && d.getFullYear() === currentYear) seen.add(d.getMonth());
+      if (d && d.getFullYear() === currentYear && d.getTime() <= now.getTime()) seen.add(d.getMonth());
     }
     for (const e of personalEntries || []) {
       if (!isPersonalIncomeReportable(e as any)) continue;
       const d = parseLocalDate(e.income_date);
-      if (d && d.getFullYear() === currentYear) seen.add(d.getMonth());
+      if (d && d.getFullYear() === currentYear && d.getTime() <= now.getTime()) seen.add(d.getMonth());
     }
     return { monthsWithIncome: seen.size, monthsElapsed: elapsed };
-  }, [transactions, personalEntries, currentMonth, currentYear]);
+  }, [transactions, personalEntries, currentMonth, currentYear, now]);
 
   // Activity: transactions in the last 30 days.
   const recentTxCount = useMemo(() => {
-    const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
-    return (transactions || []).filter((t) => new Date(t.transaction_date).getTime() >= cutoff).length;
-  }, [transactions]);
+    // Last 30 days up to today, inside the selected tax year only: a
+    // future-dated record or one from another year is not recent activity.
+    const upper = now.getTime();
+    const cutoff = upper - 30 * 24 * 60 * 60 * 1000;
+    return (transactions || []).filter((t) => {
+      const d = parseLocalDate(t.transaction_date);
+      if (!d || d.getFullYear() !== currentYear) return false;
+      const ts = d.getTime();
+      return ts >= cutoff && ts <= upper;
+    }).length;
+  }, [transactions, currentYear, now]);
 
   // Recent income for the confetti detector.
   const recentIncome = useMemo(() => {
@@ -367,7 +375,9 @@ export default function Dashboard() {
       if (isExcludedFromBusiness(t as any)) continue;
       if (!inYear(t.transaction_date)) continue;
       // An unconfirmed Planner estimate is still planned income, counted once.
-      months[monthOf(t.transaction_date)][isProvisionalPayroll(t as any) ? "planned" : "actual"] += Math.abs(t.amount);
+      // A saved record dated after today has not happened yet: it shows as
+      // planned until its date (still counted once, record untouched).
+      months[monthOf(t.transaction_date)][isProvisionalPayroll(t as any) || !isPastOrCurrent(t.transaction_date) ? "planned" : "actual"] += Math.abs(t.amount);
     }
     for (const e of personalEntries || []) {
       // Shared eligibility: a released or merged bank deposit stays visible for
@@ -375,11 +385,11 @@ export default function Dashboard() {
       if (!isPersonalIncomeReportable(e as any)) continue;
       if (!inYear(e.income_date)) continue;
       if (investmentPosition.fullYear.personalIdsHandled.has(String(e.id))) continue;
-      months[monthOf(e.income_date)][isProvisionalPayroll(e as any) ? "planned" : "actual"] += Number(e.gross_amount || 0);
+      months[monthOf(e.income_date)][isProvisionalPayroll(e as any) || !isPastOrCurrent(e.income_date) ? "planned" : "actual"] += Number(e.gross_amount || 0);
     }
     for (const r of investmentPosition.fullYear.records) {
       if (!inYear(r.date)) continue;
-      months[monthOf(r.date)].actual += r.gain;
+      months[monthOf(r.date)][isPastOrCurrent(r.date) ? "actual" : "planned"] += r.gain;
     }
     // Single source-of-truth for planner monthly totals — matches the
     // Income Planner accordion's "active" filter and excludes converted,

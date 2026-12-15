@@ -156,6 +156,17 @@ export function sumOwnerHealthcareDeduction(
 const NO_DUPLICATE_KEYS: string[] = [];
 const holdSettledBaseInputs = createSettledHold<unknown>();
 
+/** One year-to-date summary and the gross the estimate still counts for it. */
+export interface ReconciledYtdSummary {
+  id: string;
+  bucket: "w2" | "business" | "other";
+  companyId: string | null;
+  companyName: string;
+  periodStart: string;
+  periodEnd: string;
+  gross: number;
+}
+
 export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   estimate: TaxEstimate | null;
   isLoading: boolean;
@@ -179,6 +190,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   mergeLineageFindings: MergeLineageFinding[];
   linkIssues: LinkIssue[];
   healthcareTreatmentUnsure: string[];
+  /** Year-to-date summaries with the gross the estimate counts for each. */
+  reconciledYtdSummaries: ReconciledYtdSummary[];
   onboardingForecast: OnboardingForecastRow[];
   /** Annual Social Security / Medicare reconciliation by employer and taxpayer (planning only; not netted into the estimate). */
   payrollTaxReconciliation: AnnualPayrollTaxReconciliation | null;
@@ -884,6 +897,9 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     };
     const overlapDebug: Array<Record<string, number | string>> = [];
     const countedCatchups: Array<{ companyId: string; date: string; gross: number }> = [];
+    // Each year-to-date summary's gross after recorded paychecks/income replaced
+    // their share — the exact amount the estimate counts (read by Reports).
+    const reconciledYtdSummaries: ReconciledYtdSummary[] = [];
     // Year-to-date catch-up deferrals by owner, for each person's own limit.
     const catchupDeferrals: Array<{ ownerPerson: unknown; companyId: unknown; companyName: unknown; amount: number }> = [];
     const allTxsForOverlap = transactions || [];
@@ -990,6 +1006,11 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           const resolvedCompany = Array.isArray(catchupCompany)
             ? (catchupCompany.length === 1 ? catchupCompany[0] : undefined) : catchupCompany;
           if (resolvedCompany) countedCatchups.push({ companyId: resolvedCompany.id, date: c.period_end, gross: cGross });
+          reconciledYtdSummaries.push({
+            id: c.id, bucket: targetBucket, companyId: resolvedCompany?.id ?? null,
+            companyName: resolvedCompany?.name ?? String(c.company_name || ""),
+            periodStart: c.period_start, periodEnd: c.period_end, gross: cGross,
+          });
           const cFedW = Math.max(0, (Number(c.federal_withholding) || 0) - overlapFedW);
           const cStateW = Math.max(0, (Number(c.state_withholding) || 0) - overlapStateW);
           // Payroll pre-tax (Section 125 — health/dental/other). HSA is tracked
@@ -1780,7 +1801,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
 
     const actualOnlyTaxInputs = buildInput(scopedTaxData.actualOnlyTaxInputs, "actualOnly");
     const includePlannedTaxInputs = buildInput(scopedTaxData.includePlannedTaxInputs, "actualPlusPlanned");
-    return { actualOnlyTaxInputs, includePlannedTaxInputs, selection };
+    return { actualOnlyTaxInputs, includePlannedTaxInputs, selection, reconciledYtdSummaries };
     // `overrides` and `plannerConversions` MUST stay in this list: they feed
   // generateProjectedPaychecks inside buildInput. Omitting them froze the
   // headline Projected Income / Projected Taxes numbers after an occurrence
@@ -1921,6 +1942,9 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
      *  the user to confirm the treatment in Settings. */
     healthcareTreatmentUnsure,
     onboardingForecast: scopedBaseInputs?.includePlannedTaxInputs.onboardingForecast ?? [],
+    /** Year-to-date summaries with the gross the estimate counts for each, after
+     *  recorded paychecks and business income replaced their share. */
+    reconciledYtdSummaries: (scopedBaseInputs?.reconciledYtdSummaries ?? []) as ReconciledYtdSummary[],
     /** Annual Social Security / Medicare reconciliation by employer and taxpayer, including the
      *  anticipated excess Social Security credit. Planning information only — not netted into any figure above. */
     payrollTaxReconciliation: scopedBaseInputs?.includePlannedTaxInputs.payrollTaxReconciliation ?? null,

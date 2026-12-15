@@ -630,6 +630,8 @@ export default function ProjectedIncome() {
   }, [streams, bonuses, incomeEntriesForMatching, overrides, plannerConversions, businessTxsForMatching, companies, closureLookup, planYear]);
 
   const projectedTotals = useMemo(() => getProjectedTotals(projectedPaychecks, streams || []), [projectedPaychecks, streams]);
+  /** Streams with at least one occurrence (any status) dated in the selected year. */
+  const streamIdsInPlanYear = useMemo(() => new Set(projectedPaychecks.map((p) => p.streamId).filter(Boolean)), [projectedPaychecks]);
 
   // Company and annual totals come from the selected year's dated paychecks in
   // the shared annual preview (confirmed recorded paychecks replace their
@@ -2138,8 +2140,12 @@ export default function ProjectedIncome() {
           );
         })()}
       {streams && streams.length > 0 && (() => {
-        const activeStreams = streams.filter((s) => !isStreamExpired(s));
-        const expiredStreams = streams.filter((s) => isStreamExpired(s));
+        // Only streams that apply to the selected year: one with a paycheck
+        // dated in it, or one that starts in it. A stream spanning several
+        // years appears in each of them; nothing is removed from other years.
+        const streamsInYear = streams.filter((s) => streamIdsInPlanYear.has(s.id) || Number(String(s.start_date || "").slice(0, 4)) === planYear);
+        const activeStreams = streamsInYear.filter((s) => !isStreamExpired(s));
+        const expiredStreams = streamsInYear.filter((s) => isStreamExpired(s));
         return (
           <>
             {activeStreams.length > 0 && (

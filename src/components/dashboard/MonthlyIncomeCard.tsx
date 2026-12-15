@@ -90,10 +90,10 @@ export default function MonthlyIncomeCard({ months, currentMonth, ytdIncome }: P
 
   const visibleMonths = useMemo(() => {
     if (!isMobile || expandedOnMobile) return months;
-    const prev = (currentMonth - 1 + 12) % 12;
-    const next = (currentMonth + 1) % 12;
-    const indices = [prev, currentMonth, next];
-    return indices.map((i) => months[i]).filter(Boolean);
+    // Three months inside the selected year: Jan–Mar in January, Oct–Dec in
+    // December, otherwise the previous, current and next month.
+    const start = Math.min(9, Math.max(0, currentMonth - 1));
+    return [start, start + 1, start + 2].map((i) => months[i]).filter(Boolean);
   }, [months, currentMonth, isMobile, expandedOnMobile]);
 
   const max = useMemo(

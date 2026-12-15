@@ -49,6 +49,19 @@ export interface ReportsIncomeSummaryArgs {
   filingStatus?: string;
   carryforward?: { short?: number; long?: number } | null;
   confirmedDuplicateKeys?: Iterable<string> | null;
+  /**
+   * Year-to-date summaries for this tax year with the gross the canonical
+   * estimate counts for each (`useTaxEstimate().reconciledYtdSummaries`):
+   * already reduced by the recorded paychecks and business income that
+   * replaced them, so nothing here is counted twice.
+   */
+  ytdSummaries?: ReadonlyArray<{
+    bucket: "w2" | "business" | "other";
+    companyId: string | null;
+    companyName: string;
+    periodStart: string;
+    gross: number;
+  }> | null;
 }
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -106,8 +119,29 @@ export function buildReportsIncomeSummary(args: ReportsIncomeSummaryArgs): Repor
     else perOrdinary += amt;
   }
 
-  const w2 = bizW2 + perW2;
-  const income1099 = biz1099 + perOrdinary + bizOther;
+  // Reconciled year-to-date summaries: recorded income earned before itemized
+  // tracking began. Amounts arrive already net of the records that replaced them.
+  let ytdW2 = 0, ytdOrdinary = 0;
+  for (const s of args.ytdSummaries || []) {
+    const gross = Number(s.gross) || 0;
+    if (gross <= 0) continue;
+    if (cutoff && String(s.periodStart || "").slice(0, 10) > cutoff) continue; // not started yet
+    const c: any = (s.companyId && companyById.get(String(s.companyId))) || companyByName.get(s.companyName || "");
+    if (companyFilter !== "all" && (c?.name ?? s.companyName) !== companyFilter) continue;
+    if (s.bucket === "w2") ytdW2 += gross;
+    else if (s.bucket === "other") ytdOrdinary += gross;
+    else {
+      const ct = c?.companyType;
+      if (ct === "k1_partnership") {
+        if (isPassiveK1Company(c)) k1Passive += gross;
+        else if (isActiveK1Company(c)) k1Active += gross;
+        else ytdOrdinary += gross;
+      } else ytdOrdinary += gross;
+    }
+  }
+
+  const w2 = bizW2 + perW2 + ytdW2;
+  const income1099 = biz1099 + perOrdinary + bizOther + ytdOrdinary;
   const k1 = k1Active + k1Passive;
   const dividendTotal = dividend + investmentPosition.dividends;
   // Net gains less the allowed capital-loss deduction (dividends shown on their own row).
