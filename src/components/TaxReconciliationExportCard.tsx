@@ -73,8 +73,7 @@ export default function TaxReconciliationExportCard() {
       const links = okRows(datasets.transaction_links);
       const convs = okRows(datasets.planner_conversions);
       const ids = (rows: any[]) => rows.map((r) => r.id as string);
-      const summaryGross = (rows: Array<{ bucket: string; gross: number }>) =>
-        rows.reduce((s, r) => s + (r.bucket === "business" ? r.gross : 0), 0);
+      const summaryGross = (rows: Array<{ gross: number }>) => rows.reduce((s, r) => s + r.gross, 0);
       const bridge = sel && entries && txs && links && convs
         ? buildRecordSelectionBridge({
             incomeEntries: entries as any[],
@@ -95,7 +94,7 @@ export default function TaxReconciliationExportCard() {
             actualPlusPlanned: buildSourceCardReconciliation(forecastBreakdown.sources as any[], sel as any, "actualPlusPlanned", summaryGross(est.reconciledYtdSummariesForecast)),
             actualOnly: buildSourceCardReconciliation(actualBreakdown.sources as any[], selActual as any, "actualOnly", summaryGross(est.reconciledYtdSummaries)),
             mergeLineage: est.mergeLineageFindings,
-            note: "Cards and canonicalRecords cover income records plus business year-to-date income counted from a summary with no ledger row (ytdBusinessSummaryGross); wage year-to-date summaries, saved W-2 projections and investment income are separate canonical inputs.",
+            note: "Cards and canonicalRecords cover income records plus year-to-date income the estimate counts from a summary itself (ytdSummaryGross: wage/other summaries, and business summaries with no ledger row); saved W-2 projections and investment income are separate canonical inputs.",
           }
         : null;
       const payload = buildReconciliationExport({

@@ -292,12 +292,12 @@ export function buildSourceCardReconciliation(
   sources: Row[],
   sel: Parameters<typeof canonicalRecordGross>[0],
   scope: "actualOnly" | "actualPlusPlanned" = "actualPlusPlanned",
-  /** Business year-to-date income counted from summaries with no ledger row. */
-  ytdBusinessSummaryGross = 0,
+  /** Year-to-date income the estimate counts from summaries themselves. */
+  ytdSummaryGross = 0,
 ) {
   const cards = sourceCardGross(sources);
   const canonical = canonicalRecordGross(sel, { includePlanned: scope === "actualPlusPlanned" });
-  const summaryGross = round2(ytdBusinessSummaryGross);
+  const summaryGross = round2(ytdSummaryGross);
   const difference = round2(cards.recordTotal - canonical.total - summaryGross);
-  return { cards, canonicalRecords: canonical, ytdBusinessSummaryGross: summaryGross, difference, reconciled: Math.abs(difference) < 0.01 };
+  return { cards, canonicalRecords: canonical, ytdSummaryGross: summaryGross, difference, reconciled: Math.abs(difference) < 0.01 };
 }

@@ -167,6 +167,12 @@ export interface ReconciledYtdSummary {
   periodStart: string;
   periodEnd: string;
   gross: number;
+  /** Reconciled amounts the estimate takes from the summary itself (business federal is counted as a payment, so 0 here). */
+  federalWithheld: number;
+  stateWithheld: number;
+  payrollPreTax: number;
+  hsa: number;
+  retirement: number;
 }
 
 export function useTaxEstimate(options: TaxEstimateOptions = {}): {
@@ -1067,11 +1073,6 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           const resolvedCompany = Array.isArray(catchupCompany)
             ? (catchupCompany.length === 1 ? catchupCompany[0] : undefined) : catchupCompany;
           if (resolvedCompany) countedCatchups.push({ companyId: resolvedCompany.id, date: c.period_end, gross: cGross });
-          reconciledYtdSummaries.push({
-            id: c.id, bucket: targetBucket, companyId: resolvedCompany?.id ?? null,
-            companyName: resolvedCompany?.name ?? String(c.company_name || ""),
-            periodStart: c.period_start, periodEnd: c.period_end, gross: cGross,
-          });
           const cFedW = Math.max(0, (Number(c.federal_withholding) || 0) - overlapFedW);
           const cStateW = Math.max(0, (Number(c.state_withholding) || 0) - overlapStateW);
           // Payroll pre-tax (Section 125 — health/dental/other). HSA is tracked
@@ -1083,6 +1084,13 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           const cPayrollPreTax = Math.max(0, cPayrollPreTaxRaw - overlapPayrollPreTax);
           const cHsa = Math.max(0, (Number(c.hsa_contribution) || 0) - overlapHsa);
           const cRetire = Math.max(0, (Number(c.retirement_401k) || 0) - overlapRetire);
+          reconciledYtdSummaries.push({
+            id: c.id, bucket: targetBucket, companyId: resolvedCompany?.id ?? null,
+            companyName: resolvedCompany?.name ?? String(c.company_name || ""),
+            periodStart: c.period_start, periodEnd: c.period_end, gross: cGross,
+            federalWithheld: targetBucket === "business" ? 0 : cFedW, stateWithheld: cStateW,
+            payrollPreTax: cPayrollPreTax, hsa: cHsa, retirement: cRetire,
+          });
 
           if (overlapping.length > 0 || (targetBucket === "business" && recon.receiptsById.has(String(c.id)))) {
             overlapDebug.push({

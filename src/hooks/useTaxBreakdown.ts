@@ -365,17 +365,31 @@ export function useTaxBreakdown(
       else agg.actualGross += amt;
     }
 
-    // Business year-to-date summaries with no countable ledger row: the
-    // estimate counts their reconciled remainder from the summary itself, so
-    // the source card shows the same amount. Summaries carried by a ledger
-    // row report 0 here and are already in the rows above. Read-only.
+    // Year-to-date summaries: the estimate counts their reconciled remainder
+    // from the summary itself, so the source card shows the same amount.
+    //   • business: only when no countable ledger row carries it (a summary
+    //     carried by a ledger row reports 0 here and is in the rows above);
+    //   • wages / other: always (their ledger copy is kept out of the estimate).
+    // Read-only: nothing is created or repaired.
     for (const s of (mode === "forecast" ? reconciledYtdSummariesForecast : reconciledYtdSummaries)) {
-      if (s.bucket !== "business" || !(s.gross > 0)) continue;
       const company = companyForRow(s.companyId, s.companyName);
       const name = company?.name || s.companyName || "Year-to-date summary";
       if (!matchCompany(name)) continue;
-      const ft = company ? normalizeFilingType(company.companyType) : "1099_schedule_c";
-      ensureAgg(name, ft, company?.id || null).actualGross += s.gross;
+      if (s.bucket === "business") {
+        if (!(s.gross > 0)) continue;
+        const ft = company ? normalizeFilingType(company.companyType) : "1099_schedule_c";
+        ensureAgg(name, ft, company?.id || null).actualGross += s.gross;
+        continue;
+      }
+      if (!(s.gross > 0 || s.federalWithheld > 0 || s.stateWithheld > 0 || s.payrollPreTax > 0 || s.hsa > 0 || s.retirement > 0)) continue;
+      const agg = ensureAgg(name, s.bucket === "w2" ? "w2" : "other", company?.id || null);
+      agg.actualGross += s.gross;
+      agg.preTax += s.payrollPreTax;
+      agg.retirement += s.retirement;
+      agg.payrollHsa += s.hsa;
+      agg.withheld += s.federalWithheld;
+      agg.federalWithheld += s.federalWithheld;
+      agg.stateWithheld += s.stateWithheld;
     }
 
     const addEntryDetail = (agg: CompanyAgg, e: any, includeGross: boolean) => {

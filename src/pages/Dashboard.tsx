@@ -632,6 +632,8 @@ export default function Dashboard() {
             incomeEntries={duePaymentInput.incomeEntries}
             personalEntries={duePaymentInput.personalEntries}
             transactions={duePaymentInput.transactions}
+            weightTransactions={duePaymentInput.weightTransactions}
+            weightPersonalEntries={duePaymentInput.weightPersonalEntries}
             investmentEntries={duePaymentInput.investmentEntries}
             projectedPaychecks={duePaymentInput.projectedPaychecks}
             payments={duePaymentInput.payments}
