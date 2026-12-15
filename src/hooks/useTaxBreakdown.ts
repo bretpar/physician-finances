@@ -387,6 +387,9 @@ export function useTaxBreakdown(
       agg.preTax += s.payrollPreTax;
       agg.retirement += s.retirement;
       agg.payrollHsa += s.hsa;
+      // Shown on the Section 125 line only: it is already inside the pre-tax
+      // amounts above, so it is not deducted a second time.
+      agg.section125 += s.section125 || 0;
       agg.withheld += s.federalWithheld;
       agg.federalWithheld += s.federalWithheld;
       agg.stateWithheld += s.stateWithheld;

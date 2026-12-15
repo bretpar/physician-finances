@@ -24,7 +24,7 @@ import { useProjectedStreams, useProjectedBonuses, generateYearScopedProjectedPa
 import { useStockTransactions } from "@/hooks/useStocks";
 import { sumInvestmentActualTaxSaved, useInvestmentIncomeEntries, useInvestmentDuplicateConfirmationsQuery } from "@/hooks/useInvestmentIncome";
 import { buildIncomeClassifier } from "@/lib/incomeTransactionClassification";
-import { applyYtdMirrorAmounts, buildYtdIdentityKey, isConfirmedRecordedReceipt, reconcileBusinessYtdSummaries } from "@/lib/ytdBusinessReconciliation";
+import { applyYtdMirrorAmounts, buildYtdIdentityKey, isConfirmedRecordedReceipt, isYtdSummaryWithinCutoff, reconcileBusinessYtdSummaries } from "@/lib/ytdBusinessReconciliation";
 import { computeInvestmentPosition, carryforwardForYear, personalNetInvestmentIncome } from "@/lib/investmentCalculation";
 import { isInTaxYear } from "@/lib/taxYearScope";
 import { buildTaxYearContext, forecastFromDate, paceAnnualizationFactor, remainingReservePeriods, selectYearResults, type TaxYearContext } from "@/lib/taxYearContext";
@@ -171,6 +171,8 @@ export interface ReconciledYtdSummary {
   federalWithheld: number;
   stateWithheld: number;
   payrollPreTax: number;
+  /** Section 125 part of the summary (health, dental/vision, payroll HSA) — inside the pre-tax amounts, never an extra deduction. */
+  section125: number;
   hsa: number;
   retirement: number;
 }
@@ -647,6 +649,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       companies: companies || [],
       isCountedReceipt: (t) => incomeClassifier.isCounted(t) && isConfirmedRecordedReceipt(t, todayStr),
       excludeTransactionId: options.excludeTransactionId,
+      // One cutoff for receipts, mirror rows and the summary's own period.
+      asOf: todayStr,
     }),
     [ytdCatchups, transactions, companies, incomeClassifier, options.excludeTransactionId, todayStr],
   );
@@ -984,7 +988,17 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     };
     // Built once per scope: Actual Only reconciles business summaries against
     // confirmed receipts only; the full year also counts projected rows.
-    const buildCatchups = (recon: typeof ytdBusinessReconciliation) => {
+    // Actual Only uses one eligibility rule for wages and business alike: only
+    // confirmed records dated through today replace a summary, and a summary
+    // whose period ends after today is projected, not actual, income.
+    const provisionalTxIdsForYtd = new Set(
+      ((transactions || []) as any[]).filter((t) => isProvisionalPayroll(t)).map((t) => String(t.id)),
+    );
+    const isActualPaycheck = (e: any) =>
+      String(e.income_date || "") <= todayStr
+      && !isProvisionalPayroll(e)
+      && !provisionalTxIdsForYtd.has(String(e.linked_transaction_id ?? ""));
+    const buildCatchups = (recon: typeof ytdBusinessReconciliation, actualOnly: boolean) => {
     const overlapDebug: Array<Record<string, number | string>> = [];
     const countedCatchups: Array<{ companyId: string; date: string; gross: number }> = [];
     // Each year-to-date summary's gross after recorded paychecks/income replaced
@@ -998,7 +1012,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     // company IDs decide; a name is used only for records without an ID and
     // only when it points to exactly one saved company (or to none at all).
     const overlapKeyOf = buildYtdIdentityKey(companies);
-    const yearCatchups = (ytdCatchups || []).filter((c: YtdCatchupEntry) => c.tax_year === currentYr);
+    const yearCatchups = (ytdCatchups || []).filter((c: YtdCatchupEntry) =>
+      c.tax_year === currentYr && (!actualOnly || isYtdSummaryWithinCutoff(c.period_end, todayStr)));
     const overlapByCatchup = new Map<string, any[]>();
     const overlapTxGrossByCatchup = new Map<string, number>();
     {
@@ -1010,6 +1025,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       const keys = ordered.map((c) => overlapKeyOf(c.company_id, c.company_name));
       for (const e of (reconciledIncomeEntries || []) as any[]) {
         if ((e.entry_kind || "regular_paycheck") === "ytd_catchup") continue;
+        if (actualOnly && !isActualPaycheck(e)) continue; // projected rows replace nothing in Actual Only
         const d = e.income_date as string | undefined;
         if (!d || Number(String(d).slice(0, 4)) !== currentYr) continue;
         const eKey = overlapKeyOf(e.source_id, e.company);
@@ -1084,12 +1100,13 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           const cPayrollPreTax = Math.max(0, cPayrollPreTaxRaw - overlapPayrollPreTax);
           const cHsa = Math.max(0, (Number(c.hsa_contribution) || 0) - overlapHsa);
           const cRetire = Math.max(0, (Number(c.retirement_401k) || 0) - overlapRetire);
+          const cSection125 = Math.max(0, Number(c.healthcare_premiums || 0) + Number(c.dental_vision || 0) - overlapping.reduce((sum: number, e: any) => sum + (isHealthcarePretax(e) ? Number(e.healthcare_deduction || 0) : 0), 0));
           reconciledYtdSummaries.push({
             id: c.id, bucket: targetBucket, companyId: resolvedCompany?.id ?? null,
             companyName: resolvedCompany?.name ?? String(c.company_name || ""),
             periodStart: c.period_start, periodEnd: c.period_end, gross: cGross,
             federalWithheld: targetBucket === "business" ? 0 : cFedW, stateWithheld: cStateW,
-            payrollPreTax: cPayrollPreTax, hsa: cHsa, retirement: cRetire,
+            payrollPreTax: cPayrollPreTax, section125: targetBucket === "w2" ? cSection125 + cHsa : 0, hsa: cHsa, retirement: cRetire,
           });
 
           if (overlapping.length > 0 || (targetBucket === "business" && recon.receiptsById.has(String(c.id)))) {
@@ -1117,7 +1134,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           }
           bucket.stateWithheld += cStateW;
           bucket.payrollPreTax += cPayrollPreTax;
-          bucket.section125 += Math.max(0, Number(c.healthcare_premiums || 0) + Number(c.dental_vision || 0) - overlapping.reduce((sum: number, e: any) => sum + (isHealthcarePretax(e) ? Number(e.healthcare_deduction || 0) : 0), 0));
+          bucket.section125 += cSection125;
           bucket.hsa += cHsa;
           bucket.retirement += cRetire;
           if (targetBucket !== "business" && cRetire > 0) {
@@ -1167,8 +1184,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       return { catchupBuckets, countedCatchups, catchupDeferrals, reconciledYtdSummaries, overlapDebug };
     };
     const catchupsByScope = {
-      actualOnly: buildCatchups(ytdBusinessReconciliationActual),
-      actualPlusPlanned: buildCatchups(ytdBusinessReconciliation),
+      actualOnly: buildCatchups(ytdBusinessReconciliationActual, true),
+      actualPlusPlanned: buildCatchups(ytdBusinessReconciliation, false),
     };
     const overlapDebug = catchupsByScope.actualPlusPlanned.overlapDebug;
 
@@ -1568,6 +1585,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       }
       for (const c of (ytdCatchups || []) as any[]) {
         if (c.tax_year !== currentYear || c.source_type !== "w2") continue;
+        if (incomeScope === "actualOnly" && !isYtdSummaryWithinCutoff(c.period_end, todayStr)) continue;
         const earner = c.owner_person === "spouse"
           ? "spouse"
           : resolveIncomeEarnerFor({ sourceId: c.company_id, companyName: c.company_name }, earnerCompanies);
@@ -1634,6 +1652,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       }
       for (const c of (ytdCatchups || []) as any[]) {
         if (c.tax_year !== currentYear || c.source_type !== "w2") continue;
+        if (incomeScope === "actualOnly" && !isYtdSummaryWithinCutoff(c.period_end, todayStr)) continue;
         const section125 = Number(c.healthcare_premiums || 0) + Number(c.dental_vision || 0) + Number(c.hsa_contribution || 0);
         medicareEmployer(employerKey(c.company_id, c.company_name, c.owner_person === "spouse" ? "spouse" : undefined)).actualWages += Math.max(0, Number(c.gross_income || 0) - section125);
         const payrollRow = payrollEmployer(

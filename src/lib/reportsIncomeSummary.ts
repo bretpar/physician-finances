@@ -17,6 +17,7 @@ import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { buildIncomeClassifier } from "@/lib/incomeTransactionClassification";
 import { isActiveK1Company, isPassiveK1Company } from "@/lib/reportingAggregation";
 import { inReportPeriod, isAwaitingActualReview } from "@/lib/reportsEligibility";
+import { isYtdSummaryWithinCutoff } from "@/lib/ytdBusinessReconciliation";
 
 export interface ReportsIncomeSummary {
   w2: number;
@@ -67,6 +68,7 @@ export interface ReportsIncomeSummaryArgs {
     companyId: string | null;
     companyName: string;
     periodStart: string;
+    periodEnd: string;
     gross: number;
   }> | null;
 }
@@ -138,7 +140,9 @@ export function buildReportsIncomeSummary(args: ReportsIncomeSummaryArgs): Repor
   for (const s of args.ytdSummaries || []) {
     const gross = Number(s.gross) || 0;
     if (gross <= 0) continue;
-    if (cutoff && String(s.periodStart || "").slice(0, 10) > cutoff) continue; // not started yet
+    // A summary whose period runs past the cutoff is not reported as recorded
+    // income: nothing saved says how much of it was earned by the cutoff.
+    if (!isYtdSummaryWithinCutoff(s.periodEnd, cutoff)) continue;
     const c: any = (s.companyId && companyById.get(String(s.companyId))) || companyByName.get(s.companyName || "");
     if (companyFilter !== "all" && (c?.name ?? s.companyName) !== companyFilter) continue;
     if (s.bucket === "w2") ytdW2 += gross;

@@ -73,7 +73,10 @@ export interface BusinessSummaryInputs {
    * records dated inside this year count; prior/later years stay saved but out.
    */
   taxYear?: number;
-  /** With `taxYear`: cut recorded activity off at this date (Actual Only). */
+  /**
+   * Actual scope: recorded activity is cut off at this date and unconfirmed
+   * Planner estimates are left out. Works with or without `taxYear`.
+   */
   asOf?: string | null;
   /**
    * Year-to-date summary mirror rows at the amount they count for after
@@ -81,6 +84,17 @@ export interface BusinessSummaryInputs {
    * Without it a mirror counts at its saved amount.
    */
   ytdMirrorAmounts?: ReadonlyMap<string, number> | null;
+  /**
+   * Reconciled year-to-date summaries (`useTaxEstimate().reconciledYtdSummaries`).
+   * A business summary reports a gross here only when no ledger row carries
+   * it, so revenue is the same whether its mirror exists or how it is dated.
+   */
+  ytdSummaries?: ReadonlyArray<{
+    bucket: "w2" | "business" | "other";
+    companyId: string | null;
+    periodEnd: string;
+    gross: number;
+  }> | null;
 }
 
 function companyPasses(sourceId: string | null | undefined, filter?: string): boolean {
@@ -99,11 +113,11 @@ export function computeBusinessSummary({
   taxYear,
   asOf,
   ytdMirrorAmounts,
+  ytdSummaries,
 }: BusinessSummaryInputs): BusinessSummary {
   const inScope = (date: string | null | undefined): boolean => {
-    if (taxYear == null) return true;
-    if (!isInTaxYear(date, taxYear)) return false;
-    return !asOf || String(date) <= asOf;
+    if (asOf && String(date ?? "").slice(0, 10) > asOf) return false;
+    return taxYear == null || isInTaxYear(date, taxYear);
   };
   const businessCompanyIds = new Set<string>();
   const scheduleCCompanyIds = new Set<string>();
@@ -161,6 +175,15 @@ export function computeBusinessSummary({
       revenue += counted !== undefined ? counted : Math.abs(Number(t.amount) || 0);
     }
     else if (t.transaction_type === "expense") expenseRows.push(t);
+  }
+  // Year-to-date summaries with no countable ledger row carry their own
+  // remainder (0 whenever a ledger row above already carries it).
+  for (const s of ytdSummaries || []) {
+    if (s.bucket !== "business" || !(Number(s.gross) > 0)) continue;
+    if (!s.companyId || !businessCompanyIds.has(s.companyId)) continue;
+    if (!companyPasses(s.companyId, companyFilter)) continue;
+    if (!inScope(s.periodEnd)) continue;
+    revenue += Number(s.gross);
   }
   // Signed: a negative expense is a refund and reduces its category (same-year rule).
   const signed = applySameYearRefunds(expenseRows);

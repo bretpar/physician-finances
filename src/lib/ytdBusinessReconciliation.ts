@@ -13,6 +13,14 @@
  * (at the remainder, not at its saved amount), otherwise by the summary
  * itself. In-memory only: no record is changed, and nothing here repairs or
  * depends on the mirror.
+ *
+ * With a reporting cutoff (`asOf`) ONE date decides everything:
+ *   • a receipt replaces a summary only when dated on or before it,
+ *   • a mirror row carries the remainder only when dated on or before it
+ *     (a later-dated or other-year mirror counts 0; the summary carries),
+ *   • a summary whose period ends after it is not historical actual income:
+ *     nothing in the records says how much was earned by the cutoff, so it
+ *     counts 0 until the cutoff reaches its period end (`beyondCutoff`).
  */
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { isProvisionalPayroll } from "@/lib/payrollConfirmation";
@@ -51,6 +59,14 @@ export function isConfirmedRecordedReceipt(
   return !isProvisionalPayroll(tx as any) && String(tx.transaction_date || "") <= asOf;
 }
 
+/**
+ * A year-to-date summary is historical actual income at `cutoff` only when its
+ * whole period has ended by then. No cutoff = always (full-year view).
+ */
+export function isYtdSummaryWithinCutoff(periodEnd: unknown, cutoff: string | null | undefined): boolean {
+  return !cutoff || String(periodEnd ?? "").slice(0, 10) <= cutoff;
+}
+
 export interface YtdBusinessSummaryRow {
   id: string;
   tax_year: number;
@@ -71,6 +87,8 @@ export interface YtdBusinessReconciliation {
   carriedByMirror: Set<string>;
   /** Mirror transaction id → the amount it counts for (never its saved amount). */
   mirrorAmountByTxId: Map<string, number>;
+  /** Summaries whose period ends after the cutoff: counted 0 in this view. */
+  beyondCutoff: Set<string>;
 }
 
 export interface YtdBusinessReconciliationArgs {
@@ -81,10 +99,16 @@ export interface YtdBusinessReconciliationArgs {
   isCountedReceipt?: (tx: any) => boolean;
   /** Record being edited: released so its own pricing does not see it. */
   excludeTransactionId?: string | null;
+  /**
+   * Effective reporting cutoff (YYYY-MM-DD). Omitted = full year: every
+   * counted receipt, mirror and summary is eligible whatever its date.
+   */
+  asOf?: string | null;
 }
 
 export function reconcileBusinessYtdSummaries(args: YtdBusinessReconciliationArgs): YtdBusinessReconciliation {
   const keyOf = buildYtdIdentityKey(args.companies);
+  const asOf = args.asOf || null;
   const summaries = [...(args.catchups || [])]
     .filter((c) => c.source_type === "1099_k1")
     .sort((x, y) =>
@@ -96,6 +120,10 @@ export function reconcileBusinessYtdSummaries(args: YtdBusinessReconciliationArg
 
   const receiptsById = new Map<string, number>();
   const mirrorsById = new Map<string, any[]>();
+  // Mirrors of a known summary that cannot carry it here (dated outside the
+  // summary's tax year or after the cutoff): they count 0, never their saved
+  // amount, so the summary is not counted a second time under another date.
+  const idleMirrorIds: string[] = [];
   for (const t of args.transactions || []) {
     if (t.transaction_type !== "income") continue;
     if (t.status && t.status !== "active") continue;
@@ -108,14 +136,17 @@ export function reconcileBusinessYtdSummaries(args: YtdBusinessReconciliationArg
       // A summary's own mirror is never a receipt. It can carry the remainder
       // only while it is dated inside the summary's tax year.
       const own = ownId ? byId.get(ownId) : undefined;
-      if (own && yearOf(d) === Number(own.tax_year)) {
+      if (own && yearOf(d) === Number(own.tax_year) && (!asOf || d <= asOf)) {
         const list = mirrorsById.get(ownId!) || [];
         list.push(t);
         mirrorsById.set(ownId!, list);
+      } else if (own) {
+        idleMirrorIds.push(String(t.id));
       }
       continue;
     }
     if (args.isCountedReceipt && !args.isCountedReceipt(t)) continue;
+    if (asOf && d > asOf) continue; // a later receipt never reduces earlier reported income
     const entity = norm(t.entity) === "unassigned" ? "" : t.entity;
     const tKey = keyOf(t.source_id, entity);
     if (!tKey) continue;
@@ -130,16 +161,20 @@ export function reconcileBusinessYtdSummaries(args: YtdBusinessReconciliationArg
   const residualById = new Map<string, number>();
   const carriedByMirror = new Set<string>();
   const mirrorAmountByTxId = new Map<string, number>();
+  const beyondCutoff = new Set<string>();
+  for (const id of idleMirrorIds) mirrorAmountByTxId.set(id, 0);
   for (const c of summaries) {
     const id = String(c.id);
-    const residual = Math.max(0, (Number(c.gross_income) || 0) - (receiptsById.get(id) || 0));
+    const eligible = isYtdSummaryWithinCutoff(c.period_end, asOf);
+    if (!eligible) beyondCutoff.add(id);
+    const residual = eligible ? Math.max(0, (Number(c.gross_income) || 0) - (receiptsById.get(id) || 0)) : 0;
     residualById.set(id, residual);
     const mirrors = (mirrorsById.get(id) || []).sort((a, b) =>
       String(a.created_at || "").localeCompare(String(b.created_at || "")) || String(a.id).localeCompare(String(b.id)));
     mirrors.forEach((m, idx) => mirrorAmountByTxId.set(String(m.id), idx === 0 ? residual : 0));
     if (mirrors.length > 0) carriedByMirror.add(id);
   }
-  return { receiptsById, residualById, carriedByMirror, mirrorAmountByTxId };
+  return { receiptsById, residualById, carriedByMirror, mirrorAmountByTxId, beyondCutoff };
 }
 
 /** In-memory copies of mirror rows at the amount they count for. */

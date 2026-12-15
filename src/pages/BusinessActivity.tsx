@@ -54,7 +54,7 @@ import { syncIncomeEntryHsa } from "@/lib/incomeEntryHsaSync";
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { computeBusinessSummary, BUSINESS_COMPANY_TYPES } from "@/lib/businessSummary";
 import { buildIncomeClassifier, isInterestLikeIncome as isInterestIncomeTransaction, isUnassignedOrAutoAssignedInterest } from "@/lib/incomeTransactionClassification";
-import { reconcileBusinessYtdSummaries } from "@/lib/ytdBusinessReconciliation";
+import { isConfirmedRecordedReceipt, reconcileBusinessYtdSummaries } from "@/lib/ytdBusinessReconciliation";
 import { useYtdCatchupEntries } from "@/hooks/useYtdCatchup";
 import { isExpenseRefund } from "@/lib/signedExpense";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
@@ -201,16 +201,19 @@ export default function Transactions() {
   // Year-to-date summary rows at the amount they still stand for, from the
   // whole ledger (never the filtered list) — same rule as the tax estimate.
   const incomeClassifier = useMemo(() => buildIncomeClassifier(companies), [companies]);
-  // This summary counts every listed receipt, unconfirmed estimates included,
-  // so every counted receipt replaces its share of the summary here.
+  // Actual revenue and profit, same scope as Dashboard Actual Only: only
+  // confirmed receipts dated through today replace a summary, and the totals
+  // below leave out unconfirmed Planner estimates and later-dated rows.
+  const actualAsOf = getTodayLocalDateString();
   const ytdMirrorAmounts = useMemo(() => {
     return reconcileBusinessYtdSummaries({
       catchups: (ytdCatchupEntries || []) as any[],
       transactions: rawTransactions as any[],
       companies,
-      isCountedReceipt: (t) => incomeClassifier.isCounted(t),
+      isCountedReceipt: (t) => incomeClassifier.isCounted(t) && isConfirmedRecordedReceipt(t, actualAsOf),
+      asOf: actualAsOf,
     }).mirrorAmountByTxId;
-  }, [ytdCatchupEntries, rawTransactions, companies, incomeClassifier]);
+  }, [ytdCatchupEntries, rawTransactions, companies, incomeClassifier, actualAsOf]);
   // A receipt with no valid tax classification stays in the review queue even
   // after "Mark as reviewed": the flag alone never settles how it is taxed.
   // Excluded deposits and transfers are the user's decision and are not listed.
@@ -1402,6 +1405,8 @@ export default function Transactions() {
       mileageEntries: ytdMileage,
       companies,
       companyFilter: filterCompany,
+      // Actual only: unconfirmed estimates and rows dated after today are out.
+      asOf: actualAsOf,
       // Year-to-date summary rows count at what is left after recorded income
       // replaced their share (same amounts as the tax estimate).
       ytdMirrorAmounts,
@@ -1423,7 +1428,7 @@ export default function Transactions() {
       profit: shared.profit,
       ownerDeductions: ownerDeds,
     };
-  }, [filtered, incomeEntries, ytdMileage, filterCompany, companyById, companies, ytdMirrorAmounts]);
+  }, [filtered, incomeEntries, ytdMileage, filterCompany, companyById, companies, ytdMirrorAmounts, actualAsOf]);
 
   if (isLoading) {
     return <div className="flex items-center justify-center py-20 text-muted-foreground">Loading…</div>;

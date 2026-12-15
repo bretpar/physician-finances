@@ -69,7 +69,7 @@ export default function Dashboard() {
   const { data: investmentEntries } = useInvestmentIncomeEntries();
   const { data: payments = [] } = useTaxPayments();
   const { data: taxSavings = [] } = useTaxSavings();
-  const { actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, forecastDebug, taxMode, isLoading: estLoading, inputsFailed: estFailed, retryInputs: retryEstimate, ytdMirrorAmounts, ytdMirrorAmountsForecast, unresolvedIncomeImports, nonOperatingBusinessIncome } = useTaxEstimate();
+  const { actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, forecastDebug, taxMode, isLoading: estLoading, inputsFailed: estFailed, retryInputs: retryEstimate, ytdMirrorAmounts, ytdMirrorAmountsForecast, reconciledYtdSummaries, reconciledYtdSummariesForecast, unresolvedIncomeImports, nonOperatingBusinessIncome } = useTaxEstimate();
   const { companies, closureLookup } = useCompanies();
   const { data: streams } = useProjectedStreams();
   const { data: bonuses } = useProjectedBonuses();
@@ -360,6 +360,8 @@ export default function Dashboard() {
     // Year-to-date summary rows at their reconciled amount (same as the
     // estimate): Actual Only after confirmed receipts, Full Year after all.
     ytdMirrorAmounts: projection ? ytdMirrorAmountsForecast : ytdMirrorAmounts,
+    // A summary no ledger row carries still counts, from the summary itself.
+    ytdSummaries: projection ? reconciledYtdSummariesForecast : reconciledYtdSummaries,
   });
   const businessProfitValue = businessSummary.profit;
   const w2TotalValue = activeDebug?.w2Income ?? summary.w2Income;
