@@ -38,6 +38,9 @@ interface QuarterlyTrackerProps {
   incomeEntries: any[];
   personalEntries: any[];
   transactions: any[];
+  /** Canonical counted income for the income-weighted target (shared quarter input). */
+  weightTransactions?: any[];
+  weightPersonalEntries?: any[];
   /** Investment income entries — `actual_tax_saved` counts as Saved (user reserve), never as Paid. */
   investmentEntries?: InvestmentIncomeEntry[];
   companies: { id: string; name: string; companyType?: string }[];
@@ -176,6 +179,8 @@ export default function QuarterlyTracker({
   incomeEntries,
   personalEntries,
   transactions,
+  weightTransactions,
+  weightPersonalEntries,
   investmentEntries = [],
   companies,
   quarterMethod = "even",
@@ -231,6 +236,8 @@ export default function QuarterlyTracker({
         incomeEntries,
         personalEntries,
         transactions,
+        weightTransactions,
+        weightPersonalEntries,
         investmentEntries,
         projectedPaychecks,
         payments,
@@ -238,7 +245,7 @@ export default function QuarterlyTracker({
         annualStateTaxLiability,
         frozenQuarterTarget: frozenTarget,
       }),
-    [annualStateTaxLiability, annualTaxLiability, view.year, view.quarter, quarterMethod, incomeEntries, personalEntries, transactions, investmentEntries, projectedPaychecks, payments, manualSavings, frozenTarget],
+    [annualStateTaxLiability, annualTaxLiability, view.year, view.quarter, quarterMethod, incomeEntries, personalEntries, transactions, weightTransactions, weightPersonalEntries, investmentEntries, projectedPaychecks, payments, manualSavings, frozenTarget],
   );
 
   const quarterTarget = recommendation.quarterTarget;

@@ -69,7 +69,7 @@ export default function Dashboard() {
   const { data: investmentEntries } = useInvestmentIncomeEntries();
   const { data: payments = [] } = useTaxPayments();
   const { data: taxSavings = [] } = useTaxSavings();
-  const { actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, forecastDebug, taxMode, isLoading: estLoading, inputsFailed: estFailed, retryInputs: retryEstimate, ytdMirrorAmounts, unresolvedIncomeImports, nonOperatingBusinessIncome } = useTaxEstimate();
+  const { actualEstimate, currentPaceEstimate, forecastEstimate, actualDebug, forecastDebug, taxMode, isLoading: estLoading, inputsFailed: estFailed, retryInputs: retryEstimate, ytdMirrorAmounts, ytdMirrorAmountsForecast, unresolvedIncomeImports, nonOperatingBusinessIncome } = useTaxEstimate();
   const { companies, closureLookup } = useCompanies();
   const { data: streams } = useProjectedStreams();
   const { data: bonuses } = useProjectedBonuses();
@@ -357,8 +357,9 @@ export default function Dashboard() {
     // future-dated records inside the year (same scope as the tax estimate).
     taxYear: currentYear,
     asOf: projection ? null : getTodayLocalDateString(),
-    // Year-to-date summary rows at their reconciled amount (same as the estimate).
-    ytdMirrorAmounts,
+    // Year-to-date summary rows at their reconciled amount (same as the
+    // estimate): Actual Only after confirmed receipts, Full Year after all.
+    ytdMirrorAmounts: projection ? ytdMirrorAmountsForecast : ytdMirrorAmounts,
   });
   const businessProfitValue = businessSummary.profit;
   const w2TotalValue = activeDebug?.w2Income ?? summary.w2Income;
@@ -596,6 +597,8 @@ export default function Dashboard() {
               incomeEntries={sharedQrInput.incomeEntries ?? []}
               personalEntries={sharedQrInput.personalEntries ?? []}
               transactions={sharedQrInput.transactions ?? []}
+              weightTransactions={sharedQrInput.weightTransactions}
+              weightPersonalEntries={sharedQrInput.weightPersonalEntries}
               investmentEntries={sharedQrInput.investmentEntries ?? []}
               companies={companies}
               quarterMethod={sharedQrInput.quarterMethod}
@@ -647,7 +650,7 @@ export default function Dashboard() {
           <p className="mt-1 text-muted-foreground">
             They have no business or income type. Until you review them they are left out of your income, Business Profit and tax estimate.
           </p>
-          <Link to="/business-activity" className="mt-1 inline-block font-medium text-primary hover:underline">Review in Business Activity</Link>
+          <Link to="/business-activity?review=needs" className="mt-1 inline-block font-medium text-primary hover:underline">Review in Business Activity</Link>
         </div>
       )}
 

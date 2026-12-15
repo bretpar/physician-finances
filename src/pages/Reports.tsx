@@ -394,6 +394,8 @@ export default function Reports() {
         incomeEntries: quarterInputBase.incomeEntries,
         personalEntries: quarterInputBase.personalEntries,
         transactions: quarterInputBase.transactions,
+        weightTransactions: quarterInputBase.weightTransactions,
+        weightPersonalEntries: quarterInputBase.weightPersonalEntries,
         investmentEntries: quarterInputBase.investmentEntries,
         projectedPaychecks: quarterInputBase.projectedPaychecks,
         payments: quarterInputBase.payments,

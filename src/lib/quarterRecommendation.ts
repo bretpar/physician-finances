@@ -61,6 +61,13 @@ export interface QuarterRecommendationInput {
   incomeEntries?: any[];
   personalEntries?: any[];
   transactions?: any[];
+  /**
+   * Income-weighting inputs only (dynamic quarter share and the fallback
+   * ordinary rate): the canonical counted income of the full-year estimate.
+   * Omitted = the saved `transactions` / `personalEntries` are weighted.
+   */
+  weightTransactions?: any[];
+  weightPersonalEntries?: any[];
   investmentEntries?: InvestmentIncomeEntry[];
   /** Used only in dynamic mode to share annual liability across quarters. */
   projectedPaychecks?: Array<{
@@ -310,6 +317,11 @@ export function buildQuarterRecommendation(
     stateIncomeTaxIncludedInTarget = false,
   } = input;
 
+  // Income weighting reads the canonical counted income when the shared input
+  // supplies it; paid/saved progress below keeps reading the saved records.
+  const weightTransactions: any[] = input.weightTransactions ?? transactions;
+  const weightPersonalEntries: any[] = input.weightPersonalEntries ?? personalEntries;
+
   const { start, end, deadline, label, deadlineLabel } = buildWindow(year, quarter);
   // "Today" cutoff (end of today, local) — used so future-dated paychecks /
   // income entries never count as actually paid/withheld.
@@ -344,18 +356,20 @@ export function buildQuarterRecommendation(
     let yearIncome = 0;
     let qBusinessExpenses = 0;
     let yearBusinessExpenses = 0;
+    for (const t of weightTransactions) {
+      if (t?.transaction_type !== "income") continue;
+      const amt = Math.abs(Number(t.amount) || 0);
+      if (inYear(t.transaction_date)) yearIncome += amt;
+      if (inWin(t.transaction_date)) qIncome += amt;
+    }
     for (const t of transactions) {
-      if (t?.transaction_type === "income") {
-        const amt = Math.abs(Number(t.amount) || 0);
-        if (inYear(t.transaction_date)) yearIncome += amt;
-        if (inWin(t.transaction_date)) qIncome += amt;
-      } else if (t?.transaction_type === "expense" && !isExcludedFromBusiness(t)) {
+      if (t?.transaction_type === "expense" && !isExcludedFromBusiness(t)) {
         const amt = Math.abs(Number(t.amount) || 0);
         if (inYear(t.transaction_date)) yearBusinessExpenses += amt;
         if (inWin(t.transaction_date)) qBusinessExpenses += amt;
       }
     }
-    for (const e of personalEntries) {
+    for (const e of weightPersonalEntries) {
       const amt = Number(e.gross_amount || e.paycheck_amount || 0);
       if (inYear(e.income_date)) yearIncome += amt;
       if (inWin(e.income_date)) qIncome += amt;
@@ -718,8 +732,8 @@ export function buildQuarterRecommendation(
       return !!d && d >= ys && d < ye;
     };
     let yInc = 0;
-    for (const t of transactions) if (t?.transaction_type === "income" && inY(t.transaction_date)) yInc += Math.abs(Number(t.amount) || 0);
-    for (const e of personalEntries) if (inY(e.income_date)) yInc += Number(e.gross_amount || e.paycheck_amount || 0);
+    for (const t of weightTransactions) if (t?.transaction_type === "income" && inY(t.transaction_date)) yInc += Math.abs(Number(t.amount) || 0);
+    for (const e of weightPersonalEntries) if (inY(e.income_date)) yInc += Number(e.gross_amount || e.paycheck_amount || 0);
     for (const p of projectedPaychecks) if (inY(p.date)) yInc += Number(p.grossAmount || 0);
     for (const e of investmentEntries) if (inY(e.entry_date)) yInc += Number(e.taxable_amount || 0);
     ordinaryRate = yInc > 0 ? Math.max(0, annualTaxLiability) / yInc : 0;

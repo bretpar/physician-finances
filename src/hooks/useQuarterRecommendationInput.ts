@@ -109,6 +109,7 @@ export function useQuarterRecommendationInput(
     inputsRefreshing,
     retryInputs,
     taxYearContext,
+    quarterWeightIncome,
   } = useTaxEstimate({ excludeTransactionId, taxYear: options.taxYear });
   const taxYear = taxYearContext.taxYear;
   const { data: transactions, isLoading: txLoading } = useTransactions();
@@ -262,6 +263,10 @@ export function useQuarterRecommendationInput(
     incomeEntries: scopedIncomeEntries,
     personalEntries: scopedPersonalEntries,
     transactions: scopedTransactions,
+    // Weighting uses what the estimate counts: no unresolved imports,
+    // transfers, excluded or merged rows; summaries at their reconciled amount.
+    weightTransactions: quarterWeightIncome.transactions,
+    weightPersonalEntries: quarterWeightIncome.personalEntries,
     investmentEntries: scopedInvestmentEntries,
     projectedPaychecks: projectedWithCoverage,
     payments,

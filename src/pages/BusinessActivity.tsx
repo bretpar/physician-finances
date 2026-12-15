@@ -1,6 +1,6 @@
 import { useFinancialYear } from "@/lib/financialYearStore";
 import { isInTaxYear } from "@/lib/taxYearScope";
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useCallback } from "react";
 import type { CoverageStatus } from "@/lib/catchUpRecommendation";
 import { ExpenseCategoryCombobox, mapLegacyCategory } from "@/components/ExpenseCategoryCombobox";
 import { useTransactions, useDeleteTransaction, useAddTransaction, useUpdateTransaction, useBulkUpdateTransactions, useBulkDeleteTransactions, TRANSFER_SUBTYPES, type DbTransaction } from "@/hooks/useTransactions";
@@ -200,15 +200,24 @@ export default function Transactions() {
   );
   // Year-to-date summary rows at the amount they still stand for, from the
   // whole ledger (never the filtered list) — same rule as the tax estimate.
+  const incomeClassifier = useMemo(() => buildIncomeClassifier(companies), [companies]);
+  // This summary counts every listed receipt, unconfirmed estimates included,
+  // so every counted receipt replaces its share of the summary here.
   const ytdMirrorAmounts = useMemo(() => {
-    const classifier = buildIncomeClassifier(companies);
     return reconcileBusinessYtdSummaries({
       catchups: (ytdCatchupEntries || []) as any[],
       transactions: rawTransactions as any[],
       companies,
-      isCountedReceipt: (t) => classifier.isCounted(t),
+      isCountedReceipt: (t) => incomeClassifier.isCounted(t),
     }).mirrorAmountByTxId;
-  }, [ytdCatchupEntries, rawTransactions, companies]);
+  }, [ytdCatchupEntries, rawTransactions, companies, incomeClassifier]);
+  // A receipt with no valid tax classification stays in the review queue even
+  // after "Mark as reviewed": the flag alone never settles how it is taxed.
+  // Excluded deposits and transfers are the user's decision and are not listed.
+  const isUnclassifiedIncome = useCallback(
+    (t: any) => incomeClassifier.classify(t).cls === "unresolved_import",
+    [incomeClassifier],
+  );
   const deleteMutation = useDeleteTransaction();
   const addMutation = useAddTransaction();
   const updateMutation = useUpdateTransaction();
@@ -227,7 +236,10 @@ export default function Transactions() {
   const [filterType, setFilterType] = useState<"all" | "income" | "expense" | "transfer">("all");
   const [filterCompany, setFilterCompany] = useState<string>("all");
   const [filterSource, setFilterSource] = useState<"all" | "manual" | "plaid" | "merged">("all");
-  const [filterReview, setFilterReview] = useState<"all" | "needs_review">("all");
+  // `?review=needs` (Dashboard's unclassified-deposits notice) opens the queue.
+  const [filterReview, setFilterReview] = useState<"all" | "needs_review">(
+    () => (new URLSearchParams(window.location.search).get("review") === "needs" ? "needs_review" : "all"),
+  );
   const [filterPlanner, setFilterPlanner] = useState<"all" | "from_planner">("all");
   const [filterDateFrom, setFilterDateFrom] = useState<string>("");
   const [filterDateTo, setFilterDateTo] = useState<string>("");
@@ -511,17 +523,17 @@ export default function Transactions() {
       if (filterType !== "all" && txType !== filterType) return false;
       if (filterCompany !== "all" && (t.source_id || "") !== filterCompany) return false;
       if (filterSource !== "all" && (t.source_type || "manual") !== filterSource) return false;
-      if (filterReview === "needs_review" && !t.needs_review) return false;
+      if (filterReview === "needs_review" && !t.needs_review && !isUnclassifiedIncome(t)) return false;
       if (filterPlanner === "from_planner" && (t as any).origin_type !== "planner_converted") return false;
       if (filterDateFrom && t.transaction_date < filterDateFrom) return false;
       if (filterDateTo && t.transaction_date > filterDateTo) return false;
       return true;
     });
-  }, [transactions, search, filterType, filterCompany, filterSource, filterReview, filterPlanner, filterDateFrom, filterDateTo, hideTransfers, selectedYear, hasExplicitDateRange]);
+  }, [transactions, search, filterType, filterCompany, filterSource, filterReview, filterPlanner, filterDateFrom, filterDateTo, hideTransfers, selectedYear, hasExplicitDateRange, isUnclassifiedIncome]);
 
   const needsReviewCount = useMemo(() =>
-    transactions.filter((t) => t.needs_review).length
-  , [transactions]);
+    transactions.filter((t) => t.needs_review || isUnclassifiedIncome(t)).length
+  , [transactions, isUnclassifiedIncome]);
 
   const legacyExpenseReviewQueue = useMemo(() =>
     transactions.filter((t) =>
@@ -1842,6 +1854,9 @@ export default function Transactions() {
                     {tx.needs_review && (
                       <Badge variant="outline" className="text-[9px] px-1 py-0 border-amber-400 text-amber-600 dark:text-amber-400">Review</Badge>
                     )}
+                    {isUnclassifiedIncome(tx) && (
+                      <Badge variant="outline" title="No business or income type yet. Not counted as income until classified." className="text-[9px] px-1 py-0 border-amber-400 text-amber-600 dark:text-amber-400">Unclassified</Badge>
+                    )}
                     {tx.excluded_from_reports && (
                       <Badge variant="outline" className="text-[9px] px-1 py-0 border-muted text-muted-foreground">Excluded</Badge>
                     )}
@@ -1944,6 +1959,7 @@ export default function Transactions() {
                   const isRefundTx = isExpenseRefund({ ...tx, transaction_type: type });
                   if (isRefundTx) badges.push({ label: "Refund", tone: "info" });
                   if (tx.needs_review) badges.push({ label: "Review", tone: "warning" });
+                  if (isUnclassifiedIncome(tx)) badges.push({ label: "Unclassified", tone: "warning" });
                   if ((tx as any).origin_type === "planner_converted") badges.push({ label: "From Planner", tone: "info" });
                   const isCatchupOrigin = (tx as any).origin_type === "ytd_catchup";
                   if (isCatchupOrigin) badges.push({ label: "YTD catch-up", tone: "info" });
@@ -3069,6 +3085,7 @@ export default function Transactions() {
 
         const badges = [];
         if (tx.needs_review) badges.push({ label: "Review", tone: "warning" as const });
+        if (isUnclassifiedIncome(tx)) badges.push({ label: "Unclassified", tone: "warning" as const });
         if ((tx as any).origin_type === "planner_converted") badges.push({ label: "From Income Planner", tone: "success" as const });
         if (source === "plaid") badges.push({ label: "Bank linked", tone: "muted" as const });
         else if (source === "merged") badges.push({ label: "Bank linked", tone: "default" as const });

@@ -15,6 +15,7 @@
  * depends on the mirror.
  */
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
+import { isProvisionalPayroll } from "@/lib/payrollConfirmation";
 
 const norm = (v: unknown) => String(v ?? "").trim().toLowerCase();
 const yearOf = (d: unknown) => Number(String(d ?? "").slice(0, 4));
@@ -36,6 +37,18 @@ export function buildYtdIdentityKey(companies: ReadonlyArray<{ id: string; name:
   };
   return (id: unknown, name: unknown): string | null =>
     id && knownIds.has(String(id)) ? `id:${id}` : id && !norm(name) ? `id:${id}` : nameKey(name);
+}
+
+/**
+ * A receipt that counts as ACTUAL income: confirmed by the user (not an
+ * unconfirmed Planner estimate) and dated on or before `asOf`. Only these
+ * replace a summary in actual-only views; projected rows never do.
+ */
+export function isConfirmedRecordedReceipt(
+  tx: { transaction_date?: string | null; origin_type?: string | null; needs_review?: boolean | null },
+  asOf: string,
+): boolean {
+  return !isProvisionalPayroll(tx as any) && String(tx.transaction_date || "") <= asOf;
 }
 
 export interface YtdBusinessSummaryRow {

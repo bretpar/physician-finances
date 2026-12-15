@@ -24,7 +24,7 @@ import { useProjectedStreams, useProjectedBonuses, generateYearScopedProjectedPa
 import { useStockTransactions } from "@/hooks/useStocks";
 import { sumInvestmentActualTaxSaved, useInvestmentIncomeEntries, useInvestmentDuplicateConfirmationsQuery } from "@/hooks/useInvestmentIncome";
 import { buildIncomeClassifier } from "@/lib/incomeTransactionClassification";
-import { applyYtdMirrorAmounts, buildYtdIdentityKey, reconcileBusinessYtdSummaries } from "@/lib/ytdBusinessReconciliation";
+import { applyYtdMirrorAmounts, buildYtdIdentityKey, isConfirmedRecordedReceipt, reconcileBusinessYtdSummaries } from "@/lib/ytdBusinessReconciliation";
 import { computeInvestmentPosition, carryforwardForYear, personalNetInvestmentIncome } from "@/lib/investmentCalculation";
 import { isInTaxYear } from "@/lib/taxYearScope";
 import { buildTaxYearContext, forecastFromDate, paceAnnualizationFactor, remainingReservePeriods, selectYearResults, type TaxYearContext } from "@/lib/taxYearContext";
@@ -193,8 +193,21 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   linkIssues: LinkIssue[];
   healthcareTreatmentUnsure: string[];
   /** Year-to-date summaries with the gross the estimate counts for each. */
+  /** Actual Only: summaries after confirmed, already-received records. */
   reconciledYtdSummaries: ReconciledYtdSummary[];
+  /** Full year: summaries after every counted record, projected rows included. */
+  reconciledYtdSummariesForecast: ReconciledYtdSummary[];
+  /** Actual Only amount each year-to-date mirror row counts for. */
   ytdMirrorAmounts: ReadonlyMap<string, number>;
+  /** Full-year amount each mirror row counts for (projected rows also replace it). */
+  ytdMirrorAmountsForecast: ReadonlyMap<string, number>;
+  /**
+   * Canonical income the full-year estimate counts, for the quarterly income
+   * weighting only: classified, non-excluded, unmerged ledger income at its
+   * reconciled amount, the estimate's own personal rows, and the part of each
+   * year-to-date summary no ledger row carries.
+   */
+  quarterWeightIncome: { transactions: any[]; personalEntries: any[] };
   unresolvedIncomeImports: { count: number; amount: number; transactionIds: string[] };
   nonOperatingBusinessIncome: { actual: number; forecast: number };
   onboardingForecast: OnboardingForecastRow[];
@@ -618,6 +631,19 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     }),
     [ytdCatchups, transactions, companies, incomeClassifier, options.excludeTransactionId],
   );
+  // Actual Only: only confirmed receipts already received replace a summary.
+  // An unconfirmed Planner estimate or a future-dated row is projected income
+  // and reduces the summary in the full-year view alone, where it is counted.
+  const ytdBusinessReconciliationActual = useMemo(
+    () => reconcileBusinessYtdSummaries({
+      catchups: (ytdCatchups || []) as any[],
+      transactions: transactions || [],
+      companies: companies || [],
+      isCountedReceipt: (t) => incomeClassifier.isCounted(t) && isConfirmedRecordedReceipt(t, todayStr),
+      excludeTransactionId: options.excludeTransactionId,
+    }),
+    [ytdCatchups, transactions, companies, incomeClassifier, options.excludeTransactionId, todayStr],
+  );
 
   const scopedTaxData = useMemo(() => {
     const makeCanonicalBusiness = (txs: typeof transactions, incomeRows: typeof reconciledIncomeEntries) => {
@@ -853,8 +879,9 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     const yearTxs = replacementContext.transactions.filter((t) => inYear(t.transaction_date));
     const unresolvedImports = yearTxs.filter((t) => incomeClassifier.classify(t as any).cls === "unresolved_import");
     const unresolvedIds = new Set(unresolvedImports.map((t) => String(t.id)));
+    const eligibleYearTxs = yearTxs.filter((t) => !unresolvedIds.has(String(t.id)));
     const allTxs = applyYtdMirrorAmounts(
-      yearTxs.filter((t) => !unresolvedIds.has(String(t.id))) as any[],
+      eligibleYearTxs as any[],
       ytdBusinessReconciliation.mirrorAmountByTxId,
     ) as typeof yearTxs;
     // Provisional payroll (an unconfirmed Planner estimate saved to a ledger)
@@ -863,7 +890,11 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     const provisionalTxIds = new Set(
       allTxs.filter((t) => isProvisionalPayroll(t as any)).map((t) => String(t.id)),
     );
-    const actualTxs = allTxs.filter((t) => t.transaction_date <= todayStr && !provisionalTxIds.has(String(t.id)));
+    // Actual Only mirrors carry the remainder after confirmed receipts only.
+    const actualTxs = (applyYtdMirrorAmounts(
+      eligibleYearTxs as any[],
+      ytdBusinessReconciliationActual.mirrorAmountByTxId,
+    ) as typeof yearTxs).filter((t) => t.transaction_date <= todayStr && !provisionalTxIds.has(String(t.id)));
     const allIncomeRows = replacementContext.incomeEntries.filter((e) => inYear(e.income_date));
     const actualIncomeRows = allIncomeRows.filter(
       (e) => e.income_date <= todayStr && !provisionalTxIds.has(String((e as any).linked_transaction_id ?? "")),
@@ -910,7 +941,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         matchingTransactions: matchingTxs,
       },
     };
-  }, [currentYear, transactions, reconciledIncomeEntries, personalEntries, stockTxs, investmentEntries, companies, rates?.businessStateTaxApplicationMode, rates?.businessStateTaxCompanyIds, todayStr, currentYear, options.excludeTransactionId, options.excludeInvestmentEntryId, lineageConfirmations, transactionHistory, incomeEntries, incomeClassifier, ytdBusinessReconciliation]);
+  }, [currentYear, transactions, reconciledIncomeEntries, personalEntries, stockTxs, investmentEntries, companies, rates?.businessStateTaxApplicationMode, rates?.businessStateTaxCompanyIds, todayStr, currentYear, options.excludeTransactionId, options.excludeInvestmentEntryId, lineageConfirmations, transactionHistory, incomeEntries, incomeClassifier, ytdBusinessReconciliation, ytdBusinessReconciliationActual]);
 
   // Every saved input the calculation reads must have loaded once before any
   // estimate is produced: a Planner override or conversion arriving late used
@@ -945,6 +976,9 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       if (f === "1099_schedule_c" || f === "k1_partnership" || f === "scorp_distribution") return "business";
       return "other";
     };
+    // Built once per scope: Actual Only reconciles business summaries against
+    // confirmed receipts only; the full year also counts projected rows.
+    const buildCatchups = (recon: typeof ytdBusinessReconciliation) => {
     const overlapDebug: Array<Record<string, number | string>> = [];
     const countedCatchups: Array<{ companyId: string; date: string; gross: number }> = [];
     // Each year-to-date summary's gross after recorded paychecks/income replaced
@@ -989,8 +1023,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       // exists (re-amounted in scopedTaxData), otherwise by the summary here.
       for (const c of ordered) {
         if (bucketOfCatchup(c) !== "business") continue;
-        const residual = ytdBusinessReconciliation.residualById.get(String(c.id)) ?? Math.max(0, Number(c.gross_income) || 0);
-        overlapTxGrossByCatchup.set(c.id, ytdBusinessReconciliation.carriedByMirror.has(String(c.id)) ? 0 : residual);
+        const residual = recon.residualById.get(String(c.id)) ?? Math.max(0, Number(c.gross_income) || 0);
+        overlapTxGrossByCatchup.set(c.id, recon.carriedByMirror.has(String(c.id)) ? 0 : residual);
       }
     }
     const catchupBuckets = yearCatchups
@@ -1050,7 +1084,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           const cHsa = Math.max(0, (Number(c.hsa_contribution) || 0) - overlapHsa);
           const cRetire = Math.max(0, (Number(c.retirement_401k) || 0) - overlapRetire);
 
-          if (overlapping.length > 0 || (targetBucket === "business" && ytdBusinessReconciliation.receiptsById.has(String(c.id)))) {
+          if (overlapping.length > 0 || (targetBucket === "business" && recon.receiptsById.has(String(c.id)))) {
             overlapDebug.push({
               catchupId: c.id,
               source: c.source_type,
@@ -1122,7 +1156,13 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           other: { gross: 0, federalWithheld: 0, stateWithheld: 0, payrollPreTax: 0, section125: 0, hsa: 0, retirement: 0, expenses: 0, seEligibleGross: 0, seEligibleExpenses: 0, businessStateEligibleExpenses: 0 },
         },
       );
-
+      return { catchupBuckets, countedCatchups, catchupDeferrals, reconciledYtdSummaries, overlapDebug };
+    };
+    const catchupsByScope = {
+      actualOnly: buildCatchups(ytdBusinessReconciliationActual),
+      actualPlusPlanned: buildCatchups(ytdBusinessReconciliation),
+    };
+    const overlapDebug = catchupsByScope.actualPlusPlanned.overlapDebug;
 
     if (
       overlapDebug.length > 0 &&
@@ -1139,6 +1179,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       incomeScope: "actualOnly" | "actualPlusPlanned",
     ): Omit<UnifiedTaxInput, "includeProjectedIncome"> & { nonOperatingBusinessIncome: number; onboardingForecast: OnboardingForecastRow[]; payrollTaxReconciliation: AnnualPayrollTaxReconciliation; employeeDeferralExclusion: EmployeeDeferralExclusion; governmental457Exclusion: EmployeeDeferralExclusion; forecastIncomeAddOn: ReturnType<typeof remainingForecastIncome> } => {
       const incomeEntriesClean = scope.incomeEntries;
+      const { catchupBuckets, countedCatchups, catchupDeferrals } = catchupsByScope[incomeScope];
       const personal = scope.personalEntries;
 
       // Canonical investment position: realized gains (never proceeds), netted
@@ -1837,12 +1878,16 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
 
     const actualOnlyTaxInputs = buildInput(scopedTaxData.actualOnlyTaxInputs, "actualOnly");
     const includePlannedTaxInputs = buildInput(scopedTaxData.includePlannedTaxInputs, "actualPlusPlanned");
-    return { actualOnlyTaxInputs, includePlannedTaxInputs, selection, reconciledYtdSummaries };
+    return {
+      actualOnlyTaxInputs, includePlannedTaxInputs, selection,
+      reconciledYtdSummaries: catchupsByScope.actualOnly.reconciledYtdSummaries,
+      reconciledYtdSummariesForecast: catchupsByScope.actualPlusPlanned.reconciledYtdSummaries,
+    };
     // `overrides` and `plannerConversions` MUST stay in this list: they feed
   // generateProjectedPaychecks inside buildInput. Omitting them froze the
   // headline Projected Income / Projected Taxes numbers after an occurrence
   // edit or a planner conversion.
-}, [isLoading, inputsFailed, currentYear, explicitTaxYear, taxCtx.position, priorYearInput, investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup, options.excludeTransactionId, setupAssumptions, ytdBusinessReconciliation]);
+}, [isLoading, inputsFailed, currentYear, explicitTaxYear, taxCtx.position, priorYearInput, investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup, options.excludeTransactionId, setupAssumptions, ytdBusinessReconciliation, ytdBusinessReconciliationActual]);
 
   // While saved records are re-read in the background, every figure below keeps
   // coming from the last fully loaded set, so an estimate never passes through
@@ -1852,6 +1897,22 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     liveBaseInputs,
     inputReadiness,
   ) as typeof liveBaseInputs;
+
+  const quarterWeightIncome = useMemo(() => {
+    const scope = scopedTaxData?.includePlannedTaxInputs;
+    const summaries = (scopedBaseInputs?.reconciledYtdSummariesForecast ?? []) as ReconciledYtdSummary[];
+    return {
+      transactions: ((scope?.transactions || []) as any[]).filter(
+        (t) => t.transaction_type === "income" && incomeClassifier.isCounted(t),
+      ),
+      personalEntries: [
+        ...((scope?.personalEntries || []) as any[]),
+        ...summaries.filter((s) => s.gross > 0).map((s) => ({
+          id: `ytd-summary:${s.id}`, income_date: s.periodEnd, gross_amount: s.gross, paycheck_amount: s.gross,
+        })),
+      ],
+    };
+  }, [scopedTaxData, scopedBaseInputs, incomeClassifier]);
 
   const actualResult = useMemo(() => {
     if (!scopedBaseInputs) return null;
@@ -1981,8 +2042,11 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     /** Year-to-date summaries with the gross the estimate counts for each, after
      *  recorded paychecks and business income replaced their share. */
     reconciledYtdSummaries: (scopedBaseInputs?.reconciledYtdSummaries ?? []) as ReconciledYtdSummary[],
+    reconciledYtdSummariesForecast: (scopedBaseInputs?.reconciledYtdSummariesForecast ?? []) as ReconciledYtdSummary[],
+    quarterWeightIncome,
     /** Year-to-date mirror rows at the amount they count for (shared with Business Profit and reports). */
-    ytdMirrorAmounts: ytdBusinessReconciliation.mirrorAmountByTxId,
+    ytdMirrorAmounts: ytdBusinessReconciliationActual.mirrorAmountByTxId,
+    ytdMirrorAmountsForecast: ytdBusinessReconciliation.mirrorAmountByTxId,
     /** Imported deposits nobody has classified: saved, not counted as income anywhere. */
     unresolvedIncomeImports: scopedTaxData?.unresolvedIncomeImports ?? { count: 0, amount: 0, transactionIds: [] },
     /** Business gross outside Schedule C / K-1 per scope (Dashboard "Other"). */

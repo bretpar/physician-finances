@@ -612,6 +612,8 @@ export default function Taxes() {
           incomeEntries={sharedQrInput.incomeEntries ?? []}
           personalEntries={sharedQrInput.personalEntries ?? []}
           transactions={sharedQrInput.transactions ?? []}
+          weightTransactions={sharedQrInput.weightTransactions}
+          weightPersonalEntries={sharedQrInput.weightPersonalEntries}
           investmentEntries={sharedQrInput.investmentEntries ?? []}
           companies={companies}
           quarterMethod={sharedQrInput.quarterMethod}

@@ -6,6 +6,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useTransactions } from "@/hooks/useTransactions";
 import { useIncomeEntries } from "@/hooks/useIncome";
 import { useTaxEstimate } from "@/hooks/useTaxEstimate";
+import { useCompanies } from "@/contexts/CompanyContext";
 import {
   useSuggestedMatches,
   useLinkTransactions,
@@ -79,6 +80,7 @@ export default function LinkReview() {
   const { data: links = [] } = useAllLinks();
   const { data: dismissed = new Set<string>() } = useDismissals();
   const { recordSelection, mergeLineageFindings, linkIssues } = useTaxEstimate({ taxYear: currentCalendarTaxYear() });
+  const { companies } = useCompanies();
   const checkIssues = actionableLinkIssues(linkIssues ?? []);
   const suggestions = useSuggestedMatches(transactions as any, incomeEntries as any);
   const linkPair = useLinkTransactions();
@@ -96,6 +98,7 @@ export default function LinkReview() {
       transactions: transactions as any[],
       transactionLinks: links as any[],
       plannerConversions: [],
+      companies: companies as any[],
       selection: {
         businessIncomeTransactionIds: ids(sel.businessIncomeTransactions),
         linkedEnrichmentEntryIds: ids(sel.linkedEnrichmentEntries),
@@ -103,7 +106,7 @@ export default function LinkReview() {
         projectedPaychecks: sel.projectedPaychecks,
       },
     });
-  }, [recordSelection, incomeEntries, transactions, links]);
+  }, [recordSelection, incomeEntries, transactions, links, companies]);
 
   const items = useMemo(
     () =>

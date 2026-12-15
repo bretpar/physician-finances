@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useTaxEstimate } from "@/hooks/useTaxEstimate";
 import { useTaxBreakdown } from "@/hooks/useTaxBreakdown";
+import { useCompanies } from "@/contexts/CompanyContext";
 import { getBuildInfo } from "@/lib/buildInfo";
 import { buildRecordSelectionBridge, buildSourceCardReconciliation } from "@/lib/recordSelectionBridge";
 import { toast } from "@/hooks/use-toast";
@@ -53,6 +54,7 @@ function okRows(d: DatasetResult | undefined): Record<string, unknown>[] | null 
 export default function TaxReconciliationExportCard() {
   const [busy, setBusy] = useState(false);
   const est = useTaxEstimate({ taxYear: currentCalendarTaxYear() });
+  const { companies } = useCompanies();
   const actualBreakdown = useTaxBreakdown(undefined, "actual");
   const forecastBreakdown = useTaxBreakdown(undefined, "forecast");
   const loading = est.isLoading || actualBreakdown.isLoading || forecastBreakdown.isLoading;
@@ -71,12 +73,15 @@ export default function TaxReconciliationExportCard() {
       const links = okRows(datasets.transaction_links);
       const convs = okRows(datasets.planner_conversions);
       const ids = (rows: any[]) => rows.map((r) => r.id as string);
+      const summaryGross = (rows: Array<{ bucket: string; gross: number }>) =>
+        rows.reduce((s, r) => s + (r.bucket === "business" ? r.gross : 0), 0);
       const bridge = sel && entries && txs && links && convs
         ? buildRecordSelectionBridge({
             incomeEntries: entries as any[],
             transactions: txs as any[],
             transactionLinks: links as any[],
             plannerConversions: convs as any[],
+            companies: companies as any[],
             selection: {
               businessIncomeTransactionIds: ids(sel.businessIncomeTransactions),
               linkedEnrichmentEntryIds: ids(sel.linkedEnrichmentEntries),
@@ -87,10 +92,10 @@ export default function TaxReconciliationExportCard() {
         : null;
       const reconciliation = sel && selActual
         ? {
-            actualPlusPlanned: buildSourceCardReconciliation(forecastBreakdown.sources as any[], sel as any, "actualPlusPlanned"),
-            actualOnly: buildSourceCardReconciliation(actualBreakdown.sources as any[], selActual as any, "actualOnly"),
+            actualPlusPlanned: buildSourceCardReconciliation(forecastBreakdown.sources as any[], sel as any, "actualPlusPlanned", summaryGross(est.reconciledYtdSummariesForecast)),
+            actualOnly: buildSourceCardReconciliation(actualBreakdown.sources as any[], selActual as any, "actualOnly", summaryGross(est.reconciledYtdSummaries)),
             mergeLineage: est.mergeLineageFindings,
-            note: "Cards and canonicalRecords cover income records only; YTD catch-up, saved W-2 projections and investment income are separate canonical inputs.",
+            note: "Cards and canonicalRecords cover income records plus business year-to-date income counted from a summary with no ledger row (ytdBusinessSummaryGross); wage year-to-date summaries, saved W-2 projections and investment income are separate canonical inputs.",
           }
         : null;
       const payload = buildReconciliationExport({

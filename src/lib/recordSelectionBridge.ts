@@ -7,6 +7,7 @@
  * Nothing is deleted, merged, reclassified or restored.
  */
 import type { ProjectedPaycheck } from "@/hooks/useProjectedIncome";
+import { buildIncomeClassifier, isUnassignedOrAutoAssignedInterest, type ClassifiableCompany } from "@/lib/incomeTransactionClassification";
 
 type Row = Record<string, any>;
 
@@ -23,6 +24,8 @@ export interface BridgeArgs {
   transactionLinks: Row[];
   plannerConversions: Row[];
   selection: BridgeSelection;
+  /** Saved companies, so an uncounted row's reason names its classification. */
+  companies?: readonly ClassifiableCompany[];
 }
 
 const num = (v: unknown) => Number(v) || 0;
@@ -53,6 +56,18 @@ export function buildRecordSelectionBridge(args: BridgeArgs) {
   const bizTx = new Set(args.selection.businessIncomeTransactionIds);
   const linked = new Set(args.selection.linkedEnrichmentEntryIds);
   const personal = new Set(args.selection.personalEntryIds);
+  const classifier = args.companies ? buildIncomeClassifier(args.companies) : null;
+  /** Why an active, non-excluded income row is not counted. */
+  const uncountedReason = (t: Row): string => {
+    if (classifier?.classify(t).cls === "unresolved_import") {
+      return isUnassignedOrAutoAssignedInterest(t)
+        ? "unclassified: bank interest not confirmed by the user; not counted until classified"
+        : "unclassified: no business or income type assigned; not counted until classified";
+    }
+    return classifier
+      ? "dated outside the calculation scope"
+      : "not counted: unclassified, or dated outside the calculation scope";
+  };
 
   const incomeEntries = args.incomeEntries.map((e) => {
     const tx = e.linked_transaction_id ? txById.get(e.linked_transaction_id) : undefined;
@@ -71,7 +86,11 @@ export function buildRecordSelectionBridge(args: BridgeArgs) {
       else if (e.include_in_tax_estimate === false) reason = "include_in_tax_estimate is false";
       else if (e.linked_transaction_id && !tx) reason = "linked transaction not found";
       else if (tx && tx.status !== "active") reason = `linked transaction status ${tx.status}`;
-      else if (tx && !bizTx.has(tx.id)) reason = "linked transaction excluded by business-exclusion rule or outside scope date";
+      else if (tx && !bizTx.has(tx.id)) {
+        reason = tx.excluded_from_reports || (tx.category || "").trim() === "Personal" || tx.transaction_type === "transfer"
+          ? "linked transaction excluded by business-exclusion rule"
+          : `linked transaction ${uncountedReason(tx)}`;
+      }
       else if (e.is_actual === false) reason = "not actual; planned income comes from Planner occurrences";
       else if (e.source_bucket !== "personal") reason = "business entry without an active linked transaction";
       else reason = "not selected by the canonical estimate (date scope, business income type, or duplicate)";
@@ -108,7 +127,7 @@ export function buildRecordSelectionBridge(args: BridgeArgs) {
         if (t.status !== "active") reason = `status ${t.status}`;
         else if (t.excluded_from_reports) reason = "excluded_from_reports";
         else if ((t.category || "").trim() === "Personal") reason = "Personal category";
-        else reason = "outside scope date";
+        else reason = uncountedReason(t);
       }
       return {
         id: t.id,
@@ -273,9 +292,12 @@ export function buildSourceCardReconciliation(
   sources: Row[],
   sel: Parameters<typeof canonicalRecordGross>[0],
   scope: "actualOnly" | "actualPlusPlanned" = "actualPlusPlanned",
+  /** Business year-to-date income counted from summaries with no ledger row. */
+  ytdBusinessSummaryGross = 0,
 ) {
   const cards = sourceCardGross(sources);
   const canonical = canonicalRecordGross(sel, { includePlanned: scope === "actualPlusPlanned" });
-  const difference = round2(cards.recordTotal - canonical.total);
-  return { cards, canonicalRecords: canonical, difference, reconciled: Math.abs(difference) < 0.01 };
+  const summaryGross = round2(ytdBusinessSummaryGross);
+  const difference = round2(cards.recordTotal - canonical.total - summaryGross);
+  return { cards, canonicalRecords: canonical, ytdBusinessSummaryGross: summaryGross, difference, reconciled: Math.abs(difference) < 0.01 };
 }

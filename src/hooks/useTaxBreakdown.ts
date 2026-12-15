@@ -266,6 +266,8 @@ export function useTaxBreakdown(
     currentPaceEstimate,
     forecastEstimate,
     recordSelection,
+    reconciledYtdSummaries,
+    reconciledYtdSummariesForecast,
     isLoading: estLoading,
   } = useTaxEstimate();
 
@@ -361,6 +363,19 @@ export function useTaxBreakdown(
       const amt = Math.abs(Number(tx.amount) || 0);
       if (tx.transaction_date > todayStr) agg.plannedGross += amt;
       else agg.actualGross += amt;
+    }
+
+    // Business year-to-date summaries with no countable ledger row: the
+    // estimate counts their reconciled remainder from the summary itself, so
+    // the source card shows the same amount. Summaries carried by a ledger
+    // row report 0 here and are already in the rows above. Read-only.
+    for (const s of (mode === "forecast" ? reconciledYtdSummariesForecast : reconciledYtdSummaries)) {
+      if (s.bucket !== "business" || !(s.gross > 0)) continue;
+      const company = companyForRow(s.companyId, s.companyName);
+      const name = company?.name || s.companyName || "Year-to-date summary";
+      if (!matchCompany(name)) continue;
+      const ft = company ? normalizeFilingType(company.companyType) : "1099_schedule_c";
+      ensureAgg(name, ft, company?.id || null).actualGross += s.gross;
     }
 
     const addEntryDetail = (agg: CompanyAgg, e: any, includeGross: boolean) => {
@@ -1010,7 +1025,7 @@ export function useTaxBreakdown(
       targetAnnualWithholding,
       isLoading,
     };
-  }, [settings, txs, incomes, companies, streams, bonuses, overrides, mileageEntries, homeOfficeDeductions, investmentPositions, filterCompanyName, mode,
+  }, [settings, txs, incomes, companies, streams, bonuses, overrides, mileageEntries, homeOfficeDeductions, investmentPositions, filterCompanyName, mode, reconciledYtdSummaries, reconciledYtdSummariesForecast,
       sLoading, tLoading, iLoading, stLoading, bLoading, oLoading, estLoading, hoLoading,
       actualDebug, currentPaceDebug, forecastDebug, actualEstimate, currentPaceEstimate, forecastEstimate, recordSelection]);
 }

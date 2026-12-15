@@ -33,6 +33,7 @@ import { getMileageEntryDeduction } from "@/hooks/useMileage";
 import { isInTaxYear } from "@/lib/taxYearScope";
 import { applySameYearRefunds } from "@/lib/signedExpense";
 import { buildIncomeClassifier } from "@/lib/incomeTransactionClassification";
+import { isProvisionalPayroll } from "@/lib/payrollConfirmation";
 
 export const BUSINESS_COMPANY_TYPES: ReadonlySet<string> = new Set([
   "1099_schedule_c",
@@ -152,6 +153,9 @@ export function computeBusinessSummary({
   for (const t of transactions) {
     if (!isBusinessRow(t)) continue;
     if (!inScope(t.transaction_date)) continue;
+    // Actual scope (`asOf`): an unconfirmed Planner estimate is projected
+    // income, exactly as in the Actual Only tax estimate.
+    if (asOf && t.transaction_type === "income" && isProvisionalPayroll(t)) continue;
     if (t.transaction_type === "income") {
       const counted = ytdMirrorAmounts?.get(String(t.id));
       revenue += counted !== undefined ? counted : Math.abs(Number(t.amount) || 0);
