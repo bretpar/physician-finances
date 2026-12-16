@@ -1,10 +1,11 @@
 /**
- * Annual Financial Setup wizard (structure only). Five steps over the saved
+ * Annual Financial Setup wizard. Pages 1 and 2 are editable (draft only);
+ * pages 3 to 5 are read-only for now. Five steps over the saved
  * draft model in src/lib/annualSetup.ts. Progress is saved to the setup
  * record's draft columns; active companies, schedules, paychecks and tax
  * settings are never changed here. Separate from first-time onboarding.
  */
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Check, Info, Loader2 } from "lucide-react";
 import { toast } from "sonner";
@@ -23,6 +24,8 @@ import {
   type SetupSource,
 } from "@/lib/annualSetup";
 import { getTodayLocalDateString } from "@/lib/localDate";
+import { CompaniesStep } from "@/components/annual-setup/CompaniesStep";
+import { IncomeStep } from "@/components/annual-setup/IncomeStep";
 
 const TOTAL = ANNUAL_SETUP_STEPS.length;
 const STEP_TITLES = ANNUAL_SETUP_STEPS.map((s) => s.replace(" and ", " & "));
@@ -30,14 +33,6 @@ const money = (v: number) => (Number(v) || 0).toLocaleString("en-US", { style: "
 const clampStep = (v: unknown) => Math.min(TOTAL, Math.max(1, Math.round(Number(v)) || 1));
 
 const INCOME_TYPE_LABEL: Record<string, string> = { w2: "W-2 employer", "1099": "1099 business", k1: "K-1 business", other: "Other income" };
-const ACTION_LABEL: Record<string, string> = {
-  unchanged: "Continues unchanged",
-  modify: "Changing",
-  end: "Ending",
-  new: "New",
-  none: "No recurring pay planned yet",
-};
-const FREQUENCY_LABEL: Record<string, string> = { weekly: "Weekly", biweekly: "Every two weeks", semimonthly: "Twice a month", monthly: "Monthly", quarterly: "Quarterly", annual: "Yearly" };
 const FILING_LABEL: Record<string, string> = {
   single: "Single",
   married_joint: "Married filing jointly",
@@ -76,34 +71,6 @@ function Empty({ children }: { children: React.ReactNode }) {
 
 function StepBody({ step, draft }: { step: number; draft: AnnualSetupDraft }) {
   const paid = draft.sources.filter((s) => s.action !== "none");
-  if (step === 1) {
-    return draft.sources.length === 0 ? (
-      <Empty>No employers or businesses are saved yet. You can add them in Settings.</Empty>
-    ) : (
-      <>
-        {draft.sources.map((s) => (
-          <SourceCard key={s.key} source={s}>
-            <Row label={`Plan for ${draft.targetYear}`} value={ACTION_LABEL[s.action] ?? "—"} />
-          </SourceCard>
-        ))}
-      </>
-    );
-  }
-  if (step === 2) {
-    return paid.length === 0 ? (
-      <Empty>No recurring pay continues into {draft.targetYear} yet.</Empty>
-    ) : (
-      <>
-        {paid.map((s) => (
-          <SourceCard key={s.key} source={s}>
-            <Row label="Pay schedule" value={FREQUENCY_LABEL[s.payFrequency] ?? s.payFrequency ?? "—"} />
-            <Row label={s.incomeType === "w2" ? "Gross pay each paycheck" : "Income each period"} value={money(s.grossPerPaycheck)} />
-            {s.incomeType === "w2" && <Row label="Federal withholding each paycheck" value={money(s.fields.federal.amount)} />}
-          </SourceCard>
-        ))}
-      </>
-    );
-  }
   if (step === 3) {
     const w2 = paid.filter((s) => s.incomeType === "w2");
     return w2.length === 0 ? (
@@ -149,8 +116,8 @@ function StepBody({ step, draft }: { step: number; draft: AnnualSetupDraft }) {
 }
 
 const STEP_INTRO = [
-  "The employers and businesses you already have, carried forward so nothing is retyped.",
-  "The recurring pay planned for each one.",
+  "Choose what happens to each employer and business. Open one to change it.",
+  "Review the pay planned for each one. Open one to change its paychecks, withholding or benefits.",
   "The retirement contributions planned from each paycheck.",
   "Your household tax details for the year.",
   "A review of the whole plan before anything is applied.",
@@ -175,7 +142,7 @@ export default function AnnualSetup() {
   const record = records.find((r) => r.target_year === targetYear) ?? null;
   const step = clampStep(params.get("step") ?? record?.current_step ?? 1);
 
-  const draft = useMemo<AnnualSetupDraft>(() => {
+  const baseDraft = useMemo<AnnualSetupDraft>(() => {
     const ts: any = taxSettings ?? {};
     const fresh = prefillAnnualSetupDraft({
       targetYear,
@@ -195,6 +162,11 @@ export default function AnnualSetup() {
     if (!saved || !Array.isArray((saved as any).sources)) return fresh;
     return reconcileDraftWithSchedules(normalizeAnnualSetupDraft(saved, fresh), fresh);
   }, [targetYear, streams, companies, taxSettings, record]);
+
+  // Edits live in the draft only; saved companies, schedules and paychecks are never written here.
+  const [edited, setEdited] = useState<AnnualSetupDraft | null>(null);
+  useEffect(() => { setEdited(null); }, [targetYear]);
+  const draft = edited && edited.targetYear === targetYear ? edited : baseDraft;
 
   const goTo = (next: number) =>
     setParams((prev) => {
@@ -293,11 +265,17 @@ export default function AnnualSetup() {
 
       <div className="flex gap-3 rounded-lg border border-border p-3 text-sm text-muted-foreground">
         <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-        <p>These details are filled in from what you already have. Editing them here is coming soon; for now, changes are made in Settings and the Income Planner.</p>
+        <p>
+          {step <= 2
+            ? "These details are filled in from what you already have. Changes you make here stay in this setup; your current income, paychecks and settings are not changed."
+            : "These details are filled in from what you already have. Editing this page is coming soon."}
+        </p>
       </div>
 
       <section className="space-y-3">
-        <StepBody step={step} draft={draft} />
+        {step === 1 && <CompaniesStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} />}
+        {step === 2 && <IncomeStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} />}
+        {step > 2 && <StepBody step={step} draft={draft} />}
       </section>
 
       <footer className="flex flex-col-reverse gap-2 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
