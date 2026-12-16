@@ -126,6 +126,12 @@ export interface SetupSource {
    * never changes an amount; a deduction stops only through a dated change.
    */
   shownDeductions?: SetupBenefitField[];
+  /**
+   * Employee retirement entered as a percent of gross pay. When set, the
+   * amount each paycheck follows the gross pay planned on page 2; null or
+   * absent = the dollar amount in `fields.retirement`.
+   */
+  retirementPercent?: number | null;
 }
 
 export interface SetupNewCompany { id: string; name: string; companyType: FilingType; employeeRole: SetupTaxpayer }
@@ -164,7 +170,7 @@ export interface SetupPlannedPayment {
   amount: number;
 }
 
-export interface SetupDeferralAdjustment { sourceKey: string; effectiveDate: string; perPaycheck: number }
+export interface SetupDeferralAdjustment { sourceKey: string; effectiveDate: string; perPaycheck: number; id?: string }
 
 export interface AnnualSetupDraft {
   version: number;
@@ -548,6 +554,8 @@ export interface SetupPaycheckPreview {
   /** Other pre-tax including pre-tax dental and vision (the schedule's Other Pre-Tax total). */
   preTaxTotal: number;
   postTax: number;
+  /** Plan classification of `retirement` (after a percent election is applied). */
+  retirementKinds: Partial<Record<RetirementKind, number>>;
   /** Wages subject to federal income tax this period. */
   federalTaxableWages: number;
   ficaWages: number;
@@ -558,6 +566,44 @@ export interface SetupPaycheckPreview {
    * adds it per pay date, so the staged schedule stores the total without it.
    */
   automaticFsa: number;
+}
+
+const kindTotal = (kinds: Partial<Record<RetirementKind, number>> | null | undefined) =>
+  Object.values(kinds ?? {}).reduce((s, v) => s + pos(v), 0);
+
+/** Classified amounts rescaled to a new total, keeping each plan's share. Unclassified stays unclassified. */
+function scaleRetirementKinds(kinds: Partial<Record<RetirementKind, number>> | null | undefined, total: number): Partial<Record<RetirementKind, number>> {
+  const keys = Object.keys(kinds ?? {}) as RetirementKind[];
+  const classified = kindTotal(kinds);
+  if (classified <= 0) return { ...(kinds ?? {}) };
+  const out: Partial<Record<RetirementKind, number>> = {};
+  let left = cents(total);
+  keys.forEach((k, i) => {
+    const v = i === keys.length - 1 ? left : Math.min(left, cents(total * pos(kinds![k]) / classified));
+    out[k] = cents(Math.max(0, v));
+    left = cents(left - out[k]!);
+  });
+  return out;
+}
+
+/**
+ * The employee retirement amount of one paycheck and its plan classification.
+ * A percent election follows the gross pay; a dollar election is used as
+ * entered. Nothing is capped at an annual limit here or anywhere else.
+ */
+export function resolveSetupRetirement(source: Pick<SetupSource, "fields" | "retirementKinds" | "retirementPercent">, gross: number): {
+  total: number; kinds: Partial<Record<RetirementKind, number>>;
+} {
+  const pct = source.retirementPercent;
+  if (pct == null || !Number.isFinite(Number(pct))) return { total: pos(source.fields.retirement), kinds: source.retirementKinds ?? {} };
+  const total = cents(pos(gross) * pos(pct) / 100);
+  return { total, kinds: scaleRetirementKinds(source.retirementKinds, total) };
+}
+
+/** The source with a new dollar retirement amount each paycheck; plan shares are kept. */
+export function withSetupRetirementTotal(source: SetupSource, amount: number): SetupSource {
+  const total = cents(pos(amount));
+  return { ...source, retirementPercent: null, retirementKinds: scaleRetirementKinds(source.retirementKinds, total), fields: { ...source.fields, retirement: total } };
 }
 
 /** The employer's own dated FSA amounts for a pay date (W-2 only). Field visibility plays no part. */
@@ -585,7 +631,8 @@ export function resolveSetupPaycheck(
   const fsa = isW2 ? cents(fsaTotal(source.fsa ?? {}) + automaticFsa) : 0;
   const preTaxTotal = cents(pos(f.otherPreTax) + dvPre + fsa);
   const postTax = cents(pos(f.postTax) + (f.dentalVisionPretax ? 0 : pos(f.dental) + pos(f.vision)));
-  const split = splitEmployeeDeferral(f.retirement, { ret: source.retirementKinds });
+  const ret = resolveSetupRetirement(source, gross);
+  const split = splitEmployeeDeferral(ret.total, { ret: ret.kinds });
   const traditional = split.sharedTraditional + split.gov457Traditional;
   const healthPre = isW2 && source.healthcarePretax ? pos(f.healthcare) : 0;
   const federalTaxableWages = cents(Math.max(0, gross - (isW2 ? traditional + preTaxTotal + pos(f.hsa) + healthPre : 0)));
@@ -605,13 +652,13 @@ export function resolveSetupPaycheck(
   const socialSecurity = isW2 ? cents(ficaWages * EMPLOYEE_SOCIAL_SECURITY_RATE) : 0;
   const medicare = isW2 ? cents(ficaWages * REGULAR_MEDICARE_TAX_RATE) : 0;
   const state = pos(f.state.amount);
-  const net = cents(Math.max(0, gross - federal - state - socialSecurity - medicare - pos(f.retirement) - preTaxTotal - pos(f.healthcare) - pos(f.hsa) - postTax));
+  const net = cents(Math.max(0, gross - federal - state - socialSecurity - medicare - ret.total - preTaxTotal - pos(f.healthcare) - pos(f.hsa) - postTax));
   return {
     gross,
     payDatesInYear: source.payFrequency === "single" || source.payFrequency === "irregular" ? null : fullYearPayDates(schedule, taxYear).length,
     federal: cents(federal), federalProvenance, federalEstimateMissing,
     state, socialSecurity, medicare,
-    retirement: pos(f.retirement), employerRetirement: pos(f.employerRetirement),
+    retirement: ret.total, retirementKinds: ret.kinds, employerRetirement: pos(f.employerRetirement),
     healthcare: pos(f.healthcare), hsa: pos(f.hsa), preTaxTotal, postTax, federalTaxableWages, ficaWages, net, automaticFsa,
   };
 }
@@ -665,10 +712,15 @@ export function approvedFieldPreferences(source: SetupSource): Record<string, bo
 
 const fsaKindOf = (field: SetupBenefitField): FsaKind | null => (field.startsWith("fsa_") ? (field.slice(4) as FsaKind) : null);
 
+/** A dated change of one recurring amount: a benefit, or the employee retirement contribution. */
+type DatedSetupChange = Omit<SetupBenefitChange, "field"> & { field: SetupBenefitField | "retirement" };
+const changeLabel = (field: DatedSetupChange["field"]) => (field === "retirement" ? "Retirement contribution" : BENEFIT_LABEL[field] ?? "Benefit");
+
 /** The source as it stands once these benefit amounts apply. Nothing else changes. */
-export function applyBenefitChanges(source: SetupSource, changes: ReadonlyArray<SetupBenefitChange>): SetupSource {
+export function applyBenefitChanges(source: SetupSource, changes: ReadonlyArray<DatedSetupChange>): SetupSource {
   let next = source;
   for (const c of changes) {
+    if (c.field === "retirement") { next = withSetupRetirementTotal(next, c.amount); continue; }
     const kind = fsaKindOf(c.field);
     next = kind
       ? { ...next, fsa: { ...(next.fsa ?? {}), [kind]: pos(c.amount) } }
@@ -678,9 +730,9 @@ export function applyBenefitChanges(source: SetupSource, changes: ReadonlyArray<
 }
 
 /** Benefit changes of one source grouped by start date, earliest first. */
-function benefitChangeGroups(source: SetupSource): Array<{ date: string; changes: SetupBenefitChange[] }> {
-  const byDate = new Map<string, SetupBenefitChange[]>();
-  for (const c of source.benefitChanges ?? []) byDate.set(c.effectiveDate, [...(byDate.get(c.effectiveDate) ?? []), c]);
+function benefitChangeGroups(source: SetupSource, extra: ReadonlyArray<DatedSetupChange> = []): Array<{ date: string; changes: DatedSetupChange[] }> {
+  const byDate = new Map<string, DatedSetupChange[]>();
+  for (const c of [...(source.benefitChanges ?? []), ...extra]) byDate.set(c.effectiveDate, [...(byDate.get(c.effectiveDate) ?? []), c]);
   return [...byDate.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, changes]) => ({ date, changes }));
 }
 
@@ -720,7 +772,7 @@ function streamFieldsFor(source: SetupSource, p: SetupPaycheckPreview, startDate
     forecast_expense_per_period: source.incomeType === "1099" || source.incomeType === "k1" ? pos(f.expensePerPeriod) : 0,
     notes: withPayrollDetail(isW2 && source.fsa ? plannerFsaNotes(baseNotes, { ...readPlannerFsa(baseNotes), ...source.fsa }) : baseNotes, {
       dental: f.dental, vision: f.vision, dentalVisionPretax: f.dentalVisionPretax, postTax: f.postTax,
-      ret: source.retirementKinds,
+      ret: p.retirementKinds,
     }),
   };
 }
@@ -856,9 +908,13 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
     // earlier paychecks keep the earlier amount (same rule as a pay change).
     let current = src;
     const firstSegment = segment;
-    for (const group of benefitChangeGroups(src)) {
+    // Contribution changes the user accepted on page 3 are dated changes like any other.
+    const deferralChanges: DatedSetupChange[] = draft.deferralAdjustments
+      .filter((a) => a.sourceKey === src.key && isDate(a.effectiveDate))
+      .map((a) => ({ id: a.id || newSetupId(), field: "retirement", effectiveDate: a.effectiveDate, amount: pos(a.perPaycheck) }));
+    for (const group of benefitChangeGroups(src, deferralChanges)) {
       const id = group.changes[0].id;
-      const what = group.changes.map((c) => BENEFIT_LABEL[c.field] ?? "Benefit").join(", ");
+      const what = group.changes.map((c) => changeLabel(c.field)).join(", ");
       if (group.date <= String(segment.start_date)) {
         // Effective on or before this schedule's first pay date (January 1 with a
         // first paycheck later in January): the schedule starts with the new

@@ -1,6 +1,6 @@
 /**
- * Annual Financial Setup wizard. Pages 1 and 2 are editable (draft only);
- * pages 3 to 5 are read-only for now. Five steps over the saved
+ * Annual Financial Setup wizard. Pages 1 to 4 are editable (draft only);
+ * page 5 is read-only for now. Five steps over the saved
  * draft model in src/lib/annualSetup.ts. Progress is saved to the setup
  * record's draft columns; active companies, schedules, paychecks and tax
  * settings are never changed here. Separate from first-time onboarding.
@@ -21,26 +21,16 @@ import {
   reconcileDraftWithSchedules,
   resolveAnnualSetupTarget,
   type AnnualSetupDraft,
-  type SetupSource,
 } from "@/lib/annualSetup";
 import { getTodayLocalDateString } from "@/lib/localDate";
 import { CompaniesStep } from "@/components/annual-setup/CompaniesStep";
 import { IncomeStep } from "@/components/annual-setup/IncomeStep";
+import { RetirementStep } from "@/components/annual-setup/RetirementStep";
+import { TaxProfileStep } from "@/components/annual-setup/TaxProfileStep";
 
 const TOTAL = ANNUAL_SETUP_STEPS.length;
 const STEP_TITLES = ANNUAL_SETUP_STEPS.map((s) => s.replace(" and ", " & "));
-const money = (v: number) => (Number(v) || 0).toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 const clampStep = (v: unknown) => Math.min(TOTAL, Math.max(1, Math.round(Number(v)) || 1));
-
-const INCOME_TYPE_LABEL: Record<string, string> = { w2: "W-2 employer", "1099": "1099 business", k1: "K-1 business", other: "Other income" };
-const FILING_LABEL: Record<string, string> = {
-  single: "Single",
-  married_joint: "Married filing jointly",
-  married_filing_jointly: "Married filing jointly",
-  married_separate: "Married filing separately",
-  married_filing_separately: "Married filing separately",
-  head_of_household: "Head of household",
-};
 
 function Row({ label, value }: { label: string; value: string }) {
   return (
@@ -51,56 +41,8 @@ function Row({ label, value }: { label: string; value: string }) {
   );
 }
 
-function SourceCard({ source, children }: { source: SetupSource; children?: React.ReactNode }) {
-  return (
-    <div className="glass-card rounded-xl p-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h3 className="text-sm font-semibold text-card-foreground">{source.companyName || "Unnamed income"}</h3>
-        <span className="text-xs text-muted-foreground">
-          {INCOME_TYPE_LABEL[source.incomeType] ?? "Income"}{source.incomeType === "w2" && source.taxpayer === "spouse" ? " · Spouse" : ""}
-        </span>
-      </div>
-      {children && <div className="mt-2 divide-y divide-border">{children}</div>}
-    </div>
-  );
-}
-
-function Empty({ children }: { children: React.ReactNode }) {
-  return <p className="glass-card rounded-xl p-4 text-sm text-muted-foreground">{children}</p>;
-}
-
-function StepBody({ step, draft }: { step: number; draft: AnnualSetupDraft }) {
+function PlanStep({ draft }: { draft: AnnualSetupDraft }) {
   const paid = draft.sources.filter((s) => s.action !== "none");
-  if (step === 3) {
-    const w2 = paid.filter((s) => s.incomeType === "w2");
-    return w2.length === 0 ? (
-      <Empty>No paychecks with retirement contributions continue into {draft.targetYear} yet.</Empty>
-    ) : (
-      <>
-        {w2.map((s) => (
-          <SourceCard key={s.key} source={s}>
-            <Row label="Your contribution each paycheck" value={money(s.fields.retirement)} />
-            <Row label="Employer contribution each paycheck" value={money(s.fields.employerRetirement)} />
-          </SourceCard>
-        ))}
-      </>
-    );
-  }
-  if (step === 4) {
-    const p = draft.taxProfile;
-    return (
-      <div className="glass-card rounded-xl p-4">
-        <div className="divide-y divide-border">
-          <Row label="Filing status" value={FILING_LABEL[p.filingStatus] ?? p.filingStatus} />
-          <Row label="Qualifying children" value={String(p.qualifyingChildrenCount)} />
-          <Row label="Other dependents" value={String(p.otherDependentsCount)} />
-          <Row label="State of residence" value={p.stateOfResidence || "Not set"} />
-          <Row label="Deductions" value={p.deductionType === "itemized" ? `Itemized · ${money(p.itemizedDeductionAmount)}` : "Standard deduction"} />
-        </div>
-        <p className="mt-3 text-xs text-muted-foreground">{draft.taxProfileProvenance}</p>
-      </div>
-    );
-  }
   return (
     <div className="glass-card rounded-xl p-4">
       <div className="divide-y divide-border">
@@ -118,8 +60,8 @@ function StepBody({ step, draft }: { step: number; draft: AnnualSetupDraft }) {
 const STEP_INTRO = [
   "Choose what happens to each employer and business. Open one to change it.",
   "Review the pay planned for each one. Open one to change its paychecks, withholding or benefits.",
-  "The retirement contributions planned from each paycheck.",
-  "Your household tax details for the year.",
+  "Review what you and your employers contribute, against the yearly limits. Open one to change it.",
+  "Your household tax details and the income you expect outside paychecks.",
   "A review of the whole plan before anything is applied.",
 ];
 
@@ -266,7 +208,7 @@ export default function AnnualSetup() {
       <div className="flex gap-3 rounded-lg border border-border p-3 text-sm text-muted-foreground">
         <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
         <p>
-          {step <= 2
+          {step <= 4
             ? "These details are filled in from what you already have. Changes you make here stay in this setup; your current income, paychecks and settings are not changed."
             : "These details are filled in from what you already have. Editing this page is coming soon."}
         </p>
@@ -275,7 +217,9 @@ export default function AnnualSetup() {
       <section className="space-y-3">
         {step === 1 && <CompaniesStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} />}
         {step === 2 && <IncomeStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} />}
-        {step > 2 && <StepBody step={step} draft={draft} />}
+        {step === 3 && <RetirementStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} />}
+        {step === 4 && <TaxProfileStep draft={draft} onChange={setEdited} />}
+        {step > 4 && <PlanStep draft={draft} />}
       </section>
 
       <footer className="flex flex-col-reverse gap-2 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">

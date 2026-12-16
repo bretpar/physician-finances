@@ -14,23 +14,16 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { DateField } from "@/components/DateField";
-import { useCompanies } from "@/contexts/CompanyContext";
-import { useIncomeEntries } from "@/hooks/useIncome";
+import type { PreviewAmounts } from "@/lib/annualFinancialPreview";
 import {
-  employerRetirementReducesByStream, fsaConfigsByStream, generateYearScopedProjectedPaychecks, healthcarePretaxByStream,
-  usePlannerConversions, useProjectedBonuses, useProjectedStreams, useStreamOverrides,
-} from "@/hooks/useProjectedIncome";
-import { buildAnnualFinancialPreview, emptyPreviewAmounts, type PreviewAmounts } from "@/lib/annualFinancialPreview";
-import {
-  applyRepresentativePaycheck, k1CashRow, representativePaycheckCandidates, resolveSetupPaycheck, SETUP_BENEFIT_FIELDS, setupBenefitLabel,
-  setupEmployerFsa, stageAnnualSetup, type AnnualSetupDraft, type SetupBenefitField, type SetupCompany, type SetupIssue,
+  applyRepresentativePaycheck, representativePaycheckCandidates, resolveSetupPaycheck, SETUP_BENEFIT_FIELDS, setupBenefitLabel,
+  setupEmployerFsa, type AnnualSetupDraft, type SetupBenefitField, type SetupCompany, type SetupIssue,
   type SetupPaycheckPreview, type SetupSource,
 } from "@/lib/annualSetup";
 import {
   addSetupBenefitChange, addSetupDeductionField, endSetupDeduction, hideSetupDeductionField, removeSetupBenefitChange, setSetupFsa,
   setSetupMethod, setSetupSourceAction, updateSetupBenefitChange, updateSetupSource,
 } from "@/lib/annualSetupEdits";
-import { employerMatchFormulaByStream } from "@/lib/employerMatchPaycheck";
 import { normalizeFilingType, resolveAdvancedVisibility } from "@/lib/filingTypes";
 import { FSA_KINDS, FSA_LABELS, type FsaKind } from "@/lib/fsaDeductions";
 import type { PaycheckPlanMethod } from "@/lib/paycheckPlanMethods";
@@ -38,6 +31,7 @@ import type { W4FilingStatus } from "@/lib/federalWithholdingEstimate";
 import {
   Field, MoneyField, PreviewRow, SETUP_FREQUENCIES, SETUP_INCOME_TYPE_LABEL, setupFrequencyLabel, setupMoney, SourceSection,
 } from "./SetupFields";
+import { useStagedSetupYear } from "./useStagedSetupYear";
 
 const money2 = (v: number) => setupMoney(v, 2);
 const shortDate = (iso: string) =>
@@ -73,64 +67,9 @@ function visibilityFor(source: SetupSource, company: SetupCompany | null, draft:
 
 export function IncomeStep({ draft, companies, onChange }: Props) {
   const year = draft.targetYear;
-  const { closureLookup } = useCompanies();
-  const { data: streams } = useProjectedStreams();
-  const { data: bonuses } = useProjectedBonuses();
-  const { data: overrides } = useStreamOverrides();
-  const { data: conversions } = usePlannerConversions();
-  const { data: incomeEntries } = useIncomeEntries();
-
   const companyById = useMemo(() => new Map(companies.map((c) => [c.id, c] as const)), [companies]);
-
   // Staged copy of the plan (saved schedules are never changed) and its year, priced once.
-  const staged = useMemo(() => {
-    const lastRecordedDateByStream: Record<string, string | undefined> = {};
-    for (const c of conversions ?? []) {
-      if (!c.stream_id || c.bonus_event_id || (!c.income_entry_id && !c.transaction_id)) continue;
-      if (!lastRecordedDateByStream[c.stream_id] || c.occurrence_date > lastRecordedDateByStream[c.stream_id]!) lastRecordedDateByStream[c.stream_id] = c.occurrence_date;
-    }
-    return stageAnnualSetup(draft, { streams: streams ?? [], bonuses: bonuses ?? [], companies, lastRecordedDateByStream });
-  }, [draft, streams, bonuses, companies, conversions]);
-
-  const yearByStream = useMemo(() => {
-    const out = new Map<string, PreviewAmounts>();
-    try {
-      const sc = staged.companies as any[];
-      const paychecks = generateYearScopedProjectedPaychecks(
-        staged.streams, staged.bonuses, (incomeEntries ?? []) as any, overrides ?? [], (conversions ?? []) as any, [],
-        employerRetirementReducesByStream(staged.streams, sc), closureLookup, employerMatchFormulaByStream(staged.streams, sc),
-        fsaConfigsByStream(staged.streams, sc), year, healthcarePretaxByStream(staged.streams, sc), sc,
-      );
-      const preview = buildAnnualFinancialPreview({
-        taxYear: year, filingStatus: (draft.taxProfile.filingStatus || "single") as any, paychecks, streams: staged.streams, companies: sc,
-        incomeEntries: (incomeEntries ?? []) as any, conversions: (conversions ?? []) as any,
-      });
-      const sourceByStream = new Map<string, SetupSource>();
-      for (const s of draft.sources) for (const id of staged.streamIdsBySource[s.key] ?? []) sourceByStream.set(id, s);
-      for (const raw of preview.paychecks) {
-        // K-1: cash follows the distribution; the taxable allocation is untouched.
-        const row = k1CashRow(raw, sourceByStream.get(raw.streamId));
-        const sum = out.get(row.streamId) ?? emptyPreviewAmounts();
-        for (const k of Object.keys(sum) as Array<keyof PreviewAmounts>) sum[k] = Math.round((sum[k] + (Number(row[k]) || 0)) * 100) / 100;
-        out.set(row.streamId, sum);
-      }
-    } catch {
-      // The year preview is informational; the per-paycheck figures above it still show.
-    }
-    return out;
-  }, [staged, incomeEntries, overrides, conversions, closureLookup, year, draft.taxProfile.filingStatus]);
-
-  const yearFor = (source: SetupSource): PreviewAmounts | null => {
-    const ids = staged.streamIdsBySource[source.key] ?? [];
-    let total: PreviewAmounts | null = null;
-    for (const id of ids) {
-      const row = yearByStream.get(id);
-      if (!row) continue;
-      total = total ?? emptyPreviewAmounts();
-      for (const k of Object.keys(total) as Array<keyof PreviewAmounts>) total[k] = Math.round((total[k] + row[k]) * 100) / 100;
-    }
-    return total;
-  };
+  const { staged, yearFor, incomeEntries } = useStagedSetupYear(draft, companies);
 
   const shown = draft.sources.filter((s) => s.action !== "none");
   if (shown.length === 0) {
@@ -150,7 +89,7 @@ export function IncomeStep({ draft, companies, onChange }: Props) {
           issues={staged.issues.filter((i) => i.sourceKey === s.key)}
           yearTotals={yearFor(s)}
           stagedPaycheck={staged.paychecks[s.key] ?? null}
-          incomeEntries={(incomeEntries ?? []) as any[]}
+          incomeEntries={incomeEntries}
           onSource={(patch) => onChange(updateSetupSource(draft, s.key, patch))}
           onStartChange={() => onChange(setSetupSourceAction(draft, s.key, "modify"))}
         />

@@ -5,10 +5,11 @@
  * plan only by `stageAnnualSetup`.
  */
 import {
-  newSetupId, newSetupSource, resolveSetupPaycheck,
+  newSetupId, newSetupSource, resolveSetupPaycheck, resolveSetupRetirement, withSetupRetirementTotal,
   type AnnualSetupDraft, type SetupAction, type SetupBenefitChange, type SetupBenefitField,
-  type SetupCompany, type SetupSource, type SetupTaxpayer,
+  type SetupCompany, type SetupForecastIncome, type SetupOneTimeEvent, type SetupSource, type SetupTaxpayer, type SetupTaxProfile,
 } from "./annualSetup";
+import type { RetirementKind } from "./payrollDetail";
 import type { FilingType } from "./filingTypes";
 import type { FsaKind } from "./fsaDeductions";
 import type { PaycheckPlanMethod } from "./paycheckPlanMethods";
@@ -126,4 +127,117 @@ export function endSetupDeduction(source: SetupSource, field: SetupBenefitField,
 
 export function removeSetupBenefitChange(source: SetupSource, id: string): SetupSource {
   return { ...source, benefitChanges: (source.benefitChanges ?? []).filter((c) => c.id !== id) };
+}
+
+/* ───────────── Page 3: retirement elections (draft only) ───────────── */
+
+const money = (v: unknown) => Math.round(Math.max(0, Number(v) || 0) * 100) / 100;
+const kindSum = (kinds: Partial<Record<RetirementKind, number>>) => money(Object.values(kinds).reduce((s, v) => s + money(v), 0));
+
+/** Dollar election each paycheck. Plan shares are kept. Never capped at an annual limit. */
+export const setSetupRetirementAmount = (source: SetupSource, amount: number): SetupSource => withSetupRetirementTotal(source, amount);
+
+/**
+ * Percent-of-pay election (null returns to the dollar amount it currently
+ * works out to). The amount then follows the gross pay planned on page 2.
+ */
+export function setSetupRetirementPercent(source: SetupSource, percent: number | null, taxYear: number): SetupSource {
+  if (percent == null) {
+    const now = resolveSetupRetirement(source, resolveSetupPaycheck(source, taxYear).gross);
+    return { ...source, retirementPercent: null, retirementKinds: now.kinds, fields: { ...source.fields, retirement: now.total } };
+  }
+  return { ...source, retirementPercent: Math.min(100, Math.max(0, Number(percent) || 0)) };
+}
+
+/** Amount going to one plan and tax treatment. The paycheck total becomes the sum of the classified amounts. */
+export function setSetupRetirementKindAmount(source: SetupSource, kind: RetirementKind, amount: number): SetupSource {
+  const kinds = { ...(source.retirementKinds ?? {}), [kind]: money(amount) };
+  return { ...source, retirementPercent: null, retirementKinds: kinds, retirementConfirmed: true, fields: { ...source.fields, retirement: kindSum(kinds) } };
+}
+
+/**
+ * Reclassify money: `from` null classifies an amount that had no plan yet;
+ * otherwise the amount moves to the other plan or treatment. The total does not change.
+ */
+export function changeSetupRetirementKind(source: SetupSource, from: RetirementKind | null, to: RetirementKind): SetupSource {
+  const kinds = { ...(source.retirementKinds ?? {}) };
+  if (from === to) return source;
+  if (from == null) {
+    const unclassified = money(money(source.fields.retirement) - kindSum(kinds));
+    kinds[to] = money(money(kinds[to]) + unclassified);
+  } else {
+    kinds[to] = money(money(kinds[to]) + money(kinds[from]));
+    delete kinds[from];
+  }
+  return { ...source, retirementKinds: kinds, retirementConfirmed: true };
+}
+
+/** Add a plan row (starts at $0). */
+export function addSetupRetirementKind(source: SetupSource, kind: RetirementKind): SetupSource {
+  if (source.retirementKinds?.[kind] != null) return source;
+  return { ...source, retirementKinds: { ...(source.retirementKinds ?? {}), [kind]: 0 }, retirementConfirmed: true };
+}
+
+/** Stop contributing to one plan: its amount leaves the paycheck total. */
+export function removeSetupRetirementKind(source: SetupSource, kind: RetirementKind): SetupSource {
+  const kinds = { ...(source.retirementKinds ?? {}) };
+  const removed = money(kinds[kind]);
+  delete kinds[kind];
+  if (source.retirementPercent != null) return { ...source, retirementKinds: kinds };
+  return { ...source, retirementKinds: kinds, fields: { ...source.fields, retirement: money(money(source.fields.retirement) - removed) } };
+}
+
+/**
+ * Accept a suggested contribution change for future paychecks of one source.
+ * It is a dated change inside the draft: paychecks before the date keep the
+ * saved election. A source that was continuing unchanged becomes a change.
+ */
+export function applySetupDeferralAdjustment(draft: AnnualSetupDraft, sourceKey: string, effectiveDate: string, perPaycheck: number): AnnualSetupDraft {
+  const source = draft.sources.find((s) => s.key === sourceKey);
+  if (!source || source.action === "none" || source.action === "end") return draft;
+  const next = source.action === "unchanged" ? setSetupSourceAction(draft, sourceKey, "modify") : draft;
+  return {
+    ...next,
+    deferralAdjustments: [
+      ...next.deferralAdjustments.filter((a) => a.sourceKey !== sourceKey),
+      { id: newSetupId(), sourceKey, effectiveDate, perPaycheck: money(perPaycheck) },
+    ],
+  };
+}
+
+export function removeSetupDeferralAdjustment(draft: AnnualSetupDraft, sourceKey: string): AnnualSetupDraft {
+  return { ...draft, deferralAdjustments: draft.deferralAdjustments.filter((a) => a.sourceKey !== sourceKey) };
+}
+
+/* ───────── Page 4: tax profile and anticipated income (draft only) ───────── */
+
+/** Year-specific tax profile. The saved Tax Profile in Settings is not changed. */
+export function updateSetupTaxProfile(draft: AnnualSetupDraft, patch: Partial<SetupTaxProfile>): AnnualSetupDraft {
+  return { ...draft, taxProfile: { ...draft.taxProfile, ...patch }, taxProfileProvenance: `Reviewed for ${draft.targetYear} in this setup. Your saved Tax Profile is not changed.` };
+}
+
+/** Recurring anticipated income for the year. Forecast only: recorded transactions are never edited. */
+export function updateSetupForecastIncome(draft: AnnualSetupDraft, patch: Partial<Omit<SetupForecastIncome, "oneTimeEvents">>): AnnualSetupDraft {
+  const clean = Object.fromEntries(Object.entries(patch).map(([k, v]) => [k, money(v)]));
+  return { ...draft, forecastIncome: { ...draft.forecastIncome, ...clean } };
+}
+
+/** A one-time anticipated event (a sale, a bonus outside payroll), kept apart from recurring income. */
+export function addSetupOneTimeEvent(draft: AnnualSetupDraft, event?: Partial<Omit<SetupOneTimeEvent, "id">>): AnnualSetupDraft {
+  const row: SetupOneTimeEvent = { id: newSetupId(), label: event?.label ?? "", date: event?.date ?? "", amount: money(event?.amount), treatment: event?.treatment === "long_term" ? "long_term" : "ordinary" };
+  return { ...draft, forecastIncome: { ...draft.forecastIncome, oneTimeEvents: [...(draft.forecastIncome.oneTimeEvents ?? []), row] } };
+}
+
+export function updateSetupOneTimeEvent(draft: AnnualSetupDraft, id: string, patch: Partial<Omit<SetupOneTimeEvent, "id">>): AnnualSetupDraft {
+  return {
+    ...draft,
+    forecastIncome: {
+      ...draft.forecastIncome,
+      oneTimeEvents: (draft.forecastIncome.oneTimeEvents ?? []).map((e) => (e.id === id ? { ...e, ...patch, ...(patch.amount != null ? { amount: money(patch.amount) } : {}) } : e)),
+    },
+  };
+}
+
+export function removeSetupOneTimeEvent(draft: AnnualSetupDraft, id: string): AnnualSetupDraft {
+  return { ...draft, forecastIncome: { ...draft.forecastIncome, oneTimeEvents: (draft.forecastIncome.oneTimeEvents ?? []).filter((e) => e.id !== id) } };
 }
