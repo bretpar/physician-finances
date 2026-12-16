@@ -2,7 +2,7 @@ import { useFinancialYear } from "@/lib/financialYearStore";
 import { isInTaxYear } from "@/lib/taxYearScope";
 import { paycheckFormulaForCompany, plannerEmployerNotes, resolvePaycheckEmployerAmount, type EmployerAmountMode } from "@/lib/employerMatchPaycheck";
 import { FSA_COLUMN, FSA_KINDS, FSA_LABELS, refreshFsaDefaults, fsaTotal, readFsaConfigs, type FsaKind } from "@/lib/fsaDeductions";
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import type { CoverageStatus } from "@/lib/catchUpRecommendation";
 
 import { Plus, Pencil, Trash2, Wallet, ChevronDown, ChevronRight, Paperclip, Link2, Info, X } from "lucide-react";
@@ -75,8 +75,8 @@ import {
 } from "@/lib/transactionDetailPresentation";
 import { isW2FilingType } from "@/lib/filingTypes";
 import { getTotalFederalPaid, getCanonicalTotalFederalPayrollTaxes, getFederalIncomeTaxWithheld } from "@/lib/federalWithholding";
-import { computeEstimatedNet } from "@/lib/estimatedNet";
 import { postTaxTotal, readPayrollDetail } from "@/lib/payrollDetail";
+import { buildPaycheckMoneyPayload, hydratePaycheckClassified, paycheckCalculatedNet, paycheckTraditionalRetirement, type PaycheckMoneyContext } from "@/lib/personalPaycheckPayload";
 import { calculatePaycheckProfileSavings } from "@/lib/paycheckProfileSavings";
 import { buildReminderComparison } from "@/lib/incomeRecommendationSurface";
 import { buildPersonalPreviewInput, buildPersonalSaveInput, recommendationDisplayCents } from "@/lib/personalIncomeRecommendationAdapters";
@@ -152,6 +152,10 @@ interface FormState {
   medicare_withholding: string;
   total_federal_payroll_taxes: string;
   retirement_pretax: string;
+  retirement_roth: string;
+  mandatory_pension: string;
+  employer_db_pension: string;
+  after_tax_deductions: string;
   deductions_pre_tax: string;
   fsa_health: string;
   fsa_dependent_care: string;
@@ -182,6 +186,10 @@ const emptyForm: FormState = {
   medicare_withholding: "",
   total_federal_payroll_taxes: "",
   retirement_pretax: "",
+  retirement_roth: "",
+  mandatory_pension: "",
+  employer_db_pension: "",
+  after_tax_deductions: "",
   deductions_pre_tax: "",
   fsa_health: "",
   fsa_dependent_care: "",
@@ -432,13 +440,6 @@ export default function PersonalIncome() {
     () => paycheckFormulaForCompany(form.source_id ? companies.find((c) => c.id === form.source_id) : null),
     [form.source_id, companies],
   );
-  useEffect(() => {
-    if (employerMode !== "auto" || !employerFormula) return;
-    setForm((prev) => {
-      const next = resolvePaycheckEmployerAmount({ mode: "auto", current: prev.employer_retirement_contribution, formula: employerFormula, gross: num(prev.gross_amount), employeeDeferral: num(prev.retirement_pretax) });
-      return next === prev.employer_retirement_contribution ? prev : { ...prev, employer_retirement_contribution: next };
-    });
-  }, [employerMode, employerFormula, form.gross_amount, form.retirement_pretax]);
 
   /**
    * Resolve which advanced fields to render. Driven by the selected company's
@@ -446,24 +447,48 @@ export default function PersonalIncome() {
    * (e.g. non-W2 personal entries don't show the source picker), fall back to
    * the filing-type defaults derived from the UI income type.
    */
-  const visibleFields = useMemo<Record<ToggleKey, boolean>>(() => {
-    const company = form.source_id
-      ? companies.find((c) => c.id === form.source_id)
-      : undefined;
+  const visibilityFor = (sourceId: string | null | undefined, incomeType: string): Record<ToggleKey, boolean> => {
+    const company = sourceId ? companies.find((c) => c.id === sourceId) : undefined;
     // Map UI income type → filing type. W-2 personal income → "w2" filing type.
-    const filingType = normalizeFilingType(
-      isW2Type(form.income_type) ? "w2" : form.income_type,
-    );
+    const filingType = normalizeFilingType(isW2Type(incomeType) ? "w2" : incomeType);
     return resolveAdvancedVisibility(filingType, company?.advancedFieldVisibility);
-  }, [companies, form.source_id, form.income_type]);
+  };
+  const visibleFields = useMemo<Record<ToggleKey, boolean>>(
+    () => visibilityFor(form.source_id, form.income_type),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [companies, form.source_id, form.income_type],
+  );
 
   const showField = (key: ToggleKey) => !!visibleFields[key];
 
-  // Employer contribution fields are opt-in per company. Backward compatibility:
-  // if an existing entry already carries an employer amount, keep the field
-  // visible so historical data is never hidden or orphaned.
-  const showEmployerRetirement =
-    showField("employer_retirement_contribution") || !!employerFormula || num(form.employer_retirement_contribution) > 0;
+  // Roth field shown: the form holds traditional and Roth apart. Hidden: the
+  // employee field is the whole amount and the saved Roth part is carried.
+  const rothVisible = !!visibleFields.roth_retirement;
+  const rothVisibleRef = useRef(rothVisible);
+  useEffect(() => {
+    if (rothVisibleRef.current === rothVisible) return;
+    rothVisibleRef.current = rothVisible;
+    setForm((prev) => {
+      const roth = num(prev.retirement_roth);
+      if (roth <= 0) return prev;
+      const current = num(prev.retirement_pretax);
+      return { ...prev, retirement_pretax: String(Math.round((rothVisible ? Math.max(0, current - roth) : current + roth) * 100) / 100) };
+    });
+  }, [rothVisible]);
+
+  useEffect(() => {
+    if (employerMode !== "auto" || !employerFormula) return;
+    setForm((prev) => {
+      const employeeDeferral = num(prev.retirement_pretax) + (rothVisible ? num(prev.retirement_roth) : 0);
+      const next = resolvePaycheckEmployerAmount({ mode: "auto", current: prev.employer_retirement_contribution, formula: employerFormula, gross: num(prev.gross_amount), employeeDeferral });
+      return next === prev.employer_retirement_contribution ? prev : { ...prev, employer_retirement_contribution: next };
+    });
+  }, [employerMode, employerFormula, form.gross_amount, form.retirement_pretax, form.retirement_roth, rothVisible]);
+
+  // Employer contribution fields are opt-in per company. A field the
+  // employer's Settings hide stays hidden even with a saved amount or a match
+  // formula; its amount is kept and still counts.
+  const showEmployerRetirement = showField("employer_retirement_contribution");
   const acceptingEmployerEstimate = isW2Type(form.income_type) && employerMode === "auto" && !!employerFormula && num(form.employer_retirement_contribution) > 0;
   const showEmployerHsa =
     showField("employer_hsa_contribution");
@@ -479,6 +504,21 @@ export default function PersonalIncome() {
     );
     return resolveEmployerPaycheckReduction(filingType, company?.advancedFieldVisibility);
   }, [companies, form.source_id, form.income_type]);
+
+  // The saved row being edited: its detail tag and employee retirement total
+  // are the base the classified fields are saved over.
+  const [savedMoney, setSavedMoney] = useState<{ notes: string | null; retirement: number }>({ notes: null, retirement: 0 });
+  const moneyCtx = useMemo<PaycheckMoneyContext>(() => ({
+    stateIncomeTaxEnabled,
+    rothVisible,
+    employerReduces: employerReducesPaycheck,
+    savedNotes: savedMoney.notes,
+    savedRetirement: savedMoney.retirement,
+  }), [stateIncomeTaxEnabled, rothVisible, employerReducesPaycheck, savedMoney]);
+  // Traditional elective deferrals only: Roth and after-tax pension money
+  // never lower taxable wages or the paycheck recommendation.
+  const traditionalRetirement = useMemo(() => paycheckTraditionalRetirement(form, moneyCtx), [form, moneyCtx]);
+  const recommendationForm = useMemo(() => ({ ...form, retirement_pretax: String(traditionalRetirement) }), [form, traditionalRetirement]);
 
   // CANONICAL withholding total — sourced from the unified tax engine so this
   // matches Tax Overview and the Withholding Guide exactly. Do NOT re-aggregate
@@ -559,7 +599,7 @@ export default function PersonalIncome() {
   const baseRecommendation = useMemo(() => {
     if (grossAmount <= 0) return null;
     return getWithholdingRec({
-      ...buildPersonalPreviewInput(form, {
+      ...buildPersonalPreviewInput(recommendationForm, {
         totalFederalPayrollTaxes: getCanonicalTotalFederalPayrollTaxes({
           total_federal_payroll_taxes: form.total_federal_payroll_taxes,
           federal_withholding: num(form.federal_withholding),
@@ -572,7 +612,7 @@ export default function PersonalIncome() {
       // The edited row is excluded from the estimate, so it is not "already included".
       alreadyIncludedInEstimate: false,
     });
-  }, [grossAmount, form.income_type, form.total_federal_payroll_taxes, form.federal_withholding, form.ss_withholding, form.medicare_withholding, form.state_withholding, form.retirement_pretax, form.deductions_pre_tax, form.fsa_health, form.fsa_dependent_care, form.fsa_limited_purpose, form.healthcare_deduction, form.hsa_contribution, stateIncomeTaxEnabled, getWithholdingRec, isEditing, entryIsFutureOpportunity]);
+  }, [grossAmount, form.income_type, form.total_federal_payroll_taxes, form.federal_withholding, form.ss_withholding, form.medicare_withholding, form.state_withholding, traditionalRetirement, form.deductions_pre_tax, form.fsa_health, form.fsa_dependent_care, form.fsa_limited_purpose, form.healthcare_deduction, form.hsa_contribution, stateIncomeTaxEnabled, getWithholdingRec, isEditing, entryIsFutureOpportunity]);
 
   // ── Per-paycheck profile-based savings guide ────────────────────────────
   // Simple paycheck-only calculation: uses the user's selected tax profile
@@ -604,7 +644,7 @@ export default function PersonalIncome() {
 
     // 2. Eligible pre-tax deductions for this paycheck.
     const eligibleDeductions =
-      num(form.retirement_pretax) +
+      traditionalRetirement +
       num(form.deductions_pre_tax) + fsaFormTotal(form) +
       num(form.healthcare_deduction) +
       num(form.hsa_contribution);
@@ -689,7 +729,7 @@ export default function PersonalIncome() {
   }, [
     grossAmount,
     form.income_type,
-    form.retirement_pretax,
+    traditionalRetirement,
     form.healthcare_deduction,
     form.deductions_pre_tax,
     form.fsa_health, form.fsa_dependent_care, form.fsa_limited_purpose,
@@ -742,6 +782,7 @@ export default function PersonalIncome() {
 
   function openAdd() {
     setForm(emptyForm);
+    setSavedMoney({ notes: null, retirement: 0 });
     setFsaDirty({});
     setEmployerMode("auto");
     setEditingId(null);
@@ -760,6 +801,9 @@ export default function PersonalIncome() {
       return;
     }
     const uiType = hydrateIncomeType(entry);
+    const entryRothVisible = !!visibilityFor((entry as any).source_id ?? null, uiType).roth_retirement;
+    rothVisibleRef.current = entryRothVisible;
+    setSavedMoney({ notes: entry.notes ?? null, retirement: Number(entry.retirement_401k) || 0 });
     setForm({
       date: entry.income_date,
       title: entry.name,
@@ -775,7 +819,7 @@ export default function PersonalIncome() {
       // Canonical Total Federal Payroll Taxes (shared wrapper handles
       // taxes_withheld → split-fields fallback for legacy rows).
       total_federal_payroll_taxes: String(getCanonicalTotalFederalPayrollTaxes(entry as any)),
-      retirement_pretax: String(entry.retirement_401k),
+      ...hydratePaycheckClassified({ retirement_401k: entry.retirement_401k, notes: plannerEmployerNotes(entry.notes || "") }, entryRothVisible),
       deductions_pre_tax: String(Math.max(0, Math.round((Number(entry.pre_tax_deductions) - fsaTotal({ health: Number((entry as any).fsa_health) || 0, dependent_care: Number((entry as any).fsa_dependent_care) || 0, limited_purpose: Number((entry as any).fsa_limited_purpose) || 0 })) * 100) / 100)),
       fsa_health: String((entry as any).fsa_health || 0),
       fsa_dependent_care: String((entry as any).fsa_dependent_care || 0),
@@ -788,7 +832,6 @@ export default function PersonalIncome() {
       source_id: (entry as any).source_id ?? null,
       source_save_as_new: false,
       source_new_kind: null,
-      notes: plannerEmployerNotes(entry.notes || ""),
       additional_tax_reserve: String((entry as any).additional_tax_reserve || 0),
     });
     setEditingId(entry.id);
@@ -800,22 +843,21 @@ export default function PersonalIncome() {
   }
 
   function buildPayload() {
-    const grossAmt = num(form.gross_amount);
     // Canonical "Total Federal Payroll Taxes" — federal income tax + SS + Medicare.
     // (Auto-summed from breakdown when present in the input.)
     const totalFederal = num(form.total_federal_payroll_taxes);
-    // Split components — preserved separately so reports / breakdowns stay accurate.
-    const fedIncomeTaxOnly = num(form.federal_withholding);
-    const ssOnly = num(form.ss_withholding);
-    const medicareOnly = num(form.medicare_withholding);
-    const stateW = stateIncomeTaxEnabled ? num(form.state_withholding) : 0;
-    const totalWithheld = totalFederal + stateW;
-    const computedNet = grossAmt - totalWithheld - num(form.deductions_pre_tax) - fsaFormTotal(form) - num(form.retirement_pretax) - num(form.healthcare_deduction) - num(form.hsa_contribution);
-    const netReceived = num(form.net_received) > 0 ? num(form.net_received) : Math.max(0, computedNet);
+    // One shared calculation for every money column: a blank Net Received
+    // saves exactly the net the form previews; a typed amount (zero included)
+    // is kept. Saving an actual paycheck explicitly accepts the displayed
+    // employer amount; use existing manual provenance, including intentional zero.
+    const money = buildPaycheckMoneyPayload(
+      { ...form, notes: isW2Type(form.income_type) ? plannerEmployerNotes(form.notes, "manual") : form.notes },
+      moneyCtx,
+    );
 
     // Compute the base tax estimate for the record using the canonical total.
     const rec = getIncomeRec(
-      buildPersonalSaveInput(form, {
+      buildPersonalSaveInput(recommendationForm, {
         totalFederalPayrollTaxes: totalFederal,
         stateIncomeTaxEnabled,
         isFutureOpportunity: entryIsFutureOpportunity,
@@ -832,38 +874,15 @@ export default function PersonalIncome() {
         source_id: form.source_id,
         source_bucket: "personal" as const,
         tax_category: TAX_CATEGORY_MAP[form.income_type] || "ordinary",
-        gross_amount: grossAmt,
-        paycheck_amount: grossAmt,
-        deposited_amount: netReceived,
+        ...money,
         cost_basis: isStockType(form.income_type) ? num(form.cost_basis) : null,
         realized_gain_loss: isStockType(form.income_type) ? num(form.realized_gain_loss) : null,
         // CANONICAL: taxes_withheld = total federal payroll taxes
-        // (federal income tax + Social Security + Medicare). This is the
-        // single value all read paths consume via getTotalFederalPaid().
-        taxes_withheld: totalFederal,
-        // Federal income tax COMPONENT only (NOT the combined total).
-        // If the user only entered the single total field, store 0 here —
-        // getTotalFederalPaid() will fall back to taxes_withheld.
-        federal_withholding: fedIncomeTaxOnly,
-        ss_withholding: ssOnly,
-        medicare_withholding: medicareOnly,
-        state_withholding: stateW,
-        retirement_401k: num(form.retirement_pretax),
-        // FSA amounts are a labeled part of the pre-tax total (engines read only the total).
-        pre_tax_deductions: num(form.deductions_pre_tax) + fsaFormTotal(form),
-        fsa_health: num(form.fsa_health),
-        fsa_dependent_care: num(form.fsa_dependent_care),
-        fsa_limited_purpose: num(form.fsa_limited_purpose),
-        healthcare_deduction: num(form.healthcare_deduction),
-        hsa_contribution: num(form.hsa_contribution),
-        employer_hsa_contribution: num(form.employer_hsa_contribution),
-        employer_retirement_contribution: num(form.employer_retirement_contribution),
+        // (federal income tax + Social Security + Medicare); federal_withholding
+        // is the income tax COMPONENT only. Read via getTotalFederalPaid().
         is_actual: true,
         include_in_tax_estimate: true,
         include_in_cash_flow: false,
-        // Saving an actual paycheck explicitly accepts the displayed amount;
-        // use existing manual provenance, including intentional zero.
-        notes: isW2Type(form.income_type) ? plannerEmployerNotes(form.notes, "manual") : form.notes,
         status: "received",
         additional_tax_reserve: num(form.additional_tax_reserve),
         // Records that failed to load never overwrite a saved recommendation with zeros.
@@ -1595,23 +1614,7 @@ export default function PersonalIncome() {
 
             {/* Net Received + Estimated Net */}
             {grossAmount > 0 && (() => {
-              const estNet = computeEstimatedNet({
-                gross: grossAmount,
-                federal: num(form.federal_withholding),
-                ss: num(form.ss_withholding),
-                medicare: num(form.medicare_withholding),
-                aggregateFederalPayrollTaxes: num(form.total_federal_payroll_taxes),
-                state: num(form.state_withholding),
-                retirement: num(form.retirement_pretax),
-                otherPreTax: num(form.deductions_pre_tax) + fsaFormTotal(form),
-                healthcare: num(form.healthcare_deduction),
-                hsa: num(form.hsa_contribution),
-                employerRetirement: num(form.employer_retirement_contribution),
-                employerRetirementReducesPaycheck: employerReducesPaycheck.retirement,
-                employerHsa: num(form.employer_hsa_contribution),
-                employerHsaReducesPaycheck: employerReducesPaycheck.hsa,
-                postTax: postTaxTotal(readPayrollDetail(form.notes)),
-              });
+              const estNet = paycheckCalculatedNet(form, moneyCtx);
               return (
               <div className="space-y-2">
                 <div>
@@ -1685,12 +1688,34 @@ export default function PersonalIncome() {
                   {/* Federal/state/SS/Medicare moved out into the
                       simplified TotalFederalTaxField above. */}
 
-                  {(showField("retirement_401k") || showEmployerRetirement || showField("healthcare_deduction") || showField("hsa_contribution") || showEmployerHsa || showField("pre_tax_deductions")) && (
+                  {(showField("retirement_401k") || rothVisible || showEmployerRetirement || showField("mandatory_pension") || showField("employer_db_pension") || showField("healthcare_deduction") || showField("hsa_contribution") || showEmployerHsa || showField("pre_tax_deductions") || showField("after_tax_deductions")) && (
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       {showField("retirement_401k") && (
                         <div>
-                          <Label className="text-xs text-muted-foreground mb-1.5 block">Employee retirement contribution</Label>
+                          <Label className="text-xs text-muted-foreground mb-1.5 block">{rothVisible ? "Traditional retirement contribution" : "Employee retirement contribution"}</Label>
                           <Input data-testid="paycheck-401k-input" type="number" min="0" step="0.01" placeholder="0.00" value={form.retirement_pretax} onChange={(e) => setField("retirement_pretax", e.target.value)} />
+                        </div>
+                      )}
+                      {rothVisible && (
+                        <div>
+                          <Label className="text-xs text-muted-foreground mb-1.5 flex items-center gap-1">
+                            Roth retirement contribution
+                            <InfoTooltip label="About Roth retirement contributions">
+                              Your Roth contribution from this paycheck (Roth 401(k), 403(b), TSP or 457(b)). Lowers your take-home pay, not your taxable wages. Counts toward your yearly contribution limit.
+                            </InfoTooltip>
+                          </Label>
+                          <Input data-testid="paycheck-roth-input" type="number" min="0" step="0.01" placeholder="0.00" value={form.retirement_roth} onChange={(e) => setField("retirement_roth", e.target.value)} />
+                        </div>
+                      )}
+                      {showField("mandatory_pension") && (
+                        <div>
+                          <Label className="text-xs text-muted-foreground mb-1.5 flex items-center gap-1">
+                            Mandatory after-tax pension
+                            <InfoTooltip label="About mandatory pension contributions">
+                              A required pension contribution taken after tax (for example FERS). Lowers your take-home pay only; it is not an elective retirement contribution and never lowers taxable wages.
+                            </InfoTooltip>
+                          </Label>
+                          <Input data-testid="paycheck-pension-input" type="number" min="0" step="0.01" placeholder="0.00" value={form.mandatory_pension} onChange={(e) => setField("mandatory_pension", e.target.value)} />
                         </div>
                       )}
                       {showEmployerRetirement && (
@@ -1720,6 +1745,18 @@ export default function PersonalIncome() {
                               ? "Deducted from your paycheck based on this company's settings"
                               : "Not deducted from your paycheck"}
                           </p>
+                        </div>
+                      )}
+                      {showField("employer_db_pension") && (
+                        <div>
+                          <Label className="text-xs text-muted-foreground mb-1.5 flex items-center gap-1">
+                            Employer pension funding
+                            <InfoTooltip label="About employer pension funding">
+                              What your employer pays toward a defined-benefit pension. For your records only: it is not part of your pay, your take-home or your retirement account contribution room.
+                            </InfoTooltip>
+                          </Label>
+                          <Input data-testid="paycheck-employer-db-input" type="number" min="0" step="0.01" placeholder="0.00" value={form.employer_db_pension} onChange={(e) => setField("employer_db_pension", e.target.value)} />
+                          <p className="text-[10px] text-muted-foreground mt-1">Not deducted from your paycheck</p>
                         </div>
                       )}
                       {showField("healthcare_deduction") && (
@@ -1789,7 +1826,7 @@ export default function PersonalIncome() {
                       )}
                       {(() => {
                         const cfg = readFsaConfigs(companies.find((c) => c.id === form.source_id)?.advancedFieldVisibility);
-                        return FSA_KINDS.filter((k) => cfg[k]?.enabled || num(form[FSA_COLUMN[k]]) > 0).map((k) => (
+                        return FSA_KINDS.filter((k) => cfg[k]?.enabled).map((k) => (
                           <div key={k}>
                             <Label className="text-xs text-muted-foreground mb-1.5 flex items-center gap-1">
                               {FSA_LABELS[k]}
@@ -1799,6 +1836,17 @@ export default function PersonalIncome() {
                           </div>
                         ));
                       })()}
+                      {showField("after_tax_deductions") && (
+                        <div>
+                          <Label className="text-xs text-muted-foreground mb-1.5 flex items-center gap-1">
+                            Other after-tax deductions
+                            <InfoTooltip label="About other after-tax deductions">
+                              Deductions taken after tax (for example life insurance or union dues). Lower your take-home pay only.
+                            </InfoTooltip>
+                          </Label>
+                          <Input data-testid="paycheck-after-tax-input" type="number" min="0" step="0.01" placeholder="0.00" value={form.after_tax_deductions} onChange={(e) => setField("after_tax_deductions", e.target.value)} />
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -2119,7 +2167,7 @@ export default function PersonalIncome() {
                           breakdown={paycheckSavings.rateBreakdown}
                           taxableBase={{
                             gross: grossAmount,
-                            retirement401k: num(form.retirement_pretax),
+                            retirement401k: traditionalRetirement,
                             healthInsurance: num(form.healthcare_deduction),
                             hsa: num(form.hsa_contribution),
                             otherPreTax: num(form.deductions_pre_tax) + fsaFormTotal(form),
@@ -2254,7 +2302,7 @@ export default function PersonalIncome() {
         const hasExplicitNet = netExplicit != null && netExplicit !== "";
         const netReceived = hasExplicitNet
           ? Number(netExplicit) || 0
-          : gross - withheld - stateW - preTax - ret401k - hsa - healthcare - otherDed;
+          : gross - withheld - stateW - preTax - ret401k - hsa - healthcare - otherDed - postTaxTotal(readPayrollDetail((e as any).notes));
         const isYtd = !!(e as any).linked_ytd_catchup_id;
         const fromPlanner = (e as any).origin_type === "planner_converted";
         const plannerConvId = (e as any).origin_planner_conversion_id as string | null | undefined;

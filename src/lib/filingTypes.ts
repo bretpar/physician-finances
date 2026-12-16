@@ -154,6 +154,10 @@ export type IncomeFieldKey =
   | "pre_tax_deductions"
   | "retirement_401k"
   | "employer_retirement_contribution"
+  | "roth_retirement"
+  | "mandatory_pension"
+  | "employer_db_pension"
+  | "after_tax_deductions"
   | "healthcare_deduction"
   | "hsa_contribution"
   | "employer_hsa_contribution"
@@ -195,11 +199,15 @@ export const ADVANCED_FIELDS_BY_TYPE: Record<FilingType, IncomeFieldKey[]> = {
     "ss_withholding",
     "medicare_withholding",
     "retirement_401k",
+    "roth_retirement",
     "employer_retirement_contribution",
+    "mandatory_pension",
+    "employer_db_pension",
     "healthcare_deduction",
     "hsa_contribution",
     "employer_hsa_contribution",
     "pre_tax_deductions",
+    "after_tax_deductions",
   ],
   "scorp_distribution": [
     "net_received",
@@ -216,11 +224,15 @@ export const ADVANCED_FIELDS_BY_TYPE: Record<FilingType, IncomeFieldKey[]> = {
     "ss_withholding",
     "medicare_withholding",
     "retirement_401k",
+    "roth_retirement",
     "employer_retirement_contribution",
+    "mandatory_pension",
+    "employer_db_pension",
     "healthcare_deduction",
     "hsa_contribution",
     "employer_hsa_contribution",
     "pre_tax_deductions",
+    "after_tax_deductions",
   ],
   "other": [
     "net_received",
@@ -280,11 +292,15 @@ export const TOGGLE_OPTIONS_BY_TYPE: Record<FilingType, ToggleOption[]> = {
     { key: "ss_withholding", label: "Social Security tax withheld" },
     { key: "medicare_withholding", label: "Medicare tax withheld" },
     { key: "retirement_401k", label: "Employee retirement contribution" },
+    { key: "roth_retirement", label: "Roth retirement contribution" },
     { key: "employer_retirement_contribution", label: "Employer retirement contribution" },
+    { key: "mandatory_pension", label: "Mandatory after-tax pension contribution" },
+    { key: "employer_db_pension", label: "Employer pension funding (defined benefit)" },
     { key: "healthcare_deduction", label: "Health insurance / Healthcare deduction" },
     { key: "hsa_contribution", label: "Employee HSA contribution" },
     { key: "employer_hsa_contribution", label: "Employer HSA contribution" },
     { key: "pre_tax_deductions", label: "Other pre-tax deductions" },
+    { key: "after_tax_deductions", label: "Other after-tax deductions" },
     { key: "notes", label: "Notes" },
   ],
   "scorp_distribution": [
@@ -303,11 +319,15 @@ export const TOGGLE_OPTIONS_BY_TYPE: Record<FilingType, ToggleOption[]> = {
     { key: "ss_withholding", label: "Social Security tax withheld" },
     { key: "medicare_withholding", label: "Medicare tax withheld" },
     { key: "retirement_401k", label: "Employee retirement contribution" },
+    { key: "roth_retirement", label: "Roth retirement contribution" },
     { key: "employer_retirement_contribution", label: "Employer retirement contribution" },
+    { key: "mandatory_pension", label: "Mandatory after-tax pension contribution" },
+    { key: "employer_db_pension", label: "Employer pension funding (defined benefit)" },
     { key: "healthcare_deduction", label: "Health insurance / Healthcare deduction" },
     { key: "hsa_contribution", label: "Employee HSA contribution" },
     { key: "employer_hsa_contribution", label: "Employer HSA contribution" },
     { key: "pre_tax_deductions", label: "Other pre-tax deductions" },
+    { key: "after_tax_deductions", label: "Other after-tax deductions" },
     { key: "notes", label: "Notes" },
   ],
   "other": [

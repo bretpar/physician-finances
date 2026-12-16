@@ -2727,7 +2727,7 @@ export default function ProjectedIncome() {
                           <Input type="number" min="0" step="0.01" placeholder="0.00"
                             value={form.pre_tax_deductions}
                             onChange={(e) => setField("pre_tax_deductions", e.target.value)} />
-                          {isW2Subtype && FSA_KINDS.map((k) => (
+                          {isW2Subtype && FSA_KINDS.filter((k) => readFsaConfigs(companies.find((c) => c.id === form.source_id)?.advancedFieldVisibility)[k]?.enabled).map((k) => (
                             <div key={k} className="space-y-1">
                               <Label className="text-xs text-muted-foreground">Included {FSA_LABELS[k]}</Label>
                               <Input type="number" min="0" step="0.01" placeholder="From employer settings" value={form.fsa_included?.[k] ?? ""}
@@ -3034,7 +3034,7 @@ export default function ProjectedIncome() {
             })()}
 
             <div className="space-y-1.5">
-              {isW2CompanyType(streams.find((s) => s.id === overrideTarget?.streamId)?.company_type ?? "") && FSA_KINDS.map((k) => (
+              {isW2CompanyType(streams.find((s) => s.id === overrideTarget?.streamId)?.company_type ?? "") && FSA_KINDS.filter((k) => readFsaConfigs(companies.find((c) => c.id === streams.find((s) => s.id === overrideTarget?.streamId)?.source_id)?.advancedFieldVisibility)[k]?.enabled).map((k) => (
                 <div key={k} className="space-y-1">
                   <Label className="text-xs text-muted-foreground">{FSA_LABELS[k]} included in pre-tax</Label>
                   <Input type="number" min="0" step="0.01" placeholder="From employer settings" value={overrideForm.fsa_included?.[k] ?? ""}
