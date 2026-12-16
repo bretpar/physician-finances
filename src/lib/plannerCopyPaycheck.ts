@@ -23,7 +23,7 @@ import { isW2CompanyType, plannerEmployerMode, plannerEmployerNotes } from "./em
 import { FSA_KINDS, plannerFsaNotes, readPlannerFsa, type FsaKind } from "./fsaDeductions";
 import { deriveOtherPreTax } from "./plannerOccurrenceLedger";
 import { occurrencePayrollDetail, stripPayrollDetail, withPayrollDetail } from "../../supabase/functions/_shared/payrollDetailCore";
-import { withAutomaticPayrollNote } from "../../supabase/functions/_shared/payrollTaxCore";
+import { withAutomaticPayrollNote, withAutomaticPayrollParts, withManualPayrollNote } from "../../supabase/functions/_shared/payrollTaxCore";
 
 const cents = (x: number) => Math.round(x * 100) / 100;
 const num = (v: unknown) => {
@@ -69,6 +69,10 @@ export function buildPaycheckCopyTemplate(input: {
   const shownMedicare = num(entry.medicareWithholding);
   const ss = entry.payrollTax ? num(entry.payrollTax.savedSocialSecurity) : shownSs;
   const medicare = entry.payrollTax ? num(entry.payrollTax.savedMedicare) : shownMedicare;
+  // Keep the source's treatment as well as its dollars: typed-in amounts stay
+  // fixed; automatic amounts follow the statutory limits at the copy's date.
+  const socialSecurityAutomatic = !!entry.payrollTax && !(entry.payrollTax.socialSecurityFixed ?? !!entry.payrollTax.fixed);
+  const medicareAutomatic = !!entry.payrollTax && !(entry.payrollTax.medicareFixed ?? !!entry.payrollTax.fixed);
   // Total withholding moves by exactly the same difference, so the parts still
   // add up; a total with no breakdown is carried as it is.
   const taxes = Math.max(0, cents(num(entry.taxesWithheld) + (ss - shownSs) + (medicare - shownMedicare)));
@@ -94,6 +98,8 @@ export function buildPaycheckCopyTemplate(input: {
   // Notes: the schedule's own text plus the occurrence's labelled settings.
   // Markers that belong to the original edit or its conversion are dropped.
   let notes = stripPayrollDetail(withAutomaticPayrollNote(plannerEmployerNotes(plannerFsaNotes(stream.notes || "", {})), false)).trim();
+  notes = withAutomaticPayrollParts(notes, { socialSecurity: socialSecurityAutomatic, medicare: medicareAutomatic });
+  if (!socialSecurityAutomatic && !medicareAutomatic) notes = withManualPayrollNote(notes);
   notes = plannerFsaNotes(notes, fsaIncluded);
   notes = plannerEmployerNotes(notes, employerMode);
   notes = withPayrollDetail(notes, entry.payrollDetail ?? occurrencePayrollDetail(stream.notes, edit?.notes, !!edit));

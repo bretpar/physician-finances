@@ -11,7 +11,7 @@ import { buildAnnualFinancialPreview } from "@/lib/annualFinancialPreview";
 import { firstPayDateOnOrAfter, payDatesInYear } from "@/lib/paySchedule";
 import { rescaleAutomaticPayrollTax } from "@/lib/paycheckPlanMethods";
 import { hydrateOverridePayrollTax, finalizeOverridePayrollTax, type OverridePayrollHydration } from "@/lib/plannerPayrollOverride";
-import { withAutomaticPayrollNote } from "../../supabase/functions/_shared/payrollTaxCore";
+import { carryPayrollTaxTreatment, withAutomaticPayrollNote } from "../../supabase/functions/_shared/payrollTaxCore";
 import { carryPayrollDetail, stripPayrollDetail } from "@/lib/payrollDetail";
 import { recommendDeferralAdjustments } from "@/lib/annualPayrollTax";
 import { InvestmentIncompleteNotice } from "@/components/tax/InvestmentIncompleteNotice";
@@ -993,7 +993,7 @@ export default function ProjectedIncome() {
       additional_tax_reserve: String(s.additional_tax_reserve || 0),
       forecast_expense_per_period: String(s.forecast_expense_per_period || 0),
       forecast_expense_notes: s.forecast_expense_notes || "",
-      notes: stripPayrollDetail(plannerEmployerNotes(plannerFsaNotes(s.notes || "", {}))),
+      notes: withAutomaticPayrollNote(stripPayrollDetail(plannerEmployerNotes(plannerFsaNotes(s.notes || "", {}))), false),
       fsa_included: Object.fromEntries(Object.entries(readPlannerFsa(s.notes)).map(([k, v]) => [k, String(v)])),
       is_active: s.is_active,
       include_in_tax: s.include_in_tax,
@@ -1248,6 +1248,10 @@ export default function ProjectedIncome() {
       is_active: form.is_active,
       include_in_tax: form.include_in_tax,
     };
+
+    // Payroll-treatment markers stay out of the visible notes editor, but a
+    // copied (or later edited) paycheck keeps its manual/automatic treatment.
+    payload.notes = carryPayrollTaxTreatment(payload.notes || "", editingStreamNotes);
 
     // Copy Paycheck: amounts whose fields this employer's Settings hide keep
     // the copied values (they could not be edited), never a silent zero.

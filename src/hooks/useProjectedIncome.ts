@@ -16,7 +16,7 @@ import { nextPayDate } from "@/lib/paySchedule";
 import { paycheckSection125 } from "@/lib/w2PayrollTax";
 import {
   walkPayrollTax, occurrenceFicaWages, socialSecurityWageBaseFor, buildPayrollEmployerIdentity, resolvePayrollTaxpayer,
-  payrollAccumulatorKey, automaticPayrollParts, type PayrollWalkEmployer, type PayrollTaxpayer,
+  payrollAccumulatorKey, automaticPayrollParts, hasPayrollTreatmentNotes, type PayrollWalkEmployer, type PayrollTaxpayer,
 } from "../../supabase/functions/_shared/payrollTaxCore";
 import { scoreRecordedIncomeMatch, scoreRecordedBusinessMatch, pickLikelyMatch } from "../../supabase/functions/_shared/plannerMatchCore";
 import { planCompensationChange } from "@/lib/annualEmploymentPlan";
@@ -2121,7 +2121,10 @@ export function applyPlannedPayrollTax(
       // only when it was typed in; one left on the calculated amount still
       // follows the employer's limits at its (possibly moved) pay date.
       const ownAmounts = p.type === "bonus" || !p.stateSeparate;
-      const edited = !!p.isModified || !!p.hasDetailedBreakdown;
+      // A copied one-time paycheck carries the source's manual/automatic
+      // treatment in the same notes markers used by single-paycheck edits.
+      const copiedTreatment = stream?.pay_frequency === "single" && hasPayrollTreatmentNotes(stream.notes);
+      const edited = !!p.isModified || !!p.hasDetailedBreakdown || copiedTreatment;
       const fixedSocialSecurity = ownAmounts || (edited && !p.payrollTaxAutomatic && !p.payrollSocialSecurityAutomatic);
       const fixedMedicare = ownAmounts || (edited && !p.payrollTaxAutomatic && !p.payrollMedicareAutomatic);
       const otherPreTax = p.hasDetailedBreakdown
@@ -2450,12 +2453,17 @@ function generateRawProjectedPaychecks(
     if (Object.keys(detail).length) r.payrollDetail = detail;
   }
 
-  // Single-paycheck edits that left Social Security / Medicare on the
-  // calculated amounts keep following the employer's annual limits.
+  // Single-paycheck edits and one-time copies that left Social Security /
+  // Medicare on calculated amounts keep following the employer's annual limits.
   for (const r of rawPaychecks as Array<(typeof rawPaychecks)[number] & { payrollTaxAutomatic?: boolean; payrollSocialSecurityAutomatic?: boolean; payrollMedicareAutomatic?: boolean }>) {
-    if (!r.isModified || r.type !== "paycheck") continue;
-    const override = overrides?.find((o) => o.stream_id === r.streamId && (o.new_date || o.override_date) === r.date && o.action === "modify");
-    const parts = automaticPayrollParts(override?.notes);
+    if (r.type !== "paycheck") continue;
+    const stream = streams.find((s) => s.id === r.streamId);
+    const copiedTreatment = !r.isModified && stream?.pay_frequency === "single" && hasPayrollTreatmentNotes(stream.notes);
+    if (!r.isModified && !copiedTreatment) continue;
+    const override = r.isModified
+      ? overrides?.find((o) => o.stream_id === r.streamId && (o.new_date || o.override_date) === r.date && o.action === "modify")
+      : undefined;
+    const parts = automaticPayrollParts(r.isModified ? override?.notes : stream?.notes);
     if (parts.socialSecurity && parts.medicare) r.payrollTaxAutomatic = true;
     else if (parts.socialSecurity) r.payrollSocialSecurityAutomatic = true;
     else if (parts.medicare) r.payrollMedicareAutomatic = true;

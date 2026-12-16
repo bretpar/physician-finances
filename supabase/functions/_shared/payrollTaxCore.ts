@@ -318,7 +318,8 @@ export function buildPayrollEmployerIdentity(
 
 /* ─── Single-paycheck edits ─── */
 
-const AUTOMATIC_PAYROLL_NOTE = /\n?\[paycheckmd-payroll:auto(?:-ss|-medicare)?\]/g;
+const PAYROLL_TREATMENT_NOTE = /\n?\[paycheckmd-payroll:(?:auto(?:-ss|-medicare)?|manual)\]/g;
+const HAS_PAYROLL_TREATMENT_NOTE = /\[paycheckmd-payroll:(?:auto(?:-ss|-medicare)?|manual)\]/;
 
 /**
  * A single-paycheck edit whose Social Security and Medicare were left on the
@@ -343,7 +344,7 @@ export interface AutomaticPayrollParts {
 /**
  * Social Security and Medicare are tracked separately: typing one in never
  * makes the other manual. `auto` = both calculated, `auto-ss` = only Social
- * Security, `auto-medicare` = only Medicare, no marker = both typed in.
+ * Security, `auto-medicare` = only Medicare, no marker or `manual` = both typed in.
  */
 export function automaticPayrollParts(notes: unknown): AutomaticPayrollParts {
   const text = String(notes ?? "");
@@ -355,11 +356,27 @@ export function automaticPayrollParts(notes: unknown): AutomaticPayrollParts {
 }
 
 export function withAutomaticPayrollParts(notes: string, parts: AutomaticPayrollParts): string {
-  const text = String(notes ?? "").replace(AUTOMATIC_PAYROLL_NOTE, "");
+  const text = String(notes ?? "").replace(PAYROLL_TREATMENT_NOTE, "");
   if (parts.socialSecurity && parts.medicare) return `${text}\n[paycheckmd-payroll:auto]`;
   if (parts.socialSecurity) return `${text}\n[paycheckmd-payroll:auto-ss]`;
   if (parts.medicare) return `${text}\n[paycheckmd-payroll:auto-medicare]`;
   return text;
+}
+
+/** True when notes explicitly carry a paycheck's payroll-tax treatment (used by one-time copies). */
+export function hasPayrollTreatmentNotes(notes: unknown): boolean {
+  return HAS_PAYROLL_TREATMENT_NOTE.test(String(notes ?? ""));
+}
+
+/** Mark a one-time copy whose Social Security and Medicare were both typed in. */
+export function withManualPayrollNote(notes: string): string {
+  return `${withAutomaticPayrollParts(notes, { socialSecurity: false, medicare: false })}\n[paycheckmd-payroll:manual]`;
+}
+
+/** Hide payroll-treatment markers in the editor without losing them when that editor saves. */
+export function carryPayrollTaxTreatment(nextNotes: string, previousNotes: unknown): string {
+  const carried = withAutomaticPayrollParts(nextNotes, automaticPayrollParts(previousNotes));
+  return /\[paycheckmd-payroll:manual\]/.test(String(previousNotes ?? "")) ? withManualPayrollNote(carried) : carried;
 }
 
 /* ─── Chronological conversion ─── */

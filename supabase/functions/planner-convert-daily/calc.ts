@@ -2,7 +2,7 @@
 // Pure calculation helpers for the daily conversion job (unit-tested from src/test).
 // deno-lint-ignore no-explicit-any
 type Row = Record<string, any>;
-import { occurrenceFicaWages, pricePlannedPaycheck, socialSecurityWageBaseFor, automaticPayrollParts } from "../_shared/payrollTaxCore.ts";
+import { occurrenceFicaWages, pricePlannedPaycheck, socialSecurityWageBaseFor, automaticPayrollParts, hasPayrollTreatmentNotes } from "../_shared/payrollTaxCore.ts";
 import { occurrencePayrollDetail, postTaxTotal, section125Detail, readPayrollDetail, withPayrollDetail } from "../_shared/payrollDetailCore.ts";
 import { scoreRecordedIncomeMatch, scoreRecordedBusinessMatch, pickLikelyMatch } from "../_shared/plannerMatchCore.ts";
 // ── Mirrors src/hooks/useProjectedIncome.ts resolveOccurrenceDetail and
@@ -62,6 +62,7 @@ export function resolveOccurrence(s: Row, ov: Row | undefined, date: string) {
     additionalTaxReserve: pick(ov?.additional_tax_reserve, s.additional_tax_reserve),
     hasDetailedBreakdown: detailed,
     isModified: !!modified,
+    copiedPayrollTreatment: !modified && s.pay_frequency === "single" && hasPayrollTreatmentNotes(s.notes),
     isSkipped: ov?.action === "skip",
   };
 }
@@ -157,9 +158,10 @@ export function applyPayrollTax(
   // Same rule as the app: an edited paycheck keeps typed-in amounts, but one
   // whose Social Security / Medicare were left automatic still follows the limits.
   // Social Security and Medicare are tracked separately: typing one in keeps the other calculated.
-  const parts = o.isModified ? automaticPayrollParts(o.fsaNotes) : { socialSecurity: false, medicare: false };
+  const payrollTreatment = !!o.isModified || !!o.copiedPayrollTreatment;
+  const parts = payrollTreatment ? automaticPayrollParts(o.fsaNotes) : { socialSecurity: false, medicare: false };
   const ownAmounts = o.type === "bonus" || !o.stateSeparate;
-  const edited = !!o.isModified || !!o.hasDetailedBreakdown;
+  const edited = payrollTreatment || !!o.hasDetailedBreakdown;
   const fixedSocialSecurity = ownAmounts || (edited && !parts.socialSecurity);
   const fixedMedicare = ownAmounts || (edited && !parts.medicare);
   const fixed = fixedSocialSecurity && fixedMedicare;

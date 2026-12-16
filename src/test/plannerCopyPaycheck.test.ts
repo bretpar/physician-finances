@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { generateYearScopedProjectedPaychecks } from "@/hooks/useProjectedIncome";
 import { buildPaycheckCopyTemplate, canCopyPaycheck } from "@/lib/plannerCopyPaycheck";
+import { automaticPayrollParts, carryPayrollTaxTreatment, withAutomaticPayrollNote } from "../../supabase/functions/_shared/payrollTaxCore";
+import { applyPayrollTax, ledgerFields as dailyLedgerFields, resolveOccurrence } from "../../supabase/functions/planner-convert-daily/calc";
 
 /**
  * Copy Paycheck: a copied projected W-2 paycheck is a new, independent
@@ -17,15 +19,18 @@ const stream = (over: Record<string, unknown>): any => ({
   forecast_expense_per_period: 0, forecast_expense_notes: "", created_at: "", updated_at: "",
   ...over,
 });
-const generate = (streams: any[], year: number, opts: { overrides?: any[]; conversions?: any[] } = {}) =>
-  generateYearScopedProjectedPaychecks(streams, [], [], opts.overrides ?? [], opts.conversions ?? [], [], undefined, null, undefined, undefined, year);
+const generate = (streams: any[], year: number, opts: { overrides?: any[]; conversions?: any[]; entries?: any[] } = {}) =>
+  generateYearScopedProjectedPaychecks(streams, [], opts.entries ?? [], opts.overrides ?? [], opts.conversions ?? [], [], undefined, null, undefined, undefined, year);
 const gross = (rows: any[]) => Math.round(rows.filter((r) => !r.isSkipped).reduce((s, r) => s + r.grossAmount, 0) * 100) / 100;
 const view = (rows: any[], streamId: string) => rows.filter((r) => r.streamId === streamId).map((r) => ({
   date: r.date, gross: r.grossAmount, tax: r.taxesWithheld, ss: r.ssWithholding, medicare: r.medicareWithholding,
   retirement: r.retirement401k, preTax: r.preTaxDeductions, status: r.matchStatus,
 }));
-/** What saving the copy editor does: a new stream row with its own id and the chosen date. */
-const saveCopy = (template: any, date: string, id = "copy1") => stream({ ...template, id, start_date: date });
+/** What saving the copy editor does: hide internal notes in the form, carry them on save, and create a new row. */
+const saveCopy = (template: any, date: string, id = "copy1") => stream({
+  ...template, id, start_date: date,
+  notes: carryPayrollTaxTreatment(withAutomaticPayrollNote(template.notes, false), template.notes),
+});
 
 describe("Copy Paycheck", () => {
   const original = stream({});
@@ -111,12 +116,15 @@ describe("Copy Paycheck", () => {
     const rows = generate([high], 2026);
     const december = rows.find((p) => p.date === "2026-12-15")!;
     expect(december.ssWithholding).toBeLessThan(1240);
+    expect(december.payrollTax?.additionalMedicare).toBeGreaterThan(0);
     const t = buildPaycheckCopyTemplate({ entry: december, stream: high });
     expect(t.ss_withholding).toBe(1240);
     expect(t.federal_withholding + t.ss_withholding + t.medicare_withholding).toBeCloseTo(t.taxes_withheld, 2);
-    // Priced at its own date: in January 2027 the limit has started over.
+    expect(automaticPayrollParts(t.notes)).toEqual({ socialSecurity: true, medicare: true });
+    // Priced at its own date: in January 2027 both annual limits have started over.
     const january = generate([high, saveCopy(t, "2027-01-08")], 2027).find((p) => p.streamId === "copy1")!;
     expect(january.ssWithholding).toBe(1240);
+    expect(january.payrollTax).toMatchObject({ socialSecurityFixed: false, medicareFixed: false, additionalMedicare: 0 });
   });
 
   it("copies a single-paycheck edit's amounts and keeps a typed-in employer amount manual", () => {
@@ -136,5 +144,61 @@ describe("Copy Paycheck", () => {
     });
     expect(t.notes).toContain("[paycheckmd-employer:manual]");
     expect(t.notes).not.toContain("paycheckmd-payroll:auto");
+  });
+
+  it("keeps manual payroll overrides on December 31: $6,885 net, also after reopening and in daily conversion", () => {
+    const original = stream({
+      start_date: "2026-12-20", taxes_withheld: 2765, federal_withholding: 2000,
+      retirement_401k: 300, pre_tax_deductions: 0, healthcare_deduction: 0, hsa_contribution: 50,
+    });
+    const override: any = {
+      id: "o1", stream_id: "s1", override_date: "2026-12-20", new_date: null, action: "modify",
+      paycheck_amount: 10000, taxes_withheld: 2765, retirement_401k: 300, employer_retirement_contribution: 0,
+      pre_tax_deductions: 50, has_detailed_breakdown: true, federal_withholding: 2000, state_withholding: 0,
+      ss_withholding: 620, medicare_withholding: 145, healthcare_deduction: 0, hsa_contribution: 50,
+      additional_tax_reserve: 0, notes: "Typed payroll amounts",
+    };
+    // The employer is over both annual thresholds. The manual source keeps $620
+    // Social Security and no Additional Medicare; losing that treatment changes
+    // the copy's net by exactly $530.45 ($620 − $89.55 Additional Medicare).
+    const entries = [{
+      id: "ytd", income_date: "2026-12-01", company: "Hospital", source_id: "c1", paycheck_amount: 200000,
+      income_type: "w2", status: "received", ss_withholding: 11439,
+    }];
+    const source = generate([original], 2026, { overrides: [override], entries }).find((p) => p.date === "2026-12-20")!;
+    expect(source).toMatchObject({ ssWithholding: 620, medicareWithholding: 145, taxesWithheld: 2765, netAmount: 6885 });
+    const t = buildPaycheckCopyTemplate({ entry: source, stream: original, override });
+    expect(automaticPayrollParts(t.notes)).toEqual({ socialSecurity: false, medicare: false });
+    const saved = saveCopy(t, "2026-12-31");
+    const copy = generate([original, saved], 2026, { overrides: [override], entries }).find((p) => p.streamId === "copy1")!;
+    expect(copy).toMatchObject({ ssWithholding: 620, medicareWithholding: 145, taxesWithheld: 2765, netAmount: 6885 });
+    expect(copy.payrollTax).toMatchObject({ fixed: true, socialSecurityFixed: true, medicareFixed: true, additionalMedicare: 0 });
+
+    const daily = applyPayrollTax(
+      { ...resolveOccurrence(saved, undefined, "2026-12-31"), type: "paycheck" } as any,
+      { w2: true, baseline: { actualWages: 200000, actualSocialSecurityWithheld: 11439 } },
+    ) as any;
+    expect(daily).toMatchObject({ ssWithholding: 620, medicareWithholding: 145, taxesWithheld: 2765 });
+    expect(dailyLedgerFields(daily, false).deposited_amount).toBe(6885);
+  });
+
+  it("preserves explicit zero Social Security and Medicare overrides", () => {
+    const original = stream({
+      start_date: "2026-12-20", taxes_withheld: 2000, federal_withholding: 2000,
+      ss_withholding: 0, medicare_withholding: 0, retirement_401k: 300,
+      pre_tax_deductions: 0, healthcare_deduction: 0, hsa_contribution: 50,
+    });
+    const override: any = {
+      id: "o1", stream_id: "s1", override_date: "2026-12-20", new_date: null, action: "modify",
+      paycheck_amount: 10000, taxes_withheld: 2000, retirement_401k: 300, employer_retirement_contribution: 0,
+      pre_tax_deductions: 50, has_detailed_breakdown: true, federal_withholding: 2000, state_withholding: 0,
+      ss_withholding: 0, medicare_withholding: 0, healthcare_deduction: 0, hsa_contribution: 50,
+      additional_tax_reserve: 0, notes: "Intentional zero payroll tax",
+    };
+    const source = generate([original], 2026, { overrides: [override] }).find((p) => p.date === "2026-12-20")!;
+    const saved = saveCopy(buildPaycheckCopyTemplate({ entry: source, stream: original, override }), "2026-12-31");
+    const copy = generate([original, saved], 2026, { overrides: [override] }).find((p) => p.streamId === "copy1")!;
+    expect(copy).toMatchObject({ ssWithholding: 0, medicareWithholding: 0, taxesWithheld: 2000, netAmount: 7650 });
+    expect(copy.payrollTax).toMatchObject({ fixed: true, socialSecurityFixed: true, medicareFixed: true, additionalMedicare: 0 });
   });
 });
