@@ -25,7 +25,8 @@ import { EMPLOYEE_SOCIAL_SECURITY_RATE } from "./annualPayrollTax";
 import { REGULAR_MEDICARE_TAX_RATE } from "./additionalMedicare";
 import { getFederalIncomeTaxWithheld } from "./federalWithholding";
 import { normalizeFilingType, resolveHealthcarePretaxPayroll, toCanonicalIncomeType, type FilingType } from "./filingTypes";
-import { readPayrollDetail, section125Detail, splitEmployeeDeferral, stripPayrollDetail, withPayrollDetail, type RetirementKind } from "./payrollDetail";
+import { readPayrollDetail, section125Detail, splitEmployeeDeferral, stripPayrollDetail, withPayrollDetail, type Pension415Treatment, type RetirementKind } from "./payrollDetail";
+import { previousPaycheckPlanSource } from "./plannerPaycheckDetail";
 import { defaultW4Elections, estimateFederalWithholding, readW4Elections, W4_ELECTIONS_KEY, type W4Elections } from "./federalWithholdingEstimate";
 import type { PreviewAmounts, AnnualFinancialPreview } from "./annualFinancialPreview";
 import type { PriorYearBasis } from "./safeHarbor";
@@ -66,6 +67,10 @@ export interface SetupPayrollFields {
   otherPreTax: number;
   /** General after-tax deductions. */
   postTax: number;
+  /** Mandatory after-tax employee pension contribution (never an elective deferral). */
+  pension: number;
+  /** Employer pension (defined-benefit) funding. Informational: never deducted, never retirement-account room. */
+  employerDb: number;
   /** 1099 / K-1: cash set aside for tax each period. */
   taxReserve: number;
   /** 1099 / K-1: planned business expenses each period. */
@@ -75,7 +80,7 @@ export interface SetupPayrollFields {
 }
 
 /** A recurring benefit a dated change can start, change or end (0 = ends). */
-export type SetupBenefitField = "healthcare" | "hsa" | "dental" | "vision" | "otherPreTax" | "postTax" | `fsa_${FsaKind}`;
+export type SetupBenefitField = "healthcare" | "hsa" | "dental" | "vision" | "otherPreTax" | "postTax" | "pension" | "employerDb" | `fsa_${FsaKind}`;
 
 /** From `effectiveDate`, this benefit is `amount` each paycheck. Earlier paychecks keep the amount before it. */
 export interface SetupBenefitChange { id: string; field: SetupBenefitField; effectiveDate: string; amount: number }
@@ -109,6 +114,8 @@ export interface SetupSource {
   /** Classification of the employee retirement amount. Empty = unclassified (legacy treatment). */
   retirementKinds: Partial<Record<RetirementKind, number>>;
   retirementConfirmed: boolean;
+  /** Saved plan-specific §415 note of the pension contribution. Carried unchanged; nothing here calculates with it. */
+  pension415?: Pension415Treatment;
   w4: W4Elections;
   /** Form W-4 Step 4(c): extra federal withholding each paycheck at this employer. */
   step4cExtra: number;
@@ -266,7 +273,7 @@ const emptyFields = (): SetupPayrollFields => ({
   federal: { mode: "auto", amount: 0 },
   state: { mode: "entered", amount: 0 },
   retirement: 0, employerRetirement: 0, healthcare: 0, hsa: 0, dental: 0, vision: 0,
-  dentalVisionPretax: true, otherPreTax: 0, postTax: 0, taxReserve: 0, expensePerPeriod: 0, distributionPerPeriod: 0,
+  dentalVisionPretax: true, otherPreTax: 0, postTax: 0, pension: 0, employerDb: 0, taxReserve: 0, expensePerPeriod: 0, distributionPerPeriod: 0,
 });
 
 export function setupIncomeTypeFor(companyType: string | null | undefined): SetupIncomeType {
@@ -343,12 +350,15 @@ export function sourceFromStream(stream: ProjectedIncomeStream, company: SetupCo
       dentalVisionPretax: detail.dentalVisionPretax !== false,
       otherPreTax: cents(Math.max(0, pos(stream.pre_tax_deductions) - classifiedPreTax)),
       postTax: pos(detail.postTax),
+      pension: pos(detail.pension),
+      employerDb: pos(detail.employerDb),
       taxReserve: pos(stream.additional_tax_reserve),
       expensePerPeriod: pos(stream.forecast_expense_per_period),
       distributionPerPeriod: 0,
     },
     retirementKinds: { ...(detail.ret ?? {}) },
     retirementConfirmed: Object.keys(detail.ret ?? {}).length > 0,
+    ...(detail.pension415 ? { pension415: detail.pension415 } : {}),
   };
 }
 
@@ -422,6 +432,15 @@ export function prefillAnnualSetupDraft(input: {
   };
 }
 
+function carriedPension(saved: SetupSource, fallback: AnnualSetupDraft): { pension415?: Pension415Treatment; fields: Partial<SetupPayrollFields> } {
+  const fresh = fallback.sources.find((f) => f.key === saved.key);
+  if (!fresh || (saved.fields as Partial<SetupPayrollFields> | undefined)?.pension !== undefined) return { fields: {} };
+  return {
+    ...(fresh.pension415 ? { pension415: fresh.pension415 } : {}),
+    fields: { pension: fresh.fields.pension, employerDb: fresh.fields.employerDb },
+  };
+}
+
 /** Read a saved draft defensively: anything missing falls back to a fresh prefill value. */
 export function normalizeAnnualSetupDraft(raw: unknown, fallback: AnnualSetupDraft): AnnualSetupDraft {
   if (!raw || typeof raw !== "object") return fallback;
@@ -432,7 +451,8 @@ export function normalizeAnnualSetupDraft(raw: unknown, fallback: AnnualSetupDra
     ...r,
     version: ANNUAL_SETUP_DRAFT_VERSION,
     targetYear: fallback.targetYear,
-    sources: r.sources.map((s) => ({ ...s, fields: { ...emptyFields(), ...(s.fields ?? {}) }, bonuses: s.bonuses ?? [], benefitChanges: s.benefitChanges ?? [], retirementKinds: s.retirementKinds ?? {}, w4: { ...defaultW4Elections(), ...(s.w4 ?? {}) } })),
+    // A draft saved before pension amounts existed takes them from its saved schedule, so staging never drops them.
+    sources: r.sources.map((s) => ({ ...s, ...carriedPension(s, fallback), fields: { ...emptyFields(), ...(s.fields ?? {}), ...carriedPension(s, fallback).fields }, bonuses: s.bonuses ?? [], benefitChanges: s.benefitChanges ?? [], retirementKinds: s.retirementKinds ?? {}, w4: { ...defaultW4Elections(), ...(s.w4 ?? {}) } })),
     newCompanies: r.newCompanies ?? [],
     taxProfile: { ...fallback.taxProfile, ...(r.taxProfile ?? {}) },
     forecastIncome: { ...fallback.forecastIncome, ...(r.forecastIncome ?? {}), oneTimeEvents: r.forecastIncome?.oneTimeEvents ?? [] },
@@ -501,8 +521,10 @@ export function applyRepresentativePaycheck(
 ): { source: SetupSource; notes: string[] } | null {
   const plan = planFromPreviousPaycheck({ paycheck, sameEmployerPaychecks, healthcarePretax: source.healthcarePretax });
   if (!plan) return null;
-  const detail = readPayrollDetail((paycheck as any).notes);
   const f = plan.fields;
+  // The paycheck's own classifications (traditional / Roth split, pension, employer pension funding),
+  // read by the rule the Planner's "Copy a previous paycheck" uses.
+  const detail = readPayrollDetail(previousPaycheckPlanSource(paycheck as any, pos(f.retirement_401k?.amount), sameEmployerPaychecks as any).notes);
   // FSA recorded on the paycheck stays classified (it is inside the pre-tax total).
   const paycheckFsa: Partial<Record<FsaKind, number>> = {};
   for (const k of FSA_KINDS) if (pos((paycheck as any)[FSA_COLUMN[k]]) > 0) paycheckFsa[k] = pos((paycheck as any)[FSA_COLUMN[k]]);
@@ -529,7 +551,10 @@ export function applyRepresentativePaycheck(
         dentalVisionPretax: detail.dentalVisionPretax !== false,
         otherPreTax: cents(Math.max(0, pos(f.pre_tax_deductions?.amount) - classified)),
         postTax: pos(detail.postTax),
+        pension: pos(detail.pension),
+        employerDb: pos(detail.employerDb),
       },
+      pension415: detail.pension415,
       retirementKinds: Object.keys(detail.ret ?? {}).length ? { ...detail.ret } : source.retirementKinds,
     },
   };
@@ -554,6 +579,10 @@ export interface SetupPaycheckPreview {
   /** Other pre-tax including pre-tax dental and vision (the schedule's Other Pre-Tax total). */
   preTaxTotal: number;
   postTax: number;
+  /** Mandatory after-tax pension contribution: lowers the deposit only, never taxable wages or an elective deferral. */
+  pension: number;
+  /** Employer pension funding: informational, never deducted. */
+  employerDb: number;
   /** Plan classification of `retirement` (after a percent election is applied). */
   retirementKinds: Partial<Record<RetirementKind, number>>;
   /** Wages subject to federal income tax this period. */
@@ -631,6 +660,7 @@ export function resolveSetupPaycheck(
   const fsa = isW2 ? cents(fsaTotal(source.fsa ?? {}) + automaticFsa) : 0;
   const preTaxTotal = cents(pos(f.otherPreTax) + dvPre + fsa);
   const postTax = cents(pos(f.postTax) + (f.dentalVisionPretax ? 0 : pos(f.dental) + pos(f.vision)));
+  const pension = isW2 ? pos(f.pension) : 0;
   const ret = resolveSetupRetirement(source, gross);
   const split = splitEmployeeDeferral(ret.total, { ret: ret.kinds });
   const traditional = split.sharedTraditional + split.gov457Traditional;
@@ -652,14 +682,14 @@ export function resolveSetupPaycheck(
   const socialSecurity = isW2 ? cents(ficaWages * EMPLOYEE_SOCIAL_SECURITY_RATE) : 0;
   const medicare = isW2 ? cents(ficaWages * REGULAR_MEDICARE_TAX_RATE) : 0;
   const state = pos(f.state.amount);
-  const net = cents(Math.max(0, gross - federal - state - socialSecurity - medicare - ret.total - preTaxTotal - pos(f.healthcare) - pos(f.hsa) - postTax));
+  const net = cents(Math.max(0, gross - federal - state - socialSecurity - medicare - ret.total - preTaxTotal - pos(f.healthcare) - pos(f.hsa) - postTax - pension));
   return {
     gross,
     payDatesInYear: source.payFrequency === "single" || source.payFrequency === "irregular" ? null : fullYearPayDates(schedule, taxYear).length,
     federal: cents(federal), federalProvenance, federalEstimateMissing,
     state, socialSecurity, medicare,
     retirement: ret.total, retirementKinds: ret.kinds, employerRetirement: pos(f.employerRetirement),
-    healthcare: pos(f.healthcare), hsa: pos(f.hsa), preTaxTotal, postTax, federalTaxableWages, ficaWages, net, automaticFsa,
+    healthcare: pos(f.healthcare), hsa: pos(f.hsa), preTaxTotal, postTax, pension, employerDb: isW2 ? pos(f.employerDb) : 0, federalTaxableWages, ficaWages, net, automaticFsa,
   };
 }
 
@@ -693,6 +723,7 @@ export interface StagedAnnualSetup {
 
 const BENEFIT_LABEL: Record<SetupBenefitField, string> = {
   healthcare: "Health premium", hsa: "HSA", dental: "Dental", vision: "Vision", otherPreTax: "Other pre-tax", postTax: "After-tax",
+  pension: "After-tax pension contribution", employerDb: "Employer pension funding",
   fsa_health: "Health FSA", fsa_dependent_care: "Dependent Care FSA", fsa_limited_purpose: "Limited Purpose FSA",
 };
 export const SETUP_BENEFIT_FIELDS = Object.keys(BENEFIT_LABEL) as SetupBenefitField[];
@@ -700,7 +731,9 @@ export const setupBenefitLabel = (field: SetupBenefitField) => BENEFIT_LABEL[fie
 
 /** The company field preference that shows each deduction in paycheck entry. */
 const BENEFIT_VISIBILITY_KEY = (field: SetupBenefitField): string =>
-  field === "healthcare" ? "healthcare_deduction" : field === "hsa" ? "hsa_contribution" : "pre_tax_deductions";
+  field === "healthcare" ? "healthcare_deduction" : field === "hsa" ? "hsa_contribution"
+    : field === "postTax" ? "after_tax_deductions" : field === "pension" ? "mandatory_pension"
+      : field === "employerDb" ? "employer_db_pension" : "pre_tax_deductions";
 
 /** Field preferences this plan approves for the company: deductions added to its paycheck entry stay shown. */
 export function approvedFieldPreferences(source: SetupSource): Record<string, boolean> {
@@ -773,6 +806,7 @@ function streamFieldsFor(source: SetupSource, p: SetupPaycheckPreview, startDate
     notes: withPayrollDetail(isW2 && source.fsa ? plannerFsaNotes(baseNotes, { ...readPlannerFsa(baseNotes), ...source.fsa }) : baseNotes, {
       dental: f.dental, vision: f.vision, dentalVisionPretax: f.dentalVisionPretax, postTax: f.postTax,
       ret: p.retirementKinds,
+      ...(isW2 ? { pension: p.pension, pension415: source.pension415, employerDb: p.employerDb } : {}),
     }),
   };
 }

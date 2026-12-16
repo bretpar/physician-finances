@@ -71,6 +71,7 @@ import { payrollTaxpayerOfKey } from "../../supabase/functions/_shared/payrollTa
 import { applyAnnualTaxProfile, remainingForecastIncome, type AnnualSetupAssumptions } from "@/lib/annualSetup";
 import { useActiveAnnualSetupAssumptions } from "@/hooks/useAnnualSetup";
 import { readPayrollDetail, splitEmployeeDeferral } from "@/lib/payrollDetail";
+import { ytdDeferralResidual, type YtdDeferralResidual } from "@/lib/ytdClassifiedPayroll";
 import type { ProjectedIncomeStream, ProjectedBonusEvent } from "@/hooks/useProjectedIncome";
 import { computeEmployeeDeferralExclusion, employeeDeferralExclusionLimits, emptyDeferrals, type EmployeeDeferralExclusion } from "@/lib/employeeDeferralExclusion";
 import { validateIncomeLinks, type LinkIssue } from "@/lib/incomeLinkValidation";
@@ -174,7 +175,10 @@ export interface ReconciledYtdSummary {
   /** Section 125 part of the summary (health, dental/vision, payroll HSA) — inside the pre-tax amounts, never an extra deduction. */
   section125: number;
   hsa: number;
+  /** Traditional employee retirement the estimate still takes from the summary (reduces taxable wages). */
   retirement: number;
+  /** Roth employee retirement the summary still adds: counts toward the annual limit, never reduces taxable wages. */
+  rothRetirement?: number;
   /** Business summaries only: the business expenses saved on the summary. */
   expenses: number;
   /** W-2 summaries: whose wages these are, as saved on the summary (null = follow the employer). */
@@ -1040,7 +1044,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     // their share — the exact amount the estimate counts (read by Reports).
     const reconciledYtdSummaries: ReconciledYtdSummary[] = [];
     // Year-to-date catch-up deferrals by owner, for each person's own limit.
-    const catchupDeferrals: Array<{ ownerPerson: unknown; companyId: unknown; companyName: unknown; amount: number }> = [];
+    const catchupDeferrals: Array<{ ownerPerson: unknown; companyId: unknown; companyName: unknown; split: YtdDeferralResidual }> = [];
     // ── Which recorded paychecks replace which year-to-date summary ──
     // A paycheck reduces only the summary of its own employer, in the same
     // income bucket and date range, and reduces at most one summary. Linked
@@ -1098,7 +1102,6 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           const overlapStateW = sum("state_withholding");
           const overlapPayrollPreTax = sum("pre_tax_deductions");
           const overlapHsa = sum("hsa_contribution");
-          const overlapRetire = sum("retirement_401k");
 
           // BUSINESS BUCKET ONLY: also subtract overlapping business income
           // transactions (including this catch-up's own synthetic paired
@@ -1134,7 +1137,10 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
             + (Number(c.other_pretax) || 0);
           const cPayrollPreTax = Math.max(0, cPayrollPreTaxRaw - overlapPayrollPreTax);
           const cHsa = Math.max(0, (Number(c.hsa_contribution) || 0) - overlapHsa);
-          const cRetire = Math.max(0, (Number(c.retirement_401k) || 0) - overlapRetire);
+          // Recorded paychecks replace their share of the summary total first; the
+          // rest keeps the summary's own traditional / Roth classification.
+          const deferralResidual = ytdDeferralResidual(c as any, overlapping);
+          const cRetire = deferralResidual.traditional;
           const cSection125 = Math.max(0, Number(c.healthcare_premiums || 0) + Number(c.dental_vision || 0) - overlapping.reduce((sum: number, e: any) => sum + (isHealthcarePretax(e) ? Number(e.healthcare_deduction || 0) : 0), 0));
           reconciledYtdSummaries.push({
             id: c.id, bucket: targetBucket, companyId: resolvedCompany?.id ?? null,
@@ -1142,6 +1148,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
             periodStart: c.period_start, periodEnd: c.period_end, gross: cGross,
             federalWithheld: targetBucket === "business" ? 0 : cFedW, stateWithheld: cStateW,
             payrollPreTax: cPayrollPreTax, section125: targetBucket === "w2" ? cSection125 + cHsa : 0, hsa: cHsa, retirement: cRetire,
+            rothRetirement: Math.round((deferralResidual.sharedRoth + deferralResidual.gov457Roth) * 100) / 100,
             expenses: targetBucket === "business" ? Math.max(0, Number((c as any).business_expenses) || 0) : 0,
             ownerPerson: (c as any).owner_person === "spouse" ? "spouse" : (c as any).owner_person === "primary" ? "primary" : null,
             ...(targetBucket === "w2"
@@ -1182,8 +1189,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           bucket.section125 += cSection125;
           bucket.hsa += cHsa;
           bucket.retirement += cRetire;
-          if (targetBucket !== "business" && cRetire > 0) {
-            catchupDeferrals.push({ ownerPerson: (c as any).owner_person, companyId: (c as any).company_id, companyName: (c as any).company_name, amount: cRetire });
+          if (targetBucket !== "business" && deferralResidual.total > 0) {
+            catchupDeferrals.push({ ownerPerson: (c as any).owner_person, companyId: (c as any).company_id, companyName: (c as any).company_name, split: deferralResidual });
           }
           if (targetBucket === "business") {
             const catchupExpenses = Math.max(0, Number((c as any).business_expenses) || 0);
@@ -1785,7 +1792,11 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         roth457[who] += split.gov457Roth;
       }
       for (const c of catchupDeferrals) {
-        confirmedDeferrals[c.ownerPerson === "spouse" ? "spouse" : earnerOf(c.companyId, c.companyName)] += c.amount;
+        const who = c.ownerPerson === "spouse" ? "spouse" : earnerOf(c.companyId, c.companyName);
+        confirmedDeferrals[who] += c.split.sharedTraditional;
+        rothDeferrals[who] += c.split.sharedRoth;
+        confirmed457[who] += c.split.gov457Traditional;
+        roth457[who] += c.split.gov457Roth;
       }
       const plannedDeferrals = emptyDeferrals();
       for (const p of projectedPaychecks) {

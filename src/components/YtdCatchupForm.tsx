@@ -12,6 +12,7 @@ import { useTaxSettings } from "@/hooks/useTaxSettings";
 import type { IncomeProfileType } from "@/lib/onboarding";
 import { useOptionalCompanies } from "@/contexts/CompanyContext";
 import { resolveIncomeEarnerFor, earnerToOwnerPerson } from "@/lib/incomeEarner";
+import { buildYtdClassified, hydrateYtdClassified } from "@/lib/ytdClassifiedPayroll";
 
 interface Props {
   initial?: YtdCatchupEntry;
@@ -75,7 +76,12 @@ export function YtdCatchupForm({ initial, onSaved, onCancel, incomeProfileType, 
   const [ssWh, setSsWh] = useState(String(initial?.ss_withholding ?? ""));
   const [medWh, setMedWh] = useState(String(initial?.medicare_withholding ?? ""));
   const [showPretax, setShowPretax] = useState(false);
-  const [r401k, setR401k] = useState(String(initial?.retirement_401k ?? ""));
+  // Traditional and Roth are held apart; the saved retirement amount is their sum and the
+  // Roth part, the pension and employer pension funding are labelled in the summary's notes.
+  const savedClassified = useMemo(() => hydrateYtdClassified(initial), [initial]);
+  const [r401k, setR401k] = useState(initial ? savedClassified.traditional : "");
+  const [rothRetirement, setRothRetirement] = useState(savedClassified.roth);
+  const [pension, setPension] = useState(savedClassified.pension);
   const [hsa, setHsa] = useState(String(initial?.hsa_contribution ?? ""));
   const [healthcare, setHealthcare] = useState(String(initial?.healthcare_premiums ?? ""));
   const [dental, setDental] = useState(String(initial?.dental_vision ?? ""));
@@ -151,12 +157,18 @@ export function YtdCatchupForm({ initial, onSaved, onCancel, incomeProfileType, 
       console.info(`END_YTD_SAVE ${trimmedName} validation:missing_fed`);
       return setError("Enter federal tax withheld year-to-date (enter 0 if none).");
     }
-    const negs = [fedWh, stateWh, ssWh, medWh, r401k, hsa, healthcare, dental, otherPretax, postTax].map(num);
+    const negs = [fedWh, stateWh, ssWh, medWh, r401k, rothRetirement, pension, hsa, healthcare, dental, otherPretax, postTax].map(num);
     if (negs.some((n) => n < 0)) {
       console.info(`END_YTD_SAVE ${trimmedName} validation:negative`);
       return setError("Withholdings and deductions cannot be negative.");
     }
 
+    const classified = buildYtdClassified(
+      isW2Source
+        ? { traditional: r401k, roth: rothRetirement, pension, employerDb: savedClassified.employerDb }
+        : { traditional: "", roth: "", pension: "", employerDb: "" },
+      initial,
+    );
     setLocalSaving(true);
     try {
       // Outer safety timeout — guarantees the button re-enables even if
@@ -181,7 +193,9 @@ export function YtdCatchupForm({ initial, onSaved, onCancel, incomeProfileType, 
           state_withholding: num(stateWh),
           ss_withholding: isW2Source ? num(ssWh) : 0,
           medicare_withholding: isW2Source ? num(medWh) : 0,
-          retirement_401k: isW2Source ? num(r401k) : 0,
+          retirement_401k: classified.retirement_401k,
+          // Sent only when there is something to label, so an untouched legacy summary is saved as before.
+          ...(classified.notes !== String(initial?.notes ?? "") ? { notes: classified.notes } : {}),
           hsa_contribution: isW2Source ? num(hsa) : 0,
           healthcare_premiums: isW2Source ? num(healthcare) : 0,
           dental_vision: isW2Source ? num(dental) : 0,
@@ -336,7 +350,12 @@ export function YtdCatchupForm({ initial, onSaved, onCancel, incomeProfileType, 
           </button>
           {showPretax && (
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
-              <div><Label>401(k) / 403(b)</Label><Input type="number" inputMode="decimal" value={r401k} onChange={(e) => setR401k(e.target.value)} placeholder="0.00" /></div>
+              <div><Label htmlFor="ytd-retirement-traditional">401(k) / 403(b) / TSP (traditional)</Label><Input id="ytd-retirement-traditional" data-testid="ytd-catchup-retirement-traditional" type="number" inputMode="decimal" value={r401k} onChange={(e) => setR401k(e.target.value)} placeholder="0.00" /></div>
+              <div>
+                <Label htmlFor="ytd-retirement-roth">Roth 401(k) / 403(b) / TSP</Label>
+                <Input id="ytd-retirement-roth" data-testid="ytd-catchup-retirement-roth" type="number" inputMode="decimal" value={rothRetirement} onChange={(e) => setRothRetirement(e.target.value)} placeholder="0.00" />
+                <p className="mt-1 text-xs text-muted-foreground">Counts toward your yearly contribution limit. It does not lower taxable wages.</p>
+              </div>
               <div><Label>HSA</Label><Input type="number" inputMode="decimal" value={hsa} onChange={(e) => setHsa(e.target.value)} placeholder="0.00" /></div>
               <div><Label>Health insurance</Label><Input type="number" inputMode="decimal" value={healthcare} onChange={(e) => setHealthcare(e.target.value)} placeholder="0.00" /></div>
               <div><Label>Dental / vision</Label><Input type="number" inputMode="decimal" value={dental} onChange={(e) => setDental(e.target.value)} placeholder="0.00" /></div>
@@ -356,6 +375,13 @@ export function YtdCatchupForm({ initial, onSaved, onCancel, incomeProfileType, 
           <div className="mt-3">
             <Label>Total post-tax deductions</Label>
             <Input type="number" inputMode="decimal" value={postTax} onChange={(e) => setPostTax(e.target.value)} placeholder="0.00" />
+            {isW2Source && (
+              <div className="mt-3">
+                <Label htmlFor="ytd-mandatory-pension">Required after-tax pension contributions</Label>
+                <Input id="ytd-mandatory-pension" data-testid="ytd-catchup-mandatory-pension" type="number" inputMode="decimal" value={pension} onChange={(e) => setPension(e.target.value)} placeholder="0.00" />
+                <p className="mt-1 text-xs text-muted-foreground">For example FERS. Enter it here, not in the total above or in retirement contributions.</p>
+              </div>
+            )}
           </div>
         )}
       </div>

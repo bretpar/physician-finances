@@ -149,10 +149,17 @@ export function setSetupRetirementPercent(source: SetupSource, percent: number |
   return { ...source, retirementPercent: Math.min(100, Math.max(0, Number(percent) || 0)) };
 }
 
-/** Amount going to one plan and tax treatment. The paycheck total becomes the sum of the classified amounts. */
+/**
+ * Amount going to one plan and tax treatment. The paycheck total becomes the
+ * classified amounts plus, once part of it has a plan, whatever has none yet
+ * (that part is traditional money and is never dropped by editing another part).
+ */
 export function setSetupRetirementKindAmount(source: SetupSource, kind: RetirementKind, amount: number): SetupSource {
-  const kinds = { ...(source.retirementKinds ?? {}), [kind]: money(amount) };
-  return { ...source, retirementPercent: null, retirementKinds: kinds, retirementConfirmed: true, fields: { ...source.fields, retirement: kindSum(kinds) } };
+  const before = source.retirementKinds ?? {};
+  // With no plan chosen yet the entered amount is the whole election, as before.
+  const unclassified = Object.keys(before).length ? money(money(source.fields.retirement) - kindSum(before)) : 0;
+  const kinds = { ...before, [kind]: money(amount) };
+  return { ...source, retirementPercent: null, retirementKinds: kinds, retirementConfirmed: true, fields: { ...source.fields, retirement: money(unclassified + kindSum(kinds)) } };
 }
 
 /**

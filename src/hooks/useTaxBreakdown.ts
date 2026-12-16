@@ -411,7 +411,9 @@ export function useTaxBreakdown(
       const agg = ensureAgg(name, s.bucket === "w2" ? "w2" : "other", company?.id || null);
       agg.actualGross += s.gross;
       agg.preTax += s.payrollPreTax;
-      agg.retirement += s.retirement;
+      // Roth is shown in the retirement total but never lowers taxable wages.
+      agg.retirement += s.retirement + (s.rothRetirement || 0);
+      agg.rothRetirement += s.rothRetirement || 0;
       agg.payrollHsa += s.hsa;
       // Shown on the Section 125 line only: it is already inside the pre-tax
       // amounts above, so it is not deducted a second time.

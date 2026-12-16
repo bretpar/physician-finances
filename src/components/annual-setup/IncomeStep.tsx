@@ -24,7 +24,8 @@ import {
   addSetupBenefitChange, addSetupDeductionField, endSetupDeduction, hideSetupDeductionField, removeSetupBenefitChange, setSetupFsa,
   setSetupMethod, setSetupSourceAction, updateSetupBenefitChange, updateSetupSource,
 } from "@/lib/annualSetupEdits";
-import { normalizeFilingType, resolveAdvancedVisibility } from "@/lib/filingTypes";
+import { normalizeFilingType } from "@/lib/filingTypes";
+import { resolvePaycheckFieldVisibility } from "@/lib/paycheckFieldVisibility";
 import { FSA_KINDS, FSA_LABELS, type FsaKind } from "@/lib/fsaDeductions";
 import type { PaycheckPlanMethod } from "@/lib/paycheckPlanMethods";
 import type { W4FilingStatus } from "@/lib/federalWithholdingEstimate";
@@ -54,12 +55,16 @@ function visibilityFor(source: SetupSource, company: SetupCompany | null, draft:
   const newCompany = draft.newCompanies.find((c) => c.id === source.companyId);
   const fallback = source.incomeType === "w2" ? "w2" : source.incomeType === "k1" ? "k1_partnership" : source.incomeType === "1099" ? "1099_schedule_c" : "other";
   const filingType = normalizeFilingType((company?.companyType as string) ?? newCompany?.companyType ?? fallback);
-  const v = resolveAdvancedVisibility(filingType, (company?.advancedFieldVisibility ?? undefined) as any) as Record<string, boolean>;
+  // The same employer settings the paycheck form and the Planner follow.
+  const v = resolvePaycheckFieldVisibility({ filingType, advancedFieldVisibility: company?.advancedFieldVisibility ?? undefined });
   return {
-    state: !!v.state_withholding,
-    healthcare: !!v.healthcare_deduction,
-    hsa: !!v.hsa_contribution,
-    preTax: !!v.pre_tax_deductions,
+    state: v.show("state_withholding"),
+    healthcare: v.show("healthcare_deduction"),
+    hsa: v.show("hsa_contribution"),
+    preTax: v.show("pre_tax_deductions"),
+    afterTax: v.show("after_tax_deductions"),
+    pension: v.show("mandatory_pension"),
+    employerDb: v.show("employer_db_pension"),
     // The tax reserve is a planning input of this setup, not a company field preference.
     reserve: true,
   };
@@ -147,7 +152,9 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
   const summary = source.action === "end" ? undefined : `${setupMoney(paycheck.gross)} · ${setupFrequencyLabel(source.payFrequency)}`;
 
   // A deduction shows when the company's field preferences show it or it was added here. Presentation only.
-  const groupShown = (b: SetupBenefitField) => (b === "healthcare" ? show.healthcare : b === "hsa" ? show.hsa : show.preTax);
+  const groupShown = (b: SetupBenefitField) =>
+    b === "healthcare" ? show.healthcare : b === "hsa" ? show.hsa : b === "postTax" ? show.afterTax
+      : b === "pension" ? show.pension : b === "employerDb" ? show.employerDb : show.preTax;
   const fieldShown = (b: SetupBenefitField) => groupShown(b) || (source.shownDeductions ?? []).includes(b);
   const benefitAmount = (b: SetupBenefitField): number => {
     if (b.startsWith("fsa_")) {
@@ -161,7 +168,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
   const hidden: string[] = [];
   if (editable) {
     if (isW2 && !show.state && f.state.amount > 0) hidden.push(`State withholding ${money2(f.state.amount)}`);
-    if (isW2) for (const b of SETUP_BENEFIT_FIELDS) if (!fieldShown(b) && benefitAmount(b) > 0) hidden.push(`${setupBenefitLabel(b)} ${money2(benefitAmount(b))}`);
+    if (isW2) for (const b of SETUP_BENEFIT_FIELDS) if (b !== "employerDb" && !fieldShown(b) && benefitAmount(b) > 0) hidden.push(`${setupBenefitLabel(b)} ${money2(benefitAmount(b))}`);
   }
   const addable = SETUP_BENEFIT_FIELDS.filter((b) => !fieldShown(b));
   const dvShown = fieldShown("dental") || fieldShown("vision");
@@ -421,6 +428,26 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                       {actions("postTax")}
                     </div>
                   )}
+                  {fieldShown("pension") && (
+                    <div className="space-y-2">
+                      <MoneyField
+                        label="After-tax pension contribution" testId="setup-mandatory-pension" value={f.pension}
+                        onChange={(v) => setField({ pension: v })}
+                        hint="A required pension contribution taken after tax. It lowers your deposit, not your taxable wages, and is not a retirement account contribution."
+                      />
+                      {actions("pension")}
+                    </div>
+                  )}
+                  {fieldShown("employerDb") && (
+                    <div className="space-y-2">
+                      <MoneyField
+                        label="Employer pension funding" testId="setup-employer-db-pension" value={f.employerDb}
+                        onChange={(v) => setField({ employerDb: v })}
+                        hint="Paid by your employer into a pension. For your records only: it is not deducted from your pay."
+                      />
+                      {actions("employerDb")}
+                    </div>
+                  )}
                 </div>
                 {addable.length > 0 && (
                   <div className="sm:max-w-xs">
@@ -477,7 +504,8 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                 {isW2 && <PreviewRow label="Federal withholding" value={money2(paycheck.federal)} />}
                 {isW2 && paycheck.state > 0 && <PreviewRow label="State withholding" value={money2(paycheck.state)} />}
                 {isW2 && <PreviewRow label="Social Security and Medicare" value={money2(paycheck.socialSecurity + paycheck.medicare)} />}
-                {isW2 && <PreviewRow label="Retirement and benefits" value={money2(paycheck.retirement + paycheck.healthcare + paycheck.hsa + paycheck.preTaxTotal + paycheck.postTax)} />}
+                {isW2 && <PreviewRow label="Retirement and benefits" value={money2(paycheck.retirement + paycheck.healthcare + paycheck.hsa + paycheck.preTaxTotal + paycheck.postTax + paycheck.pension)} />}
+                {isW2 && paycheck.employerDb > 0 && <PreviewRow label="Employer pension funding (not deducted)" value={money2(paycheck.employerDb)} />}
                 {isW2 && <PreviewRow label="Expected deposit" value={money2(paycheck.net)} strong />}
                 {!isW2 && <PreviewRow label="Planned expenses" value={money2(f.expensePerPeriod)} />}
                 {!isW2 && <PreviewRow label="Set aside for tax" value={money2(f.taxReserve)} />}

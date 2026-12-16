@@ -5,6 +5,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { getUserOrgId } from "@/hooks/useOrgId";
 import { formatMonthYear } from "@/lib/localDate";
+import { ytdMirrorNotes, ytdSummaryPension } from "@/lib/ytdClassifiedPayroll";
 
 
 export type YtdCatchupSourceType = "w2" | "1099_k1" | "other";
@@ -193,7 +194,9 @@ async function syncCatchupMirror(args: {
     + (Number(c.dental_vision) || 0)
     + (Number(c.other_pretax) || 0);
   const postTax = Number(c.post_tax_deductions) || 0;
-  const net = Math.max(0, gross - fedW - stateW - ssW - medW - r401k - hsa - preTax - postTax);
+  // Mandatory after-tax pension (kept in the summary's labelled notes) leaves the deposit like any other deduction.
+  const pension = isW2 ? ytdSummaryPension(c) : 0;
+  const net = Math.max(0, gross - fedW - stateW - ssW - medW - r401k - hsa - preTax - postTax - pension);
   const periodLabel = formatMonthYear(c.period_end) || c.period_end;
   const friendlyName = "YTD Catch-Up Entry";
   const friendlyNote = `Setup income through ${periodLabel}`;
@@ -454,7 +457,8 @@ async function syncCatchupMirror(args: {
       // showing it in dashboard totals + the Personal Income ledger.
       include_in_tax_estimate: false,
       include_in_cash_flow: false,
-      notes: friendlyNote,
+      // The ledger copy carries the summary's own traditional / Roth and pension labels.
+      notes: isW2 ? ytdMirrorNotes(friendlyNote, c) : friendlyNote,
       status: "received",
       origin_type: "ytd_catchup",
       entry_kind: "ytd_catchup",
