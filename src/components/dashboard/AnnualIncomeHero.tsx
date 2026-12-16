@@ -39,6 +39,7 @@ export default function AnnualIncomeHero({ amount, modeLabel, subtext, toggle, t
           <p className="mt-2 text-4xl sm:text-5xl font-bold tabular-nums tracking-tight text-foreground">
             {fmt(animated)}
           </p>
+          <p className="mt-2 text-xs text-foreground/60">{modeLabel}</p>
           {breakdown && breakdown.length > 0 && (
             <dl className="mt-4 space-y-1 text-xs sm:text-sm" data-testid="income-reconciliation">
               {breakdown.map((row) => (

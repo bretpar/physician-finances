@@ -44,8 +44,6 @@ import { parseLocalDate } from "@/lib/localDate";
 
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { computeBusinessSummary } from "@/lib/businessSummary";
-import { useHomeOfficeDeductions } from "@/hooks/useHomeOfficeDeductions";
-import { getIncludedHomeOfficeTotal } from "@/lib/homeOfficeDeduction";
 import { buildIncomeClassifier } from "@/lib/incomeTransactionClassification";
 
 const fmtWhole = (n: number) =>
@@ -181,8 +179,6 @@ export default function Dashboard() {
   const now = useMemo(() => new Date(), []);
   // Every figure below belongs to the shared selected financial year.
   const { year: currentYear, context: financialYear, position: yearPosition, isCurrent: isCurrentYearView } = useFinancialYear();
-  // Home office is a tax-only deduction: shown beside recorded expenses, never as one.
-  const { data: homeOfficeDeductions = [] } = useHomeOfficeDeductions(currentYear);
   // Month "today" sits in: December for a finished year, January before a year starts.
   const currentMonth = yearPosition === "past" ? 11 : yearPosition === "future" ? 0 : now.getMonth();
   const defaultQuarter = defaultQuarterForYear(financialYear, getCurrentQuarter(now).quarter as 1 | 2 | 3 | 4);
@@ -379,34 +375,6 @@ export default function Dashboard() {
     ? activeDebug.otherIncome - investmentsValue + otherBusinessValue
     : Math.max(0, summary.personalIncome - summary.w2Income - investmentsValue);
   const otherValue = Math.max(0, otherValueRaw);
-  // Headline: income after business expenses, before personal deductions and
-  // taxes — exactly the four cards below. Display only: the tax estimate keeps
-  // its own gross income, net business profit, AGI and taxable income.
-  const incomeAfterExpensesValue = businessProfitValue + w2TotalValue + investmentsValue + otherValue;
-  const incomeBeforeExpensesValue = incomeAfterExpensesValue + businessSummary.deductions;
-  // What the tax estimate counts as gross income for the same view. Any gap is
-  // shown as it is, never adjusted away.
-  const estimateGrossDifference = activeDebug ? annualIncomeValue - incomeBeforeExpensesValue : 0;
-  // Recorded expenses (shown above) versus what the tax estimate deducts for
-  // business. The extra is tax-only: home office, vehicle mileage outside the
-  // recorded total, and anything else, each stated as it is.
-  const estimateBusinessDeductions = activeDebug
-    ? Number(activeDebug.grossBusinessIncome || 0) - Number(activeDebug.netBusinessProfit || 0)
-    : businessSummary.deductions;
-  // The estimate's vehicle (mileage) deduction is its total less its expense line.
-  const estimateMileageDeduction = activeDebug ? estimateBusinessDeductions - Number(activeDebug.businessExpenses || 0) : 0;
-  const additionalTaxDeductions = estimateBusinessDeductions - businessSummary.deductions;
-  const homeOfficeAdditional = getIncludedHomeOfficeTotal(homeOfficeDeductions);
-  const vehicleAdditional = activeDebug ? estimateMileageDeduction - businessSummary.mileageDeduction : 0;
-  const otherAdditional = additionalTaxDeductions - homeOfficeAdditional - vehicleAdditional;
-  const additionalParts = [
-    Math.abs(homeOfficeAdditional) >= 1 ? `home office ${fmtWhole(homeOfficeAdditional)}` : null,
-    Math.abs(vehicleAdditional) >= 1 ? `vehicle ${fmtWhole(vehicleAdditional)}` : null,
-    Math.abs(otherAdditional) >= 1 ? `other ${fmtWhole(otherAdditional)}` : null,
-  ].filter(Boolean).join(", ");
-  const additionalDeductionsNote = Math.abs(additionalTaxDeductions) >= 1
-    ? ` Your tax estimate deducts ${fmtWhole(estimateBusinessDeductions)} for business: the ${fmtWhole(businessSummary.deductions)} recorded here ${additionalTaxDeductions > 0 ? "plus" : "less"} ${fmtWhole(Math.abs(additionalTaxDeductions))} of ${additionalTaxDeductions > 0 ? "additional tax deductions" : "amounts it does not deduct"}${additionalParts ? ` (${additionalParts})` : ""}. Those are not subtracted from this total.`
-    : "";
 
   // ── Monthly income (actual + planned) ─────────────────────────────────────
   const monthlyIncome: MonthBreakdown[] = (() => {
@@ -529,24 +497,9 @@ export default function Dashboard() {
       <div data-testid="dashboard-summary">
 
         <AnnualIncomeHero
-          amount={incomeAfterExpensesValue}
-          title="Total Income After Business Expenses"
-          breakdown={[
-            { label: "Income before business expenses", amount: incomeBeforeExpensesValue },
-            { label: "Recorded business expenses and mileage", amount: -businessSummary.deductions },
-            { label: "Income after business expenses", amount: incomeAfterExpensesValue, strong: true },
-          ]}
-          footnote={
-            (Math.abs(estimateGrossDifference) >= 1
-              ? `Your tax estimate counts ${fmtWhole(annualIncomeValue)} of income before business expenses, ${fmtWhole(Math.abs(estimateGrossDifference))} ${estimateGrossDifference > 0 ? "more" : "less"} than shown here. That difference is not yet explained by these cards.`
-              : "Before personal deductions and taxes. Business income is shown after its recorded expenses.") + additionalDeductionsNote
-          }
-          modeLabel={
-            yearPosition === "past" ? `Income recorded for ${currentYear}`
-              : yearPosition === "future" ? `Projected income for ${currentYear}`
-              : projection ? "Includes planned/future income" : "Income received so far this year"
-          }
-          subtext={methodLabel}
+          amount={annualIncomeValue}
+          title="Total Gross Income"
+          modeLabel={projection ? "Includes actual and projected income." : "Income received so far this year."}
           toggle={<IncomeModeToggle alwaysShow={isW2Only} />}
         />
       </div>
