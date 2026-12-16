@@ -16,6 +16,7 @@ import { carryPayrollDetail, stripPayrollDetail } from "@/lib/payrollDetail";
 import { recommendDeferralAdjustments } from "@/lib/annualPayrollTax";
 import { InvestmentIncompleteNotice } from "@/components/tax/InvestmentIncompleteNotice";
 import { FSA_KINDS, FSA_LABELS, fsaTotal, readPlannerFsa, plannerFsaNotes, projectFsa, readFsaConfigs, type FsaKind } from "@/lib/fsaDeductions";
+import { PLANNER_DEDUCTION_FIELDS, resolvePaycheckFieldVisibility } from "@/lib/paycheckFieldVisibility";
 import { employerMatchFormulaByStream, isW2CompanyType, plannerEmployerInput, plannerEmployerNotes } from "@/lib/employerMatchPaycheck";
 import { fsaConfigsByStream, healthcarePretaxByStream } from "@/hooks/useProjectedIncome";
 import { buildTotalFederalPayrollTaxes } from "@/lib/federalWithholding";
@@ -82,7 +83,6 @@ import {
 import { useCreateIncomeSource, type SourceKind } from "@/hooks/useIncomeSources";
 import {
   normalizeFilingType, resolveHealthcarePretaxPayroll,
-  resolveAdvancedVisibility,
   resolveEmployerPaycheckReduction,
   toCanonicalIncomeType,
   type ToggleKey,
@@ -308,6 +308,12 @@ import { deriveOtherPreTax, pickExistingBankTransactionId } from "@/lib/plannerO
 
 
 
+
+/** Non-payroll business draw (Schedule C, K-1, S-corp distribution). */
+const isBusinessDrawSubtype = (subtype: string | null | undefined): boolean => {
+  const f = subtypeMeta(subtype ?? "")?.filingType ?? normalizeFilingType(subtype ?? "");
+  return f === "1099_schedule_c" || f === "k1_partnership" || f === "scorp_distribution";
+};
 
 const emptyForm = (monthIdx?: number, planYear?: number): StreamForm => {
   const now = new Date();
@@ -862,7 +868,10 @@ export default function ProjectedIncome() {
   /** Resolve which advanced fields to render — driven by selected company's
    *  Settings → Advanced tax settings. Falls back to filing-type defaults
    *  derived from the chosen UI subtype when no company is linked. */
-  const visibleFields = useMemo<Record<ToggleKey, boolean>>(() => {
+  const isBusinessSubtype = useMemo(() => isBusinessDrawSubtype(form.ui_income_subtype), [form.ui_income_subtype]);
+  // One shared resolver (also used by the single-paycheck editor and the
+  // Personal Income form): every field follows its own employer setting.
+  const formVisibility = useMemo(() => {
     const company = form.source_id
       ? companies.find((c) => c.id === form.source_id)
       : undefined;
@@ -870,13 +879,9 @@ export default function ProjectedIncome() {
     const filingType = company?.companyType
       ? normalizeFilingType(company.companyType)
       : (meta?.filingType ?? normalizeFilingType(form.ui_income_subtype));
-    return resolveAdvancedVisibility(filingType, company?.advancedFieldVisibility);
-  }, [companies, form.source_id, form.ui_income_subtype]);
-  const isBusinessSubtype = useMemo(() => {
-    const meta = subtypeMeta(form.ui_income_subtype);
-    const f = meta?.filingType ?? normalizeFilingType(form.ui_income_subtype);
-    return f === "1099_schedule_c" || f === "k1_partnership" || f === "scorp_distribution";
-  }, [form.ui_income_subtype]);
+    return resolvePaycheckFieldVisibility({ filingType, advancedFieldVisibility: company?.advancedFieldVisibility, businessDraw: isBusinessSubtype });
+  }, [companies, form.source_id, form.ui_income_subtype, isBusinessSubtype]);
+  const visibleFields: Record<ToggleKey, boolean> = formVisibility.fields;
 
   /**
    * Relevance layer on top of the company toggles: hides advanced fields that
@@ -884,13 +889,12 @@ export default function ProjectedIncome() {
    * saving still uses `showField` so no stored values change meaning.
    */
   const isRelevant = (key: ToggleKey): boolean => {
-    if (!visibleFields[key]) return false;
+    // Company toggles (payroll health insurance / HSA never apply to business draws).
+    if (!formVisibility.show(key)) return false;
     // Catch-all withheld duplicates the detailed W-2 payroll breakdown.
     if (key === "taxes_withheld" && visibleFields.federal_withholding) return false;
     // State withholding only when the user tracks a state income tax.
     if (key === "state_withholding" && !taxSettings?.stateIncomeTaxEnabled) return false;
-    // Payroll-style pre-tax deductions don't apply to non-payroll business draws.
-    if ((key === "healthcare_deduction" || key === "hsa_contribution") && isBusinessSubtype) return false;
     // Nothing to reserve separately when payroll already withholds for you.
     if (key === "additional_tax_reserve" && visibleFields.federal_withholding && !isBusinessSubtype) return false;
     return true;
@@ -915,9 +919,11 @@ export default function ProjectedIncome() {
     const filingType = company?.companyType
       ? normalizeFilingType(company.companyType)
       : (subtypeMeta(sub)?.filingType ?? normalizeFilingType(sub));
-    const vis = resolveAdvancedVisibility(filingType, company?.advancedFieldVisibility);
+    const fields = resolvePaycheckFieldVisibility({ filingType, advancedFieldVisibility: company?.advancedFieldVisibility, businessDraw: isBusinessDrawSubtype(sub) });
     return {
-      visible: !!vis.employer_retirement_contribution,
+      /** Same resolver as the schedule editor, for this paycheck's employer. */
+      fields,
+      visible: fields.show("employer_retirement_contribution"),
       reduces: resolveEmployerPaycheckReduction(filingType, company?.advancedFieldVisibility).retirement,
     };
   };
@@ -2674,7 +2680,7 @@ export default function ProjectedIncome() {
                   )}
 
                   {/* Pre-tax deductions */}
-                  {(showField("retirement_401k") || showField("healthcare_deduction") || showField("hsa_contribution") || showField("pre_tax_deductions")) && (
+                  {formVisibility.showsAny(PLANNER_DEDUCTION_FIELDS, isW2Subtype) && (
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       {showField("retirement_401k") && (
                         <div className="space-y-1.5">
@@ -2727,15 +2733,17 @@ export default function ProjectedIncome() {
                           <Input type="number" min="0" step="0.01" placeholder="0.00"
                             value={form.pre_tax_deductions}
                             onChange={(e) => setField("pre_tax_deductions", e.target.value)} />
-                          {isW2Subtype && FSA_KINDS.filter((k) => readFsaConfigs(companies.find((c) => c.id === form.source_id)?.advancedFieldVisibility)[k]?.enabled).map((k) => (
-                            <div key={k} className="space-y-1">
-                              <Label className="text-xs text-muted-foreground">Included {FSA_LABELS[k]}</Label>
-                              <Input type="number" min="0" step="0.01" placeholder="From employer settings" value={form.fsa_included?.[k] ?? ""}
-                                onChange={(e) => setForm((p) => ({ ...p, fsa_included: { ...p.fsa_included, [k]: e.target.value } }))} />
-                            </div>
-                          ))}
                         </div>
                       )}
+                      {/* FSA follows the employer's FSA settings only, never the Other pre-tax field. */}
+                      {isW2Subtype && formVisibility.fsaKinds.map((k) => (
+                        <div key={k} className="space-y-1.5">
+                          <Label className="text-xs text-muted-foreground">Included {FSA_LABELS[k]}</Label>
+                          <Input type="number" min="0" step="0.01" placeholder="From employer settings" value={form.fsa_included?.[k] ?? ""}
+                            data-testid={`planner-fsa-${k}`}
+                            onChange={(e) => setForm((p) => ({ ...p, fsa_included: { ...p.fsa_included, [k]: e.target.value } }))} />
+                        </div>
+                      ))}
                     </div>
                   )}
 
@@ -2911,7 +2919,11 @@ export default function ProjectedIncome() {
             <div className="space-y-3">
 
             {(() => {
-              const empVisible = !!overrideTarget && employerSettingsForStream(overrideTarget.streamId).visible;
+              // Same employer-specific visibility as the schedule editor. Hidden
+              // amounts stay in the form state and are saved back unchanged.
+              const ovVis = employerSettingsForStream(overrideTarget?.streamId).fields;
+              const showsRetirement = ovVis.showsAny(["retirement_401k", "employer_retirement_contribution"], false);
+              const showsDeductions = ovVis.showsAny(["healthcare_deduction", "hsa_contribution", "pre_tax_deductions"]);
               const employerAmt = num(overrideForm.employer_retirement_contribution);
               type OvKey = Exclude<keyof OverrideForm, "detailed" | "tax_classified" | "fsa_included">;
               // Editing a classified component marks the occurrence as owning its breakdown.
@@ -2965,12 +2977,12 @@ export default function ProjectedIncome() {
                     {summary("Tax",
                       taxIsClassified ? String(classifiedTax) : overrideForm.taxes_withheld,
                       taxIsClassified, (v) => setOverrideForm((p) => ({ ...p, taxes_withheld: v })), "override-summary-tax")}
-                    {summary("Retirement",
+                    {showsRetirement && summary("Retirement",
                       employerAmt > 0 ? String(num(overrideForm.retirement_401k) + employerAmt) : overrideForm.retirement_401k,
-                      employerAmt > 0, (v) => setOverrideForm((p) => ({ ...p, retirement_401k: v })), "override-summary-retirement")}
-                    {summary("Deductions",
+                      employerAmt > 0 || !ovVis.show("retirement_401k"), (v) => setOverrideForm((p) => ({ ...p, retirement_401k: v })), "override-summary-retirement")}
+                    {showsDeductions && summary("Deductions",
                       overrideForm.detailed ? String(sumDetailedDeductions(overrideForm)) : overrideForm.pre_tax_deductions,
-                      overrideForm.detailed, (v) => setOverrideForm((p) => ({ ...p, pre_tax_deductions: v })), "override-summary-deductions")}
+                      overrideForm.detailed || !ovVis.show("pre_tax_deductions"), (v) => setOverrideForm((p) => ({ ...p, pre_tax_deductions: v })), "override-summary-deductions")}
                   </div>
 
                   <Collapsible
@@ -3007,22 +3019,34 @@ export default function ProjectedIncome() {
                               )}
                             </AccordionContent>
                           </AccordionItem>
-                          <AccordionItem value="retirement">
+                          {showsRetirement && (
+                          <AccordionItem value="retirement" className={cn(!showsDeductions && "border-b-0")}>
                             <AccordionTrigger className="py-2 text-sm">Retirement</AccordionTrigger>
                             <AccordionContent className="grid grid-cols-2 gap-2 pb-3">
-                              {field("Employee contribution", "retirement_401k")}
-                              {(empVisible || employerAmt > 0) &&
+                              {ovVis.show("retirement_401k") && field("Employee contribution", "retirement_401k", "override-employee-retirement")}
+                              {ovVis.show("employer_retirement_contribution") &&
                                 field("Employer contribution", "employer_retirement_contribution", "override-employer-retirement")}
                             </AccordionContent>
                           </AccordionItem>
+                          )}
+                          {showsDeductions && (
                           <AccordionItem value="deductions" className="border-b-0">
                             <AccordionTrigger className="py-2 text-sm">Deductions</AccordionTrigger>
                             <AccordionContent className="grid grid-cols-2 gap-2 pb-3">
-                              {field("Health insurance", "healthcare_deduction")}
-                              {taxSettings?.hsaEnabled && field("HSA", "hsa_contribution")}
-                              {field("Other pre-tax", "pre_tax_deductions")}
+                              {ovVis.show("healthcare_deduction") && field("Health insurance", "healthcare_deduction", "override-healthcare")}
+                              {ovVis.show("hsa_contribution") && field("HSA", "hsa_contribution", "override-hsa")}
+                              {ovVis.show("pre_tax_deductions") && field("Other pre-tax", "pre_tax_deductions", "override-other-pretax")}
+                              {ovVis.fsaKinds.map((k) => (
+                                <div key={k} className="space-y-1">
+                                  <Label className="text-xs text-muted-foreground">{FSA_LABELS[k]} included in pre-tax</Label>
+                                  <Input type="number" inputMode="decimal" min="0" step="0.01" className="h-9 tabular-nums" placeholder="From employer settings"
+                                    data-testid={`override-fsa-${k}`} value={overrideForm.fsa_included?.[k] ?? ""}
+                                    onChange={(e) => setOverrideForm((p) => ({ ...p, fsa_included: { ...p.fsa_included, [k]: e.target.value } }))} />
+                                </div>
+                              ))}
                             </AccordionContent>
                           </AccordionItem>
+                          )}
                         </Accordion>
                         {/* Saved for taxes — separate from payroll withholding; never part of the Tax summary. */}
                         <div className="pt-2">{field("Additional tax reserve", "additional_tax_reserve")}</div>
@@ -3034,13 +3058,6 @@ export default function ProjectedIncome() {
             })()}
 
             <div className="space-y-1.5">
-              {isW2CompanyType(streams.find((s) => s.id === overrideTarget?.streamId)?.company_type ?? "") && FSA_KINDS.filter((k) => readFsaConfigs(companies.find((c) => c.id === streams.find((s) => s.id === overrideTarget?.streamId)?.source_id)?.advancedFieldVisibility)[k]?.enabled).map((k) => (
-                <div key={k} className="space-y-1">
-                  <Label className="text-xs text-muted-foreground">{FSA_LABELS[k]} included in pre-tax</Label>
-                  <Input type="number" min="0" step="0.01" placeholder="From employer settings" value={overrideForm.fsa_included?.[k] ?? ""}
-                    onChange={(e) => setOverrideForm((p) => ({ ...p, fsa_included: { ...p.fsa_included, [k]: e.target.value } }))} />
-                </div>
-              ))}
               <Label className="text-xs">Notes (optional)</Label>
               <Input
                 value={overrideForm.notes}

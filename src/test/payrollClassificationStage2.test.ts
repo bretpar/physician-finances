@@ -26,13 +26,13 @@ const VA: PaycheckMoneyForm = {
   after_tax_deductions: "54.40", employer_retirement_contribution: "648.96", employer_db_pension: "2063.69",
 };
 const ctx = (over: Partial<PaycheckMoneyContext> = {}): PaycheckMoneyContext => ({
-  stateIncomeTaxEnabled: false, rothVisible: true, employerReduces: { retirement: false, hsa: false }, ...over,
+  stateIncomeTaxEnabled: false, employerReduces: { retirement: false, hsa: false }, ...over,
 });
 /** The row the Add path inserts for a form. */
 const savedRow = (form: PaycheckMoneyForm, c = ctx()) =>
   buildIncomeEntryRow({ name: "VA paycheck", income_type: "w2_user", income_date: "2026-03-13", ...buildPaycheckMoneyPayload(form, c) } as any) as any;
 /** Reopen a saved row in the editor (what openEdit does). */
-const reopen = (row: any, rothVisible = true): { form: PaycheckMoneyForm; ctx: PaycheckMoneyContext } => ({
+const reopen = (row: any): { form: PaycheckMoneyForm; ctx: PaycheckMoneyContext } => ({
   form: {
     ...blank,
     gross_amount: String(row.gross_amount), net_received: String(row.deposited_amount),
@@ -41,9 +41,9 @@ const reopen = (row: any, rothVisible = true): { form: PaycheckMoneyForm; ctx: P
     deductions_pre_tax: String(row.pre_tax_deductions), healthcare_deduction: String(row.healthcare_deduction),
     hsa_contribution: String(row.hsa_contribution), employer_hsa_contribution: String(row.employer_hsa_contribution),
     employer_retirement_contribution: String(row.employer_retirement_contribution),
-    ...hydratePaycheckClassified(row, rothVisible),
+    ...hydratePaycheckClassified(row),
   },
-  ctx: ctx({ rothVisible, savedNotes: row.notes, savedRetirement: row.retirement_401k }),
+  ctx: ctx({ savedNotes: row.notes, savedRetirement: row.retirement_401k }),
 });
 
 describe("VA fixture: preview and saved fallback net agree", () => {
@@ -158,9 +158,9 @@ describe("hidden fields", () => {
 
   it("amounts of hidden fields survive an edit, still count, and reappear when re-enabled", () => {
     const row = savedRow({ ...VA, retirement_roth: "200" });
-    // Every new field hidden: the employee field shows the whole elective amount.
-    const hidden = reopen(row, false);
-    expect(hidden.form.retirement_pretax).toBe("848.96");
+    // Every new field hidden: the form still holds traditional and Roth apart.
+    const hidden = reopen(row);
+    expect(hidden.form).toMatchObject({ retirement_pretax: "648.96", retirement_roth: "200" });
     // The user changes only the gross; hidden amounts are saved back unchanged.
     const edited = { ...hidden.form, gross_amount: "13000", net_received: "" };
     const next = buildIncomeEntryRow({ name: "x", income_type: "w2_user", ...buildPaycheckMoneyPayload(edited, hidden.ctx) } as any) as any;
@@ -171,7 +171,7 @@ describe("hidden fields", () => {
     expect(next.deposited_amount).toBe(Math.round((13000 - 2831.7 - 848.96 - 571.08 - 54.4) * 100) / 100);
     expect(paycheckClassification(edited, hidden.ctx).federalTaxableWages).toBe(12351.04);
     // Re-enabled: the saved values come back.
-    expect(reopen(next, true).form).toMatchObject({
+    expect(reopen(next).form).toMatchObject({
       retirement_pretax: "648.96", retirement_roth: "200", mandatory_pension: "571.08",
       employer_db_pension: "2063.69", after_tax_deductions: "54.4",
     });
@@ -210,7 +210,7 @@ describe("Roth and after-tax money never lower taxable wages", () => {
   });
 
   it("with the Roth field hidden, a saved Roth part is still excluded from the traditional amount", () => {
-    const hidden = reopen(savedRow(mixed), false);
+    const hidden = reopen(savedRow(mixed));
     expect(paycheckTraditionalRetirement(hidden.form, hidden.ctx)).toBe(648.96);
   });
 });
@@ -222,8 +222,8 @@ describe("legacy records", () => {
     employer_retirement_contribution: 250, retirement_401k: 500, notes: "Night shift",
   };
   it("an untagged row is saved back exactly: no tag, no reclassification", () => {
-    for (const rothVisible of [true, false]) {
-      const again = reopen(legacy, rothVisible);
+    {
+      const again = reopen(legacy);
       expect(again.form).toMatchObject({ retirement_pretax: "500", retirement_roth: "0", mandatory_pension: "0", employer_db_pension: "0", after_tax_deductions: "0" });
       const next = buildPaycheckMoneyPayload(again.form, again.ctx);
       expect(next).toMatchObject({ retirement_401k: 500, deposited_amount: 6500, pre_tax_deductions: 100, notes: "Night shift" });

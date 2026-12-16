@@ -12,7 +12,10 @@
  *     employer defined-benefit funding and other after-tax deductions live in
  *     the notes detail tag (see `payrollDetailCore`).
  *   • Field visibility is presentation only: a hidden field's amount is
- *     whatever was loaded, so it is saved back unchanged.
+ *     whatever was loaded, so it is saved back unchanged. The form always
+ *     holds the traditional and the Roth amount apart, whether or not the
+ *     employer's Settings show the Roth field, so switching employers never
+ *     turns Roth money into traditional money (or the reverse).
  *   • Existing plan-specific classifications are kept; nothing reclassifies a
  *     legacy (untagged) amount.
  * Pure.
@@ -40,8 +43,9 @@ export interface PaycheckMoneyForm {
   ss_withholding: string;
   medicare_withholding: string;
   total_federal_payroll_taxes: string;
-  /** Traditional part when the Roth field is shown; otherwise the whole employee amount. */
+  /** Traditional (or unclassified legacy) employee amount; never includes the Roth part. */
   retirement_pretax: string;
+  /** Roth employee amount, kept whether or not its field is shown. */
   retirement_roth: string;
   mandatory_pension: string;
   employer_db_pension: string;
@@ -60,8 +64,6 @@ export interface PaycheckMoneyForm {
 
 export interface PaycheckMoneyContext {
   stateIncomeTaxEnabled: boolean;
-  /** The employer's Settings show the Roth field (the form then holds traditional and Roth apart). */
-  rothVisible: boolean;
   employerReduces?: { retirement: boolean; hsa: boolean };
   healthcarePretax?: boolean;
   /** Notes of the saved row being edited (carry its detail tag); null/undefined for a new paycheck. */
@@ -124,14 +126,13 @@ export function reclassifyRetirement(
 /** Form values for the classified fields of a saved row. */
 export function hydratePaycheckClassified(
   row: { retirement_401k?: unknown; notes?: string | null },
-  rothVisible: boolean,
 ): Pick<PaycheckMoneyForm, "retirement_pretax" | "retirement_roth" | "mandatory_pension" | "employer_db_pension" | "after_tax_deductions" | "notes"> {
   const detail = readPayrollDetail(row.notes);
   const total = pos(row.retirement_401k);
   const split = splitEmployeeDeferral(total, detail);
   const roth = cents(split.sharedRoth + split.gov457Roth);
   return {
-    retirement_pretax: String(rothVisible ? cents(Math.max(0, total - roth)) : total),
+    retirement_pretax: String(cents(Math.max(0, total - roth))),
     retirement_roth: String(roth),
     mandatory_pension: String(detail.pension ?? 0),
     employer_db_pension: String(detail.employerDb ?? 0),
@@ -141,17 +142,16 @@ export function hydratePaycheckClassified(
 }
 
 /** The row's whole employee elective amount (traditional + Roth). */
-export function paycheckRetirementTotal(form: PaycheckMoneyForm, ctx: PaycheckMoneyContext): number {
-  return cents(ctx.rothVisible ? pos(form.retirement_pretax) + pos(form.retirement_roth) : pos(form.retirement_pretax));
+export function paycheckRetirementTotal(form: PaycheckMoneyForm, _ctx?: PaycheckMoneyContext): number {
+  return cents(pos(form.retirement_pretax) + pos(form.retirement_roth));
 }
 
 /** The detail tag content the form saves. */
 export function paycheckDetail(form: PaycheckMoneyForm, ctx: PaycheckMoneyContext): PayrollDetail {
   const base = readPayrollDetail(ctx.savedNotes);
   const next: PayrollDetail = { ...base, pension: pos(form.mandatory_pension), employerDb: pos(form.employer_db_pension), postTax: pos(form.after_tax_deductions) };
-  if (ctx.rothVisible) {
-    next.ret = reclassifyRetirement(base.ret, pos(form.retirement_pretax), pos(form.retirement_roth), pos(ctx.savedRetirement));
-  }
+  // Independent of which fields the employer's Settings show.
+  next.ret = reclassifyRetirement(base.ret, pos(form.retirement_pretax), pos(form.retirement_roth), pos(ctx.savedRetirement));
   return next;
 }
 

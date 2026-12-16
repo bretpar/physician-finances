@@ -72,7 +72,10 @@ export function plannerEmployerInput(row?: { notes?: string | null; employer_ret
 
 /**
  * Paycheck-form precedence: an explicit / saved amount (manual mode) always
- * wins; otherwise the formula estimate; otherwise leave the field as is.
+ * wins; otherwise the SELECTED employer's formula estimate. An automatic
+ * amount is only ever an unconfirmed estimate, so when the selected employer
+ * has no per-paycheck estimate (no formula, flat annual, no gross) it is
+ * cleared: another employer's estimate never stays behind as a contribution.
  */
 export function resolvePaycheckEmployerAmount(args: {
   mode: EmployerAmountMode;
@@ -83,5 +86,5 @@ export function resolvePaycheckEmployerAmount(args: {
 }): string {
   if (args.mode === "manual") return args.current;
   const est = estimatePaycheckEmployerMatch(args.formula, args.gross, args.employeeDeferral);
-  return est == null ? args.current : est > 0 ? String(est) : "";
+  return est != null && est > 0 ? String(est) : "";
 }

@@ -1,8 +1,9 @@
 import { useFinancialYear } from "@/lib/financialYearStore";
 import { isInTaxYear } from "@/lib/taxYearScope";
+import { resolvePaycheckFieldVisibility } from "@/lib/paycheckFieldVisibility";
 import { paycheckFormulaForCompany, plannerEmployerNotes, resolvePaycheckEmployerAmount, type EmployerAmountMode } from "@/lib/employerMatchPaycheck";
 import { FSA_COLUMN, FSA_KINDS, FSA_LABELS, refreshFsaDefaults, fsaTotal, readFsaConfigs, type FsaKind } from "@/lib/fsaDeductions";
-import { useState, useMemo, useEffect, useRef } from "react";
+import { useState, useMemo, useEffect } from "react";
 import type { CoverageStatus } from "@/lib/catchUpRecommendation";
 
 import { Plus, Pencil, Trash2, Wallet, ChevronDown, ChevronRight, Paperclip, Link2, Info, X } from "lucide-react";
@@ -61,7 +62,7 @@ import { RecommendedSetAsideInfo } from "@/components/RecommendedSetAsideInfo";
 import { SourceEmployerCombobox, persistNewSourceIfRequested } from "@/components/SourceEmployerCombobox";
 import { useCreateIncomeSource, type SourceKind } from "@/hooks/useIncomeSources";
 import { useCompanies } from "@/contexts/CompanyContext";
-import { normalizeFilingType, resolveAdvancedVisibility,
+import { normalizeFilingType,
   resolveEmployerPaycheckReduction, type ToggleKey } from "@/lib/filingTypes";
 import { useTaxSettings } from "@/hooks/useTaxSettings";
 import { filterIncomeTypeOptions, isIncomeEntryTypeDisabled } from "@/lib/householdIncomeProfile";
@@ -447,43 +448,33 @@ export default function PersonalIncome() {
    * (e.g. non-W2 personal entries don't show the source picker), fall back to
    * the filing-type defaults derived from the UI income type.
    */
-  const visibilityFor = (sourceId: string | null | undefined, incomeType: string): Record<ToggleKey, boolean> => {
-    const company = sourceId ? companies.find((c) => c.id === sourceId) : undefined;
+  // One shared resolver (also used by the Planner editors): every field
+  // follows its own employer setting.
+  const fieldVisibility = useMemo(() => {
+    const company = form.source_id ? companies.find((c) => c.id === form.source_id) : undefined;
     // Map UI income type → filing type. W-2 personal income → "w2" filing type.
-    const filingType = normalizeFilingType(isW2Type(incomeType) ? "w2" : incomeType);
-    return resolveAdvancedVisibility(filingType, company?.advancedFieldVisibility);
-  };
-  const visibleFields = useMemo<Record<ToggleKey, boolean>>(
-    () => visibilityFor(form.source_id, form.income_type),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [companies, form.source_id, form.income_type],
-  );
+    const filingType = normalizeFilingType(isW2Type(form.income_type) ? "w2" : form.income_type);
+    return resolvePaycheckFieldVisibility({ filingType, advancedFieldVisibility: company?.advancedFieldVisibility });
+  }, [companies, form.source_id, form.income_type]);
+  const visibleFields: Record<ToggleKey, boolean> = fieldVisibility.fields;
 
-  const showField = (key: ToggleKey) => !!visibleFields[key];
+  const showField = (key: ToggleKey) => fieldVisibility.show(key);
 
-  // Roth field shown: the form holds traditional and Roth apart. Hidden: the
-  // employee field is the whole amount and the saved Roth part is carried.
-  const rothVisible = !!visibleFields.roth_retirement;
-  const rothVisibleRef = useRef(rothVisible);
+  // Presentation only: the form always holds the traditional and the Roth
+  // amount apart, so switching employers never changes either amount.
+  const rothVisible = showField("roth_retirement");
+
+  // Automatic mode holds only an unconfirmed estimate for the SELECTED
+  // employer: it is recalculated, or cleared when that employer has no
+  // formula. Amounts the user entered (manual mode) are never touched.
   useEffect(() => {
-    if (rothVisibleRef.current === rothVisible) return;
-    rothVisibleRef.current = rothVisible;
+    if (employerMode !== "auto") return;
     setForm((prev) => {
-      const roth = num(prev.retirement_roth);
-      if (roth <= 0) return prev;
-      const current = num(prev.retirement_pretax);
-      return { ...prev, retirement_pretax: String(Math.round((rothVisible ? Math.max(0, current - roth) : current + roth) * 100) / 100) };
-    });
-  }, [rothVisible]);
-
-  useEffect(() => {
-    if (employerMode !== "auto" || !employerFormula) return;
-    setForm((prev) => {
-      const employeeDeferral = num(prev.retirement_pretax) + (rothVisible ? num(prev.retirement_roth) : 0);
+      const employeeDeferral = num(prev.retirement_pretax) + num(prev.retirement_roth);
       const next = resolvePaycheckEmployerAmount({ mode: "auto", current: prev.employer_retirement_contribution, formula: employerFormula, gross: num(prev.gross_amount), employeeDeferral });
       return next === prev.employer_retirement_contribution ? prev : { ...prev, employer_retirement_contribution: next };
     });
-  }, [employerMode, employerFormula, form.gross_amount, form.retirement_pretax, form.retirement_roth, rothVisible]);
+  }, [employerMode, employerFormula, form.gross_amount, form.retirement_pretax, form.retirement_roth]);
 
   // Employer contribution fields are opt-in per company. A field the
   // employer's Settings hide stays hidden even with a saved amount or a match
@@ -510,11 +501,10 @@ export default function PersonalIncome() {
   const [savedMoney, setSavedMoney] = useState<{ notes: string | null; retirement: number }>({ notes: null, retirement: 0 });
   const moneyCtx = useMemo<PaycheckMoneyContext>(() => ({
     stateIncomeTaxEnabled,
-    rothVisible,
     employerReduces: employerReducesPaycheck,
     savedNotes: savedMoney.notes,
     savedRetirement: savedMoney.retirement,
-  }), [stateIncomeTaxEnabled, rothVisible, employerReducesPaycheck, savedMoney]);
+  }), [stateIncomeTaxEnabled, employerReducesPaycheck, savedMoney]);
   // Traditional elective deferrals only: Roth and after-tax pension money
   // never lower taxable wages or the paycheck recommendation.
   const traditionalRetirement = useMemo(() => paycheckTraditionalRetirement(form, moneyCtx), [form, moneyCtx]);
@@ -801,8 +791,6 @@ export default function PersonalIncome() {
       return;
     }
     const uiType = hydrateIncomeType(entry);
-    const entryRothVisible = !!visibilityFor((entry as any).source_id ?? null, uiType).roth_retirement;
-    rothVisibleRef.current = entryRothVisible;
     setSavedMoney({ notes: entry.notes ?? null, retirement: Number(entry.retirement_401k) || 0 });
     setForm({
       date: entry.income_date,
@@ -819,7 +807,7 @@ export default function PersonalIncome() {
       // Canonical Total Federal Payroll Taxes (shared wrapper handles
       // taxes_withheld → split-fields fallback for legacy rows).
       total_federal_payroll_taxes: String(getCanonicalTotalFederalPayrollTaxes(entry as any)),
-      ...hydratePaycheckClassified({ retirement_401k: entry.retirement_401k, notes: plannerEmployerNotes(entry.notes || "") }, entryRothVisible),
+      ...hydratePaycheckClassified({ retirement_401k: entry.retirement_401k, notes: plannerEmployerNotes(entry.notes || "") }),
       deductions_pre_tax: String(Math.max(0, Math.round((Number(entry.pre_tax_deductions) - fsaTotal({ health: Number((entry as any).fsa_health) || 0, dependent_care: Number((entry as any).fsa_dependent_care) || 0, limited_purpose: Number((entry as any).fsa_limited_purpose) || 0 })) * 100) / 100)),
       fsa_health: String((entry as any).fsa_health || 0),
       fsa_dependent_care: String((entry as any).fsa_dependent_care || 0),
@@ -1688,12 +1676,15 @@ export default function PersonalIncome() {
                   {/* Federal/state/SS/Medicare moved out into the
                       simplified TotalFederalTaxField above. */}
 
-                  {(showField("retirement_401k") || rothVisible || showEmployerRetirement || showField("mandatory_pension") || showField("employer_db_pension") || showField("healthcare_deduction") || showField("hsa_contribution") || showEmployerHsa || showField("pre_tax_deductions") || showField("after_tax_deductions")) && (
+                  {fieldVisibility.anyDeduction && (
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       {showField("retirement_401k") && (
                         <div>
-                          <Label className="text-xs text-muted-foreground mb-1.5 block">{rothVisible ? "Traditional retirement contribution" : "Employee retirement contribution"}</Label>
+                          <Label className="text-xs text-muted-foreground mb-1.5 block">{rothVisible || num(form.retirement_roth) > 0 ? "Traditional retirement contribution" : "Employee retirement contribution"}</Label>
                           <Input data-testid="paycheck-401k-input" type="number" min="0" step="0.01" placeholder="0.00" value={form.retirement_pretax} onChange={(e) => setField("retirement_pretax", e.target.value)} />
+                          {!rothVisible && num(form.retirement_roth) > 0 && (
+                            <p className="text-[10px] text-muted-foreground mt-1" data-testid="paycheck-hidden-roth-note">Plus {fmt(num(form.retirement_roth))} Roth on this paycheck, kept as Roth. This employer's settings hide the Roth field.</p>
+                          )}
                         </div>
                       )}
                       {rothVisible && (
@@ -1825,8 +1816,7 @@ export default function PersonalIncome() {
                         </div>
                       )}
                       {(() => {
-                        const cfg = readFsaConfigs(companies.find((c) => c.id === form.source_id)?.advancedFieldVisibility);
-                        return FSA_KINDS.filter((k) => cfg[k]?.enabled).map((k) => (
+                        return fieldVisibility.fsaKinds.map((k) => (
                           <div key={k}>
                             <Label className="text-xs text-muted-foreground mb-1.5 flex items-center gap-1">
                               {FSA_LABELS[k]}
