@@ -27,7 +27,7 @@ import {
   DollarSign, TrendingUp, Calendar, PiggyBank, Shield,
   X, RotateCcw, CheckCircle2, AlertCircle, Link2, ExternalLink, Copy,
 } from "lucide-react";
-import { buildPaycheckCopyTemplate, canCopyPaycheck, hiddenCopyAmounts, type PaycheckCopyTemplate } from "@/lib/plannerCopyPaycheck";
+import { buildPaycheckCopyTemplate, canCopyPaycheck, hiddenCopyAmounts, hiddenScheduleAmounts, type PaycheckCopyTemplate } from "@/lib/plannerCopyPaycheck";
 import { Card, CardContent } from "@/components/ui/card";
 import { InfoTooltip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
@@ -1258,6 +1258,9 @@ export default function ProjectedIncome() {
     if (!editingId && copySource) Object.assign(payload, hiddenCopyAmounts(copySource.template, visibleFields));
 
     const editedStream = editingId ? (streams || []).find((st) => st.id === editingId) : undefined;
+    // Field visibility is presentation-only: an existing schedule keeps the
+    // saved amount of every field this employer's Settings hide.
+    if (editedStream) Object.assign(payload, hiddenScheduleAmounts(editedStream as any, visibleFields));
     // A pay change keeps automatic Social Security / Medicare in step with the
     // new wages; amounts the user typed are left alone.
     if (editedStream) Object.assign(payload, rescaleAutomaticPayrollTax(editedStream, payload));

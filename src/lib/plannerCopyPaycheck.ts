@@ -137,6 +137,21 @@ type VisibilityKey =
   | "taxes_withheld" | "federal_withholding" | "state_withholding" | "ss_withholding" | "medicare_withholding"
   | "retirement_401k" | "healthcare_deduction" | "hsa_contribution" | "pre_tax_deductions" | "additional_tax_reserve";
 
+/** Any saved record carrying the payroll amounts a hidden field could zero. */
+export type HiddenAmountSource = Record<VisibilityKey, number | null | undefined>;
+
+/**
+ * Saving an existing schedule: field visibility is presentation-only, so an
+ * amount whose field is hidden keeps the schedule's saved value. Only a
+ * visible field the user edited (or cleared) changes a financial amount.
+ */
+export function hiddenScheduleAmounts(
+  saved: HiddenAmountSource,
+  visible: Partial<Record<VisibilityKey, boolean>>,
+): Partial<Record<VisibilityKey, number>> {
+  return hiddenCopyAmounts(saved, visible);
+}
+
 /**
  * Saving a copy: an amount whose editor field the employer's Settings hide
  * could not be edited, so it keeps the copied value instead of being saved as
@@ -144,20 +159,20 @@ type VisibilityKey =
  * user left in the editor (zero included).
  */
 export function hiddenCopyAmounts(
-  template: PaycheckCopyTemplate,
+  template: HiddenAmountSource,
   visible: Partial<Record<VisibilityKey, boolean>>,
-): Partial<PaycheckCopyTemplate> {
-  const out: Partial<PaycheckCopyTemplate> = {};
+): Partial<Record<VisibilityKey, number>> {
+  const out: Partial<Record<VisibilityKey, number>> = {};
   const federal = !!visible.federal_withholding;
-  if (!federal) out.federal_withholding = template.federal_withholding;
-  if (!federal && !visible.taxes_withheld) out.taxes_withheld = template.taxes_withheld;
-  if (!federal && !visible.ss_withholding) out.ss_withholding = template.ss_withholding;
-  if (!federal && !visible.medicare_withholding) out.medicare_withholding = template.medicare_withholding;
-  if (!visible.state_withholding) out.state_withholding = template.state_withholding;
-  if (!visible.retirement_401k) out.retirement_401k = template.retirement_401k;
-  if (!visible.healthcare_deduction) out.healthcare_deduction = template.healthcare_deduction;
-  if (!visible.hsa_contribution) out.hsa_contribution = template.hsa_contribution;
-  if (!visible.pre_tax_deductions) out.pre_tax_deductions = template.pre_tax_deductions;
-  if (!visible.additional_tax_reserve) out.additional_tax_reserve = template.additional_tax_reserve;
+  if (!federal) out.federal_withholding = Number(template.federal_withholding) || 0;
+  if (!federal && !visible.taxes_withheld) out.taxes_withheld = Number(template.taxes_withheld) || 0;
+  if (!federal && !visible.ss_withholding) out.ss_withholding = Number(template.ss_withholding) || 0;
+  if (!federal && !visible.medicare_withholding) out.medicare_withholding = Number(template.medicare_withholding) || 0;
+  if (!visible.state_withholding) out.state_withholding = Number(template.state_withholding) || 0;
+  if (!visible.retirement_401k) out.retirement_401k = Number(template.retirement_401k) || 0;
+  if (!visible.healthcare_deduction) out.healthcare_deduction = Number(template.healthcare_deduction) || 0;
+  if (!visible.hsa_contribution) out.hsa_contribution = Number(template.hsa_contribution) || 0;
+  if (!visible.pre_tax_deductions) out.pre_tax_deductions = Number(template.pre_tax_deductions) || 0;
+  if (!visible.additional_tax_reserve) out.additional_tax_reserve = Number(template.additional_tax_reserve) || 0;
   return out;
 }

@@ -11,7 +11,7 @@ import { useUpdatePersonalIncome, type PersonalIncomeEntry } from "@/hooks/usePe
 import { usePersonalReconciliations } from "@/hooks/useDepositReconciliation";
 import { fromCents, toCents } from "@/lib/depositReconciliation";
 import { parseDollarsToCents } from "@/lib/depositAllocation";
-import { checkPayrollArithmetic, type PayrollFields } from "@/lib/payrollConfirmation";
+import { checkPayrollArithmetic, savedPostTaxCents, type PayrollFields } from "@/lib/payrollConfirmation";
 import { formatDateShort } from "@/lib/localDate";
 
 const usd = (n: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(n);
@@ -79,13 +79,15 @@ export default function ConfirmPayrollDetailsDialog({ entry, open, onOpenChange 
   const recon = entry ? byCanonical.get(entry.id)?.reconciliation : undefined;
   const allocatedCents = recon && recon.deposits.length > 0 ? recon.receivedCents : null;
 
+  const postTaxCents = savedPostTaxCents(entry as any);
+
   const parsed = useMemo(() => {
     if (!values) return null;
     const cents = Object.fromEntries(FIELDS.map((f) => [f.key, parseDollarsToCents(values[f.key])])) as Record<keyof PayrollFields, number>;
     const invalid = Object.values(cents).some((c) => !Number.isFinite(c));
     const fields = Object.fromEntries(FIELDS.map((f) => [f.key, invalid ? NaN : fromCents(cents[f.key])])) as unknown as PayrollFields;
-    return { fields, invalid, check: checkPayrollArithmetic(fields, allocatedCents) };
-  }, [values, allocatedCents]);
+    return { fields, invalid, check: checkPayrollArithmetic(fields, allocatedCents, postTaxCents) };
+  }, [values, allocatedCents, postTaxCents]);
 
   if (!entry || !values || !parsed) return null;
   const { check, fields, invalid } = parsed;
@@ -148,6 +150,12 @@ export default function ConfirmPayrollDetailsDialog({ entry, open, onOpenChange 
         </div>
 
         <dl className="space-y-1 rounded-lg border border-border p-3 text-sm">
+          {postTaxCents > 0 && (
+            <div className="flex justify-between" data-testid="confirm-payroll-post-tax">
+              <dt className="text-muted-foreground">After-tax deductions (saved)</dt>
+              <dd className="tabular-nums font-medium">−{usd(fromCents(postTaxCents))}</dd>
+            </div>
+          )}
           <div className="flex justify-between">
             <dt className="text-muted-foreground">Calculated net pay</dt>
             <dd className="tabular-nums font-medium">{invalid ? "—" : usd(fromCents(check.calculatedNetCents))}</dd>

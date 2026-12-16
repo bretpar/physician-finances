@@ -21,6 +21,7 @@
 import { isAwaitingActualReview } from "@/lib/reportsEligibility";
 import { expectedNetFromRecord, toCents } from "@/lib/depositReconciliation";
 import { getTotalFederalPaid } from "@/lib/federalWithholding";
+import { postTaxTotal, readPayrollDetail } from "@/lib/payrollDetail";
 
 export type PayrollConfirmationStatus = "confirmed" | "provisional";
 
@@ -89,8 +90,20 @@ export interface PayrollArithmetic {
   issues: string[];
 }
 
-/** Check entered payroll figures. Reads bank cash; never writes it. */
-export function checkPayrollArithmetic(f: PayrollFields, allocatedCents: number | null): PayrollArithmetic {
+/**
+ * After-tax deductions saved on a paycheck's payroll detail — the same shared
+ * rule (`postTaxTotal`) the Planner, annual preview and conversion subtract.
+ */
+export function savedPostTaxCents(e: { notes?: string | null } | null | undefined): number {
+  return toCents(postTaxTotal(readPayrollDetail(e?.notes)));
+}
+
+/**
+ * Check entered payroll figures. Reads bank cash; never writes it.
+ * `postTaxCents` is the paycheck's saved after-tax deduction: it lowers net
+ * pay only and is not one of the editable fields.
+ */
+export function checkPayrollArithmetic(f: PayrollFields, allocatedCents: number | null, postTaxCents = 0): PayrollArithmetic {
   const issues: string[] = [];
   const vals = Object.values(f);
   if (vals.some((v) => !Number.isFinite(v) || v < 0)) issues.push("Amounts can't be negative.");
@@ -98,7 +111,8 @@ export function checkPayrollArithmetic(f: PayrollFields, allocatedCents: number 
   if (gross <= 0) issues.push("Enter the gross pay from the pay statement.");
   const federalTotalCents = toCents(f.federal_withholding) + toCents(f.ss_withholding) + toCents(f.medicare_withholding);
   const out = federalTotalCents + toCents(f.state_withholding) + toCents(f.retirement_401k)
-    + toCents(f.healthcare_deduction) + toCents(f.hsa_contribution) + toCents(f.pre_tax_deductions);
+    + toCents(f.healthcare_deduction) + toCents(f.hsa_contribution) + toCents(f.pre_tax_deductions)
+    + Math.max(0, postTaxCents || 0);
   if (gross > 0 && out > gross) issues.push("Taxes and deductions add up to more than gross pay.");
   const calculatedNetCents = Math.max(0, gross - out);
   const differenceCents = allocatedCents == null ? null : allocatedCents - calculatedNetCents;
