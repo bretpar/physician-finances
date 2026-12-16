@@ -365,6 +365,7 @@ export default function Reports() {
             stateGross: (est.personalStateTaxGross ?? ((est.personalStateTax || 0) + (est.personalStateWithheldCredited || 0)))
               + (est.businessStateTaxGross ?? ((est.businessStateTax || 0) + (est.businessStateWithheldCredited || 0))),
             federalWithheld: (est.federalWithheld || 0) + (est.additionalMedicareWithheld || 0),
+            excessSocialSecurityCredit: est.excessSocialSecurityCredit || 0,
             stateWithheld: est.stateWithheld || 0,
           }
         : null,
@@ -392,6 +393,7 @@ export default function Reports() {
         year: taxYearNum,
         quarter: q as 1 | 2 | 3 | 4,
         annualTaxLiability: quarterInputBase.annualTaxLiability,
+        annualExcessSocialSecurityCredit: quarterInputBase.annualExcessSocialSecurityCredit,
         annualStateTaxLiability: quarterInputBase.annualStateTaxLiability,
         quarterMethod: quarterInputBase.quarterMethod,
         incomeEntries: quarterInputBase.incomeEntries,
@@ -524,7 +526,7 @@ export default function Reports() {
     csv += `OWNER-LEVEL ADJUSTMENTS\nHSA Contributions (total),${ded.hsa}\nHSA Deductible,${ded.hsaDeductible}\nHSA Excess,${ded.hsaExcess}\nHSA Annual Limit,${ded.hsaLimit}\nSelf-Employed Health Insurance Recorded,${ded.healthcare}\nOwner-Level Adjustments Recorded (HSA deductible + self-employed health),${ded.ownerLevelTotal}\n`;
     csv += `STANDALONE EMPLOYEE PLAN CONTRIBUTIONS (recorded; deductibility not established; not in the total above; paycheck-linked records excluded)\nDated Records,${ded.retirement401k}\nFrom Recurring Schedules (deposits not confirmed),${ded.retirementScheduleDerived}\nPossible Payroll Duplicates (unresolved review item),${ded.retirementReview}\n`;
     csv += `Standard Mileage (already in business expenses),${ded.mileage}\nHome Office (already in business expenses),${ded.homeOffice}\nPre-Tax Payroll Health Premiums (already excluded from W-2 wages),${ded.payrollHealthPremiums}\n\n`;
-    csv += `TAX SUMMARY${taxCompany === "all" ? "" : " (household-wide; not limited to the selected company)"}\nFederal Income Tax Estimate,${na(tax.federal)}\nSelf-Employment Tax Estimate,${na(tax.selfEmployment)}\nNet Investment Income Tax Estimate,${na(tax.niit)}\nState Tax Estimate (before withholding),${na(tax.state)}\nEstimated Tax Liability (before withholding and payments),${na(tax.totalLiability)}\nActual Federal Withholding,${na(tax.federalWithheld)}\nActual State Withholding,${na(tax.stateWithheld)}\nActual Estimated Tax Payments (federal + state + not classified),${tax.paymentsMade}\nEstimated Payments - Federal,${tax.paymentsFederal}\nEstimated Payments - State,${tax.paymentsState}\nEstimated Payments - Not Classified (not counted as federal or state),${tax.paymentsUnclassified}\nEstimated Remaining Balance After Withholding and Payments,${na(tax.remaining)}\nTax Reserves Saved,${tax.reserveSaved}\nRemaining Funding Gap After Reserves,${na(tax.fundingGap)}\n\n`;
+    csv += `TAX SUMMARY${taxCompany === "all" ? "" : " (household-wide; not limited to the selected company)"}\nFederal Income Tax Estimate,${na(tax.federal)}\nSelf-Employment Tax Estimate,${na(tax.selfEmployment)}\nNet Investment Income Tax Estimate,${na(tax.niit)}\nState Tax Estimate (before withholding),${na(tax.state)}\nEstimated Tax Liability (before withholding and payments),${na(tax.totalLiability)}\nActual Federal Withholding,${na(tax.federalWithheld)}\nExcess Social Security Credit (several employers),${na(tax.excessSocialSecurityCredit)}\nActual State Withholding,${na(tax.stateWithheld)}\nActual Estimated Tax Payments (federal + state + not classified),${tax.paymentsMade}\nEstimated Payments - Federal,${tax.paymentsFederal}\nEstimated Payments - State,${tax.paymentsState}\nEstimated Payments - Not Classified (not counted as federal or state),${tax.paymentsUnclassified}\nEstimated Remaining Balance After Withholding and Payments,${na(tax.remaining)}\nTax Reserves Saved,${tax.reserveSaved}\nRemaining Funding Gap After Reserves,${na(tax.fundingGap)}\n\n`;
     csv += `INVESTMENTS\nShort-Term Realized Gain/Loss,${inv.shortTerm}\nLong-Term Realized Gain/Loss,${inv.longTerm}\nInterest,${inv.interest}\nDividends,${inv.dividends}\nQualified Dividends,${inv.qualifiedDividends}\nCapital-Loss Deduction Used,${inv.capitalLossDeduction}\nEstimated Capital-Loss Carryforward (not saved automatically),${inv.capitalLossCarryforward}\n\n`;
     csv += `RETIREMENT CONTRIBUTIONS RECORDED (payroll and standalone; counted once)\n`;
     if (ret.lines.length === 0) csv += `No retirement contributions recorded for this period\n`;
@@ -1137,6 +1139,7 @@ export default function Reports() {
               <KVRow label="State Tax Estimate (before withholding)" value={fmtNA(taxSummary.state)} />
               <KVRow label="Estimated Tax Liability (before withholding and payments)" value={fmtNA(taxSummary.totalLiability)} bold />
               <KVRow label="Actual Federal Withholding" value={fmtNA(taxSummary.federalWithheld)} accent="success" />
+              {(taxSummary.excessSocialSecurityCredit ?? 0) > 0 && <KVRow label="Excess Social Security Credit (several employers)" value={fmtNA(taxSummary.excessSocialSecurityCredit)} accent="success" />}
               <KVRow label="Actual State Withholding" value={fmtNA(taxSummary.stateWithheld)} accent="success" />
               <KVRow label="Actual Estimated Tax Payments (all recorded)" value={fmt(taxSummary.paymentsMade)} accent="success" />
               <KVRow label="— Federal estimated payments" value={fmt(taxSummary.paymentsFederal)} />
@@ -1368,6 +1371,9 @@ export default function Reports() {
                 emphasis: true,
               },
               { label: "Actual Withholding", value: fmtNA(exportPayload.tax.withheld) },
+              ...((exportPayload.tax.excessSocialSecurityCredit ?? 0) > 0
+                ? [{ label: "Excess Social Security Credit", value: fmtNA(exportPayload.tax.excessSocialSecurityCredit) }]
+                : []),
               { label: "Estimated Payments Made (federal + state + not classified)", value: fmt(exportPayload.tax.paymentsMade) },
               {
                 label: "Remaining Balance After Payments",

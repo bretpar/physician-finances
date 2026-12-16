@@ -171,6 +171,9 @@ export default function W4AnnualPlanningView() {
               {plan.funding.payroll.additionalMedicareWithheld > 0.005 && (
                 <SummaryRow label="Additional Medicare Tax withheld by employers" value={fmtCents(plan.funding.payroll.additionalMedicareWithheld)} />
               )}
+              {plan.funding.payroll.excessSocialSecurityCredit > 0.005 && (
+                <SummaryRow label="Extra Social Security credited on your federal return" value={fmtCents(plan.funding.payroll.excessSocialSecurityCredit)} />
+              )}
               <SummaryRow label="Extra withholding needed for the year" value={fmtCents(plan.additionalNeeded)} bold />
               <SummaryRow label="Recommended Step 4(c) across the year" value={fmtCents(plan.recommendedAnnualStep4c)} />
               {plan.baselineOverwithholding > 0.005 && (

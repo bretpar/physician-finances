@@ -136,6 +136,8 @@ export interface AnnualW4PlanInput {
   additionalMedicareWageTax: number;
   /** Additional Medicare Tax employers withhold across the whole year (recorded + planned). */
   annualAdditionalMedicareWithheld: number;
+  /** Full-year excess Social Security credit (several employers, one person). */
+  annualExcessSocialSecurityCredit?: number;
   personalStateTaxGross?: number;
   businessStateTaxGross?: number;
   fundBusinessThroughPayroll: boolean;
@@ -251,6 +253,8 @@ export function buildAnnualW4Plan(input: AnnualW4PlanInput): AnnualW4Plan {
     actualFederalWithheld: 0,
     actualAdditionalMedicareWithheld: 0,
     projectedAdditionalMedicareWithheld: input.annualAdditionalMedicareWithheld,
+    actualExcessSocialSecurityCredit: 0,
+    projectedExcessSocialSecurityCredit: input.annualExcessSocialSecurityCredit ?? 0,
     futureBaselineW2Withholding: rows.reduce((s, r) => s + r.expectedNormalWithholding, 0),
     futureCurrentStep4c: planned.reduce((s, e) => s + e.currentStep4c * e.annualPaychecks, 0),
     federalEstimatedPayments: 0,

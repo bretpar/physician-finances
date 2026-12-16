@@ -759,6 +759,8 @@ export function useW4Calculation(options?: { taxYear?: number }): W4CalculationR
     actualFederalWithheld: taxesAlreadyWithheld,
     actualAdditionalMedicareWithheld: Number(selectedDebug?.actualAdditionalMedicareWithheld ?? 0),
     projectedAdditionalMedicareWithheld: Number(selectedDebug?.projectedAdditionalMedicareWithheld ?? 0),
+    actualExcessSocialSecurityCredit: Number(selectedDebug?.actualExcessSocialSecurityCredit ?? 0),
+    projectedExcessSocialSecurityCredit: Number(selectedDebug?.projectedExcessSocialSecurityCredit ?? 0),
     futureBaselineW2Withholding: expectedFutureNormalW2Withholding,
     futureCurrentStep4c: currentExtraW4FutureWithholding,
     federalEstimatedPayments: estPaymentsAlreadyMade,
@@ -786,13 +788,22 @@ export function useW4Calculation(options?: { taxYear?: number }): W4CalculationR
     actualSavedReserves: federalFunding.payroll.cashReservedCredit,
     estimatedPaymentsMade: federalFunding.payroll.estimatedPaymentCredit,
     eligibleFutureBusinessReserves: 0,
-    otherCredits: federalFunding.payroll.additionalMedicareWithheld > 0
-      ? [{
-          key: "additionalMedicareWithheld",
-          label: "Additional Medicare Tax withheld by employers",
-          amount: federalFunding.payroll.additionalMedicareWithheld,
-        }]
-      : [],
+    otherCredits: [
+      ...(federalFunding.payroll.additionalMedicareWithheld > 0
+        ? [{
+            key: "additionalMedicareWithheld",
+            label: "Additional Medicare Tax withheld by employers",
+            amount: federalFunding.payroll.additionalMedicareWithheld,
+          }]
+        : []),
+      ...(federalFunding.payroll.excessSocialSecurityCredit > 0
+        ? [{
+            key: "excessSocialSecurityCredit",
+            label: "Extra Social Security credited on your federal return",
+            amount: federalFunding.payroll.excessSocialSecurityCredit,
+          }]
+        : []),
+    ],
   });
 
   const signedAnnualGap = reconciliation.signedRemainingGap;
@@ -803,7 +814,7 @@ export function useW4Calculation(options?: { taxYear?: number }): W4CalculationR
   const w4GapInputs: W4GapInputs = {
     projectedAnnualFederalTax: federalFunding.payroll.obligation,
     actualWithheldYtd:
-      federalFunding.payroll.actualFederalWithheld + federalFunding.payroll.additionalMedicareWithheld,
+      federalFunding.payroll.actualFederalWithheld + federalFunding.payroll.additionalMedicareWithheld + federalFunding.payroll.excessSocialSecurityCredit,
     projectedFutureFederalW2Withholding:
       expectedFutureNormalW2Withholding + currentExtraW4FutureWithholding,
     actualTaxSavedOrPaid: federalFunding.payroll.cashReservedCredit,
@@ -906,6 +917,8 @@ export function useW4Calculation(options?: { taxYear?: number }): W4CalculationR
       additionalMedicareWageTax: Number(selectedEstimate?.additionalMedicareWageTax ?? 0),
       annualAdditionalMedicareWithheld:
         Number(selectedDebug?.actualAdditionalMedicareWithheld ?? 0) + Number(selectedDebug?.projectedAdditionalMedicareWithheld ?? 0),
+      annualExcessSocialSecurityCredit:
+        Number(selectedDebug?.actualExcessSocialSecurityCredit ?? 0) + Number(selectedDebug?.projectedExcessSocialSecurityCredit ?? 0),
       personalStateTaxGross: Number(selectedEstimate?.personalStateTaxGross ?? 0),
       businessStateTaxGross: Number(selectedEstimate?.businessStateTaxGross ?? 0),
       fundBusinessThroughPayroll: fundBusinessTaxThroughPayroll,

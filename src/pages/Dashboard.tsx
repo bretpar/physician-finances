@@ -573,6 +573,7 @@ export default function Dashboard() {
             <QuarterlyTracker
               showPaceStatus={canFeature("quarterlySavingsPace")}
               annualTaxLiability={sharedQrInput.annualTaxLiability}
+              annualExcessSocialSecurityCredit={sharedQrInput.annualExcessSocialSecurityCredit}
               federalIncomeTax={sharedQrInput.federalIncomeTax}
               selfEmploymentTax={sharedQrInput.selfEmploymentTax}
               annualStateTaxLiability={sharedQrInput.annualStateTaxLiability}

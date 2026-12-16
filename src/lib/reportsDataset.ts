@@ -454,6 +454,8 @@ export interface ReportsTaxSummary {
   /** Gross state liability, before state withholding. */
   state: number | null;
   federalWithheld: number | null;
+  /** Excess Social Security withheld across several employers: a federal payment credit of its own, subtracted once. */
+  excessSocialSecurityCredit: number | null;
   stateWithheld: number | null;
   /** Federal + state withholding credited (each exactly once). */
   withheld: number | null;
@@ -484,6 +486,8 @@ export function buildReportsTaxSummary(args: {
     /** State liability before state withholding. */
     stateGross: number;
     federalWithheld: number; stateWithheld: number;
+    /** Excess Social Security credit from recorded paychecks. Never inside federalWithheld. */
+    excessSocialSecurityCredit?: number;
   } | null;
   paymentsMade: number;
   /** Split of paymentsMade; when omitted the whole amount is unclassified. */
@@ -497,18 +501,19 @@ export function buildReportsTaxSummary(args: {
   const reserveSaved = r2(args.reserveSaved || 0);
   const e = args.estimate;
   if (!e) {
-    return { available: false, totalLiability: null, federal: null, selfEmployment: null, niit: null, state: null, federalWithheld: null, stateWithheld: null, withheld: null, stateWithholdingNotCredited: null, paymentsMade, paymentsFederal, paymentsState, paymentsUnclassified, remaining: null, reserveSaved, fundingGap: null };
+    return { available: false, totalLiability: null, federal: null, selfEmployment: null, niit: null, state: null, federalWithheld: null, excessSocialSecurityCredit: null, stateWithheld: null, withheld: null, stateWithholdingNotCredited: null, paymentsMade, paymentsFederal, paymentsState, paymentsUnclassified, remaining: null, reserveSaved, fundingGap: null };
   }
   const federal = r2(e.federalGross || 0), selfEmployment = r2(e.selfEmployment || 0), niit = r2(e.niit || 0), state = r2(e.stateGross || 0);
   const federalWithheld = r2(e.federalWithheld || 0), stateWithheld = r2(e.stateWithheld || 0);
+  const excessSocialSecurityCredit = r2(Math.max(0, e.excessSocialSecurityCredit || 0));
   const totalLiability = r2(federal + selfEmployment + niit + state);
   // State withholding can only offset state tax (same cap the state engine applies).
   const stateCredited = Math.min(stateWithheld, state);
   const withheld = r2(federalWithheld + stateCredited);
-  const remaining = r2(Math.max(0, totalLiability - withheld - paymentsMade));
+  const remaining = r2(Math.max(0, totalLiability - withheld - excessSocialSecurityCredit - paymentsMade));
   return {
     available: true, totalLiability, federal, selfEmployment, niit, state,
-    federalWithheld, stateWithheld, withheld, stateWithholdingNotCredited: r2(stateWithheld - stateCredited),
+    federalWithheld, excessSocialSecurityCredit, stateWithheld, withheld, stateWithholdingNotCredited: r2(stateWithheld - stateCredited),
     paymentsMade, paymentsFederal, paymentsState, paymentsUnclassified, remaining, reserveSaved,
     fundingGap: r2(Math.max(0, remaining - reserveSaved)),
   };

@@ -272,6 +272,10 @@ export interface FederalFundingPlanInput {
   actualAdditionalMedicareWithheld?: number;
   /** Additional Medicare Tax employers are expected to withhold on planned wages. */
   projectedAdditionalMedicareWithheld?: number;
+  /** Excess Social Security credit already established by recorded paychecks. */
+  actualExcessSocialSecurityCredit?: number;
+  /** Further excess Social Security credit expected from planned paychecks. */
+  projectedExcessSocialSecurityCredit?: number;
   /** Future W-2 federal withholding at current payroll settings, excluding Step 4(c). */
   futureBaselineW2Withholding: number;
   /** Step 4(c) already on file × remaining paychecks. */
@@ -343,6 +347,8 @@ export interface FederalFundingPlan {
     businessFundedThroughPayroll: number;
     actualFederalWithheld: number;
     additionalMedicareWithheld: number;
+    /** Excess Social Security credit (actual + projected): a federal payment credit, applied once. */
+    excessSocialSecurityCredit: number;
     futureBaselineW2Withholding: number;
     futureCurrentStep4c: number;
     estimatedPaymentCredit: number;
@@ -438,10 +444,13 @@ export function buildFederalFundingPlan(input: FederalFundingPlanInput): Federal
   const actualAmt = round2(pos(input.actualAdditionalMedicareWithheld));
   const projectedAmt = round2(pos(input.projectedAdditionalMedicareWithheld));
   const additionalMedicareWithheld = round2(actualAmt + projectedAmt);
+  const actualSsCredit = round2(pos(input.actualExcessSocialSecurityCredit));
+  const projectedSsCredit = round2(pos(input.projectedExcessSocialSecurityCredit));
+  const excessSocialSecurityCredit = round2(actualSsCredit + projectedSsCredit);
   const futureBaseline = round2(pos(input.futureBaselineW2Withholding));
   const step4c = round2(pos(input.futureCurrentStep4c));
   const payrollOwn = round2(w2Allocated + otherAllocated);
-  const payrollDirect = round2(actualFederalWithheld + additionalMedicareWithheld + futureBaseline);
+  const payrollDirect = round2(actualFederalWithheld + additionalMedicareWithheld + excessSocialSecurityCredit + futureBaseline);
 
   // ── Federal estimated payments: the business channel first (they are how
   // business tax is remitted), any excess to the payroll channel. ──
@@ -493,10 +502,10 @@ export function buildFederalFundingPlan(input: FederalFundingPlanInput): Federal
   const requiredFutureW2Withholding = round2(Math.max(0, gapBeforeStep4c) + futureBaseline);
 
   // ── Actual payments vs projected funding — two separate balances ──
-  const actualPayments = round2(actualFederalWithheld + actualAmt + estPaid);
+  const actualPayments = round2(actualFederalWithheld + actualAmt + actualSsCredit + estPaid);
   const actualPaymentBalance = round2(total - actualPayments);
   const projectedFunding = round2(
-    futureBaseline + step4c + projectedAmt + payrollReserveCredit + businessCashReserved + anticipatedFutureReserves,
+    futureBaseline + step4c + projectedAmt + projectedSsCredit + payrollReserveCredit + businessCashReserved + anticipatedFutureReserves,
   );
 
   return {
@@ -507,6 +516,7 @@ export function buildFederalFundingPlan(input: FederalFundingPlanInput): Federal
       businessFundedThroughPayroll,
       actualFederalWithheld,
       additionalMedicareWithheld,
+      excessSocialSecurityCredit,
       futureBaselineW2Withholding: futureBaseline,
       futureCurrentStep4c: step4c,
       estimatedPaymentCredit: round2(estPayroll),

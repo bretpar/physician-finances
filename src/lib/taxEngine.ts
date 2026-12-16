@@ -406,6 +406,8 @@ export interface TaxEstimate {
   additionalMedicareWageTax?: number;
   /** Form 8959 Part V credit: Additional Medicare Tax withheld by employers. */
   additionalMedicareWithheld?: number;
+  /** Excess Social Security withheld across several employers: a federal payment credit of its own (Schedule 3). Never lowers the liability. */
+  excessSocialSecurityCredit?: number;
   niitComputation: { netInvestmentIncome: number; magi: number; threshold: number; base: number };
   /**
    * Ordered pipeline of every discrete adjustment/credit/surtax applied to
@@ -597,6 +599,8 @@ export function calculateFullEstimate(params: {
   netInvestmentIncome?: number;
   /** Additional Medicare Tax withheld by employers (Form 8959 Part V credit). */
   additionalMedicareWithheld?: number;
+  /** Excess Social Security credit (one person, several employers). Counted once, as a federal payment. */
+  excessSocialSecurityCredit?: number;
   /**
    * Tax year whose federal rules apply (brackets, capital-gain rates, standard
    * deduction, Social Security wage base, QBI, credits, student-loan and SALT
@@ -672,6 +676,7 @@ export function calculateFullEstimate(params: {
     filingStatus, taxYear: yearConfig.year, medicareWages: w2FicaWages, selfEmploymentBase: seTax.seBase,
   }).wageTax;
   const additionalMedicareWithheld = Math.max(0, params.additionalMedicareWithheld || 0);
+  const excessSocialSecurityCredit = Math.max(0, params.excessSocialSecurityCredit || 0);
 
   // Net business profit (display) — uses gross business income (all biz) minus
   // expenses & mileage. May differ from netSEIncome when SE-ineligible business
@@ -782,7 +787,8 @@ export function calculateFullEstimate(params: {
   const federalWithheld = Math.max(0, taxesWithheld);
   // Additional Medicare Tax withheld is a federal credit of its own (Form 8959
   // Part V) — never mixed into ordinary Medicare or income-tax withholding.
-  const totalPaid = federalWithheld + additionalMedicareWithheld + additionalTaxPaid;
+  // Excess Social Security is likewise a payment credit: the liability above is unchanged.
+  const totalPaid = federalWithheld + additionalMedicareWithheld + excessSocialSecurityCredit + additionalTaxPaid;
   const remainingLiability = Math.max(0, totalTaxLiability - totalPaid);
 
   // Quarterly — IRS estimated-tax periods (Q1: Jan–Mar, Q2: Apr–May,
@@ -884,6 +890,7 @@ export function calculateFullEstimate(params: {
     niit,
     additionalMedicareWageTax,
     additionalMedicareWithheld,
+    excessSocialSecurityCredit,
     niitComputation: { netInvestmentIncome: Math.max(0, netInvestmentIncome), magi: agi, threshold: niitThreshold, base: niitBase },
     adjustments: [],
   };

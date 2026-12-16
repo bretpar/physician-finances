@@ -277,6 +277,12 @@ export default function TaxBreakdown({ filterCompanyName }: Props) {
                   <SummaryRow label="Federal withholding paid" value={fmt(data.federalWithheldPaid)} />
                   <SummaryRow label="State withholding paid" value={fmt(data.stateWithheldPaid)} />
                   <SummaryRow label="Estimated payments made" value={fmt(data.estimatedPaymentsMade)} />
+                  {(data.additionalMedicareWithheld ?? 0) > 0.005 && (
+                    <SummaryRow label="Additional Medicare Tax withheld by employers" value={fmt(data.additionalMedicareWithheld!)} />
+                  )}
+                  {(data.excessSocialSecurityCredit ?? 0) > 0.005 && (
+                    <SummaryRow label="Extra Social Security credited on your federal return" value={fmt(data.excessSocialSecurityCredit!)} />
+                  )}
                   <div className="border-t border-border my-1" />
                   <SummaryRow
                     label="Total counted toward this year"

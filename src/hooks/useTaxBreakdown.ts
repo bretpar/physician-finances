@@ -223,6 +223,20 @@ export interface TaxBreakdownResult {
   federalWithheldPaid: number;
   stateWithheldPaid: number;
   estimatedPaymentsMade: number;
+  /** Excess Social Security credit counted for this mode (inside countedCreditsTotal, once). */
+  excessSocialSecurityCredit?: number;
+  /** Additional Medicare Tax withheld by employers counted for this mode. */
+  additionalMedicareWithheld?: number;
+  /** Social Security wages and withholding per person — each has their own wage base. */
+  payrollTaxpayers?: Array<{
+    taxpayer: "primary" | "spouse";
+    employerCount: number;
+    socialSecurityWages: number;
+    socialSecurityWithheld: number;
+    socialSecurityMaximum: number;
+    excessSocialSecurityCredit: number;
+    singleEmployerOverWithholding: number;
+  }>;
   countedCreditsTotal: number;
   remainingTaxDue: number;
   effectiveRate: number; // 0-1
@@ -269,6 +283,8 @@ export function useTaxBreakdown(
     recordSelection,
     reconciledYtdSummaries,
     reconciledYtdSummariesForecast,
+    payrollTaxReconciliation,
+    payrollTaxReconciliationActual,
     isLoading: estLoading,
   } = useTaxEstimate();
 
@@ -1064,6 +1080,20 @@ export function useTaxBreakdown(
       federalWithheldPaid: debug.federalWithheld,
       stateWithheldPaid: debug.stateWithheld,
       estimatedPaymentsMade: debug.estimatedPaymentsMade,
+      excessSocialSecurityCredit:
+        Number(debug.actualExcessSocialSecurityCredit ?? 0) + Number(debug.projectedExcessSocialSecurityCredit ?? 0),
+      additionalMedicareWithheld:
+        Number(debug.actualAdditionalMedicareWithheld ?? 0) + Number(debug.projectedAdditionalMedicareWithheld ?? 0),
+      payrollTaxpayers: ((mode === "forecast" ? payrollTaxReconciliation : payrollTaxReconciliationActual)?.taxpayers ?? []).map((t) => ({
+        taxpayer: t.taxpayer,
+        employerCount: t.employerCount,
+        // Actual Only shows what recorded paychecks alone establish.
+        socialSecurityWages: mode === "forecast" ? t.socialSecurityWages : t.actualSocialSecurityWages,
+        socialSecurityWithheld: mode === "forecast" ? t.socialSecurityWithheld : t.actualSocialSecurityWithheld,
+        socialSecurityMaximum: t.socialSecurityMaximum,
+        excessSocialSecurityCredit: mode === "forecast" ? t.anticipatedExcessSocialSecurityCredit : t.actualExcessSocialSecurityCredit,
+        singleEmployerOverWithholding: t.singleEmployerOverWithholding,
+      })),
       countedCreditsTotal: debug.countedCreditsTotal,
       remainingTaxDue: debug.remainingTaxDue,
       effectiveRate, marginalRate,
@@ -1071,7 +1101,7 @@ export function useTaxBreakdown(
       targetAnnualWithholding,
       isLoading,
     };
-  }, [settings, txs, incomes, companies, streams, bonuses, overrides, mileageEntries, homeOfficeDeductions, investmentPositions, filterCompanyName, mode, reconciledYtdSummaries, reconciledYtdSummariesForecast,
+  }, [settings, txs, incomes, companies, streams, bonuses, overrides, mileageEntries, homeOfficeDeductions, investmentPositions, filterCompanyName, mode, reconciledYtdSummaries, reconciledYtdSummariesForecast, payrollTaxReconciliation, payrollTaxReconciliationActual,
       sLoading, tLoading, iLoading, stLoading, bLoading, oLoading, estLoading, hoLoading,
       actualDebug, currentPaceDebug, forecastDebug, actualEstimate, currentPaceEstimate, forecastEstimate, recordSelection]);
 }

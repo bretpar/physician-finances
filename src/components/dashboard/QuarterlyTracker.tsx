@@ -25,6 +25,8 @@ export interface CompanyQuarterRow {
 
 interface QuarterlyTrackerProps {
   annualTaxLiability: number;
+  /** Excess Social Security credit of the same estimate; each quarter is credited its share once. */
+  annualExcessSocialSecurityCredit?: number;
   /** Federal income tax portion of the active tax estimate. Used to split the quarter target into income-tax vs SE-tax components. */
   federalIncomeTax?: number;
   /** Self-employment tax portion of the active tax estimate. */
@@ -171,6 +173,7 @@ function currentOwningYear(): { year: number; quarter: 1 | 2 | 3 | 4 } {
 
 export default function QuarterlyTracker({
   annualTaxLiability,
+  annualExcessSocialSecurityCredit,
   federalIncomeTax,
   selfEmploymentTax,
   annualStateTaxLiability,
@@ -230,6 +233,7 @@ export default function QuarterlyTracker({
     () =>
       buildQuarterRecommendation({
         annualTaxLiability,
+        annualExcessSocialSecurityCredit,
         year: view.year,
         quarter: view.quarter,
         quarterMethod,
@@ -245,7 +249,7 @@ export default function QuarterlyTracker({
         annualStateTaxLiability,
         frozenQuarterTarget: frozenTarget,
       }),
-    [annualStateTaxLiability, annualTaxLiability, view.year, view.quarter, quarterMethod, incomeEntries, personalEntries, transactions, weightTransactions, weightPersonalEntries, investmentEntries, projectedPaychecks, payments, manualSavings, frozenTarget],
+    [annualStateTaxLiability, annualTaxLiability, annualExcessSocialSecurityCredit, view.year, view.quarter, quarterMethod, incomeEntries, personalEntries, transactions, weightTransactions, weightPersonalEntries, investmentEntries, projectedPaychecks, payments, manualSavings, frozenTarget],
   );
 
   const quarterTarget = recommendation.quarterTarget;
@@ -512,6 +516,9 @@ export default function QuarterlyTracker({
               <InfoTip label="About paid">
                 <div className="mb-1 font-semibold">Total - {fmt(paidThisQuarter)}</div>
                 Federal income tax already withheld from W-2 paychecks plus estimated tax payments already submitted.
+                {recommendation.excessSocialSecurityCreditThisQuarter > 0.005 && (
+                  <> Includes {fmt(recommendation.excessSocialSecurityCreditThisQuarter)} of extra Social Security withheld across your employers, which comes back as a credit on your federal return.</>
+                )}
               </InfoTip>
             </span>
             <span className="flex items-center gap-1">

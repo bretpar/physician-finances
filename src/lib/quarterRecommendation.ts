@@ -53,6 +53,13 @@ export type DashboardCalloutMode = "none" | "due_soon" | "overdue";
 
 export interface QuarterRecommendationInput {
   annualTaxLiability: number;
+  /**
+   * Excess Social Security credit of the same estimate (one person, several
+   * employers). A federal payment credit: each quarter is credited the same
+   * share of it as its share of the annual liability, so the four quarters
+   * add up to the credit exactly once. The target itself is unchanged.
+   */
+  annualExcessSocialSecurityCredit?: number;
   /** Defaults to the current calendar year. */
   year?: number;
   /** Defaults to the current calendar quarter. */
@@ -167,6 +174,8 @@ export interface QuarterRecommendation {
   // ── Money ─────────────────────────────────────────────────────────────────
   quarterTarget: number;
   paidFromWithholding: number;        // W-2 + 1099/K-1 federal withholding
+  /** This quarter's share of the excess Social Security credit, counted in Paid. */
+  excessSocialSecurityCreditThisQuarter: number;
   /**
    * Estimated payments CREDITED to this quarter's target: federal payments
    * against the federal part, state payments against the state part. State
@@ -186,7 +195,7 @@ export interface QuarterRecommendation {
   quarterFederalTarget: number;
   /** State part of `quarterTarget` (0 when state tax is not in the target). */
   quarterStateTarget: number;
-  paidThisQuarter: number;            // paidFromWithholding + estimatedPaymentsMade
+  paidThisQuarter: number;            // paidFromWithholding + excessSocialSecurityCreditThisQuarter + estimatedPaymentsMade
   savedFromIncome: number;            // additional_tax_reserve (W-2 + biz) + actual_withholding + manual tax_savings
   savedFromInvestments: number;       // investment actual_tax_saved
   manualTaxSavings: number;           // manual tax_savings rows only
@@ -612,10 +621,17 @@ export function buildQuarterRecommendation(
   const quarterStateTarget = quarterTarget * stateShare;
   const quarterFederalTarget = quarterTarget - quarterStateTarget;
   const stateWithholdingCredited = stateIncomeTaxIncludedInTarget ? stateWithheldThisQuarter : 0;
+  // Excess Social Security credit: this quarter's share, federal only.
+  const excessSocialSecurityCreditThisQuarter = annualTaxLiability > 0
+    ? Math.max(0, Number(input.annualExcessSocialSecurityCredit) || 0) * Math.min(1, quarterTarget / annualTaxLiability)
+    : 0;
+  if (excessSocialSecurityCreditThisQuarter > 0) {
+    ensure("__excess_social_security__", "Extra Social Security credit").paid += excessSocialSecurityCreditThisQuarter;
+  }
   const federalWithholdingCredited = Math.max(
     0,
     w2WithheldThisQuarter + otherWithheldThisQuarter - stateWithholdingCredited,
-  );
+  ) + excessSocialSecurityCreditThisQuarter;
   const creditedStatePayments = Math.min(
     paymentsByJurisdiction.state,
     Math.max(0, quarterStateTarget - stateWithholdingCredited),
@@ -634,7 +650,7 @@ export function buildQuarterRecommendation(
 
   // ── Totals ───────────────────────────────────────────────────────────────
   const paidFromWithholding = w2WithheldThisQuarter + otherWithheldThisQuarter;
-  const paidThisQuarter = paidFromWithholding + estimatedPaymentsMade;
+  const paidThisQuarter = paidFromWithholding + excessSocialSecurityCreditThisQuarter + estimatedPaymentsMade;
   const savedFromIncome = w2SavedFromIncome + businessSavedFromIncome + manualTaxSavings;
   const rawSavedThisQuarter = savedFromIncome + savedFromInvestments;
   // Double-count guard: once a reserve is logged as an estimated payment,
@@ -799,6 +815,7 @@ export function buildQuarterRecommendation(
     deadlineLabel,
     quarterTarget,
     paidFromWithholding,
+    excessSocialSecurityCreditThisQuarter,
     estimatedPaymentsMade,
     recordedPaymentsThisQuarter,
     federalPaymentsThisQuarter: paymentsByJurisdiction.federal,

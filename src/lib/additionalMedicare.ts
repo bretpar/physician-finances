@@ -82,6 +82,13 @@ export interface EmployerMedicareWages {
   actualMedicareWithheld: number;
   /** Planned future Medicare wages from this employer. */
   projectedWages: number;
+  /**
+   * Planned paychecks priced one by one, in pay-date order, before the
+   * undated `projectedWages`. A paycheck whose Medicare was typed in carries
+   * its own amount above 1.45% (0 when it was set to $0); the others get the
+   * statutory 0.9% from this employer's own position.
+   */
+  projectedPaychecks?: Array<{ date: string; wages: number; manualAdditionalWithheld?: number | null }>;
 }
 
 /**
@@ -107,11 +114,18 @@ export function computeAdditionalMedicareWithholding(
       pos(e.actualMedicareWithheld) - pos(e.actualWagesWithMedicareRecorded) * REGULAR_MEDICARE_TAX_RATE,
     );
     actual += Math.min(excess, overActual * ADDITIONAL_MEDICARE_TAX_RATE);
-    const overTotal = Math.max(
-      0,
-      actualWages + pos(e.projectedWages) - EMPLOYER_ADDITIONAL_MEDICARE_WITHHOLDING_THRESHOLD,
-    );
-    projected += (overTotal - overActual) * ADDITIONAL_MEDICARE_TAX_RATE;
+    const over = (wages: number) => Math.max(0, wages - EMPLOYER_ADDITIONAL_MEDICARE_WITHHOLDING_THRESHOLD);
+    let position = actualWages;
+    const dated = [...(e.projectedPaychecks ?? [])].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    for (const p of dated) {
+      const wages = pos(p.wages);
+      projected += p.manualAdditionalWithheld == null
+        ? (over(position + wages) - over(position)) * ADDITIONAL_MEDICARE_TAX_RATE
+        // An entered amount is kept, up to 0.9% of that paycheck's own wages.
+        : Math.min(pos(p.manualAdditionalWithheld), wages * ADDITIONAL_MEDICARE_TAX_RATE);
+      position += wages;
+    }
+    projected += (over(position + pos(e.projectedWages)) - over(position)) * ADDITIONAL_MEDICARE_TAX_RATE;
   }
   return { actual: r2(actual), projected: r2(projected) };
 }

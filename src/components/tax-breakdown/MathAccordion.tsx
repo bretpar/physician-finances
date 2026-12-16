@@ -252,6 +252,9 @@ export function W2PayrollTaxMath({ data }: { data: TaxBreakdownResult }) {
       data.w2Section125Deductions - data.w2PayrollHsa,
     ),
   });
+  // Social Security is per person: spouses never share one wage base.
+  const people = data.payrollTaxpayers ?? [];
+  const socialSecurityTotal = people.length > 0 ? people.reduce((s, t) => s + t.socialSecurityWithheld, 0) : fica.ssTax;
   return (
     <div className="space-y-0">
       <p className="text-xs text-muted-foreground pb-2">
@@ -263,33 +266,82 @@ export function W2PayrollTaxMath({ data }: { data: TaxBreakdownResult }) {
       <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground pt-1">
         Social Security
       </p>
-      <Step
-        label="Social Security taxable wages used"
-        value={fmt(fica.ssTaxableWages)}
-        op="equals"
-        hint="Gross W-2 wages, capped at the annual Social Security wage base. Pre-tax 401(k) is still FICA-taxable; only Section 125 items (HSA via payroll, qualified health premiums) are excluded from wages."
-      />
-      <Step
-        label="Social Security annual wage cap applied"
-        value={fmt(fica.ssWageCap)}
-        op="equals"
-        hint="Statutory annual wage base for the active tax year. Wages above this cap are not subject to the 6.2% Social Security tax."
-      />
-      {fica.ssWagesAboveCap > 0 && (
-        <Step
-          label="Wages above SS cap (not SS-taxed)"
-          value={fmt(fica.ssWagesAboveCap)}
-          op="equals"
-          hint="These wages are excluded from Social Security but still flow into Medicare below."
-        />
+      {people.length > 0 ? (
+        <>
+          <Step
+            label="Social Security annual wage cap (per person, per employer)"
+            value={fmt(fica.ssWageCap)}
+            op="equals"
+            hint="Each person has their own wage base, and each employer counts only the wages it pays. Wages above the cap are not subject to the 6.2% Social Security tax."
+          />
+          {people.map((t) => {
+            const who = people.length > 1 ? (t.taxpayer === "spouse" ? "Spouse — " : "You — ") : "";
+            return (
+              <div key={t.taxpayer}>
+                <Step
+                  label={`${who}Social Security wages`}
+                  value={fmt(t.socialSecurityWages)}
+                  op="equals"
+                  hint="This person's own W-2 wages subject to Social Security, counted separately at each employer. Pre-tax 401(k) is still included; only Section 125 items (HSA via payroll, qualified health premiums) are excluded."
+                />
+                <Step
+                  label={`${who}Social Security withheld`}
+                  value={fmt(t.socialSecurityWithheld)}
+                  op="add"
+                  bold
+                  hint={`Employee share. One person's yearly maximum is ${fmt(t.socialSecurityMaximum)}. The employer pays a matching amount (not shown).`}
+                />
+                {t.excessSocialSecurityCredit > 0.005 && (
+                  <Step
+                    label={`${who}Above the yearly maximum across ${t.employerCount} employers (federal credit)`}
+                    value={fmt(t.excessSocialSecurityCredit)}
+                    op="equals"
+                    hint="Each employer withholds on its own, so together they took more than one person's maximum. The extra is credited on the federal return and is already counted under Payments and withholding."
+                  />
+                )}
+                {t.singleEmployerOverWithholding > 0.005 && (
+                  <Step
+                    label={`${who}Over the maximum at a single employer (not a credit)`}
+                    value={fmt(t.singleEmployerOverWithholding)}
+                    op="equals"
+                    hint="One employer recorded more than the yearly maximum by itself. That employer has to refund it, so it is not counted as a federal credit."
+                  />
+                )}
+              </div>
+            );
+          })}
+        </>
+      ) : (
+        <>
+          <Step
+            label="Social Security taxable wages used"
+            value={fmt(fica.ssTaxableWages)}
+            op="equals"
+            hint="Gross W-2 wages, capped at the annual Social Security wage base. Pre-tax 401(k) is still FICA-taxable; only Section 125 items (HSA via payroll, qualified health premiums) are excluded from wages."
+          />
+          <Step
+            label="Social Security annual wage cap applied"
+            value={fmt(fica.ssWageCap)}
+            op="equals"
+            hint="Statutory annual wage base for the active tax year. Wages above this cap are not subject to the 6.2% Social Security tax."
+          />
+          {fica.ssWagesAboveCap > 0 && (
+            <Step
+              label="Wages above SS cap (not SS-taxed)"
+              value={fmt(fica.ssWagesAboveCap)}
+              op="equals"
+              hint="These wages are excluded from Social Security but still flow into Medicare below."
+            />
+          )}
+          <Step
+            label={`Social Security tax (6.2% × taxable wages)${fica.ssCapReached ? " — capped" : ""}`}
+            value={fmt(fica.ssTax)}
+            op="add"
+            bold
+            hint="Employee share: 6.2% of Social Security taxable wages. Employer pays a matching 6.2% (not shown)."
+          />
+        </>
       )}
-      <Step
-        label={`Social Security tax (6.2% × taxable wages)${fica.ssCapReached ? " — capped" : ""}`}
-        value={fmt(fica.ssTax)}
-        op="add"
-        bold
-        hint="Employee share: 6.2% of Social Security taxable wages. Employer pays a matching 6.2% (not shown)."
-      />
 
       <div className="border-t border-border my-2" />
 
@@ -321,7 +373,7 @@ export function W2PayrollTaxMath({ data }: { data: TaxBreakdownResult }) {
       <div className="border-t border-border my-1" />
       <Step
         label="Total employee payroll tax"
-        value={fmt(fica.totalPayrollTax)}
+        value={fmt(fica.totalPayrollTax - fica.ssTax + socialSecurityTotal)}
         op="equals"
         bold
       />

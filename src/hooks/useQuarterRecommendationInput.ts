@@ -191,6 +191,7 @@ export function useQuarterRecommendationInput(
       ? forecastEstimate ?? actualEstimate
       : currentPaceEstimate ?? actualEstimate;
   const annualTaxLiability = Math.max(0, Number(baseEstimate?.totalTaxLiability || 0));
+  const annualExcessSocialSecurityCredit = Math.max(0, Number(baseEstimate?.excessSocialSecurityCredit || 0));
   const federalIncomeTax = Math.max(0, Number(baseEstimate?.federalTax || 0));
   const selfEmploymentTax = Math.max(0, Number(baseEstimate?.seTax?.total || 0));
   const annualStateTaxLiability = Math.max(0, Number(baseEstimate?.stateTax || 0));
@@ -256,6 +257,7 @@ export function useQuarterRecommendationInput(
 
   const live: QuarterRecommendationSharedInput = {
     annualTaxLiability,
+    annualExcessSocialSecurityCredit,
     federalIncomeTax,
     selfEmploymentTax,
     annualStateTaxLiability,

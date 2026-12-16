@@ -2,8 +2,8 @@ import { isProvisionalPayroll } from "@/lib/payrollConfirmation";
 import { readBusinessRelationship } from "@/lib/businessRelationships";
 import { applySameYearRefunds } from "@/lib/signedExpense";
 import { paycheckSection125 } from "@/lib/w2PayrollTax";
-import { computeAdditionalMedicareWithholding, type EmployerMedicareWages } from "@/lib/additionalMedicare";
-import { reconcileAnnualPayrollTax, type AnnualPayrollTaxReconciliation, type PayrollEmployerBaseline, type PlannedPayrollPaycheck } from "@/lib/annualPayrollTax";
+import { computeAdditionalMedicareWithholding, REGULAR_MEDICARE_TAX_RATE, type EmployerMedicareWages } from "@/lib/additionalMedicare";
+import { reconcileAnnualPayrollTax, excessSocialSecurityCredits, plannedWithholdingOverrides, ytdPayrollResidual, type AnnualPayrollTaxReconciliation, type PayrollEmployerBaseline, type PlannedPayrollPaycheck } from "@/lib/annualPayrollTax";
 import { fsaConfigsByStream, healthcarePretaxByStream } from "@/hooks/useProjectedIncome";
 import { employerMatchFormulaByStream } from "@/lib/employerMatchPaycheck";
 import { readEmployerContributionFormula } from "@/lib/employerContributionFormula";
@@ -177,6 +177,13 @@ export interface ReconciledYtdSummary {
   retirement: number;
   /** Business summaries only: the business expenses saved on the summary. */
   expenses: number;
+  /** W-2 summaries: whose wages these are, as saved on the summary (null = follow the employer). */
+  ownerPerson?: "primary" | "spouse" | null;
+  /** W-2 summaries: Social Security / Medicare withheld left after recorded paychecks in the period replaced their share. */
+  socialSecurityWithheld?: number;
+  medicareWithheld?: number;
+  /** W-2 summaries: Social Security / Medicare wages left after the same overlap. */
+  ficaWages?: number;
 }
 
 /** K-1 partnership the user marked passive (existing K-1 tax treatment). */
@@ -235,8 +242,10 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   unresolvedIncomeImports: { count: number; amount: number; transactionIds: string[] };
   nonOperatingBusinessIncome: { actual: number; forecast: number };
   onboardingForecast: OnboardingForecastRow[];
-  /** Annual Social Security / Medicare reconciliation by employer and taxpayer (planning only; not netted into the estimate). */
+  /** Annual Social Security / Medicare reconciliation by employer and taxpayer (full-year view). Its excess credit is the one the estimate applies. */
   payrollTaxReconciliation: AnnualPayrollTaxReconciliation | null;
+  /** The same reconciliation over the Actual Only records. */
+  payrollTaxReconciliationActual: AnnualPayrollTaxReconciliation | null;
   /** Employee retirement deferrals: what is excluded from taxable income and what is above each person's limit (Actual Only and Full Year). */
   employeeDeferralExclusion: { actual: EmployeeDeferralExclusion; forecast: EmployeeDeferralExclusion } | null;
   /** Tax year, local as-of date and whether that year's federal rules are published. */
@@ -1134,6 +1143,15 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
             federalWithheld: targetBucket === "business" ? 0 : cFedW, stateWithheld: cStateW,
             payrollPreTax: cPayrollPreTax, section125: targetBucket === "w2" ? cSection125 + cHsa : 0, hsa: cHsa, retirement: cRetire,
             expenses: targetBucket === "business" ? Math.max(0, Number((c as any).business_expenses) || 0) : 0,
+            ownerPerson: (c as any).owner_person === "spouse" ? "spouse" : (c as any).owner_person === "primary" ? "primary" : null,
+            ...(targetBucket === "w2"
+              ? ytdPayrollResidual({
+                  residualGross: cGross, residualSection125: cSection125 + cHsa,
+                  summarySocialSecurityWithheld: Number((c as any).ss_withholding) || 0,
+                  summaryMedicareWithheld: Number((c as any).medicare_withholding) || 0,
+                  overlappingPaychecks: overlapping,
+                })
+              : {}),
           });
 
           if (overlapping.length > 0 || (targetBucket === "business" && recon.receiptsById.has(String(c.id)))) {
@@ -1235,7 +1253,14 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       incomeScope: "actualOnly" | "actualPlusPlanned",
     ): Omit<UnifiedTaxInput, "includeProjectedIncome"> & { nonOperatingBusinessIncome: number; onboardingForecast: OnboardingForecastRow[]; payrollTaxReconciliation: AnnualPayrollTaxReconciliation; employeeDeferralExclusion: EmployeeDeferralExclusion; governmental457Exclusion: EmployeeDeferralExclusion; forecastIncomeAddOn: ReturnType<typeof remainingForecastIncome> } => {
       const incomeEntriesClean = scope.incomeEntries;
-      const { catchupBuckets, countedCatchups, catchupDeferrals } = catchupsByScope[incomeScope];
+      const { catchupBuckets, countedCatchups, catchupDeferrals, reconciledYtdSummaries: scopeYtdSummaries } = catchupsByScope[incomeScope];
+      // W-2 year-to-date summaries at what is left after recorded paychecks in
+      // their period replaced their share: wages and withholding count once.
+      const w2YtdResiduals = scopeYtdSummaries.filter((s) => s.bucket === "w2").map((s) => ({
+        companyId: s.companyId, companyName: s.companyName, ownerPerson: s.ownerPerson ?? null,
+        ficaWages: Math.max(0, s.ficaWages ?? 0),
+        socialSecurityWithheld: Math.max(0, s.socialSecurityWithheld ?? 0),
+      }));
       const personal = scope.personalEntries;
 
       // Canonical investment position: realized gains (never proceeds), netted
@@ -1614,15 +1639,12 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         if (earner !== "spouse") continue;
         spouseW2FicaWages += Math.max(0, Number(e.paycheck_amount || 0) - paycheckSection125(e, isHealthcarePretax(e)));
       }
-      for (const c of (ytdCatchups || []) as any[]) {
-        if (c.tax_year !== currentYear || c.source_type !== "w2") continue;
-        if (incomeScope === "actualOnly" && !isYtdSummaryWithinCutoff(c.period_end, todayStr)) continue;
-        const earner = c.owner_person === "spouse"
+      for (const c of w2YtdResiduals) {
+        const earner = c.ownerPerson === "spouse"
           ? "spouse"
-          : resolveIncomeEarnerFor({ sourceId: c.company_id, companyName: c.company_name }, earnerCompanies);
+          : resolveIncomeEarnerFor({ sourceId: c.companyId, companyName: c.companyName }, earnerCompanies);
         if (earner !== "spouse") continue;
-        const section125 = Number(c.healthcare_premiums || 0) + Number(c.dental_vision || 0) + Number(c.hsa_contribution || 0);
-        spouseW2FicaWages += Math.max(0, Number(c.gross_income || 0) - section125);
+        spouseW2FicaWages += c.ficaWages;
       }
       let projectedSpouseW2FicaWages = 0;
       for (const p of projectedPaychecks) {
@@ -1681,18 +1703,15 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         const medicare = Number(e.medicare_withholding || 0);
         if (medicare > 0) { row.actualWagesWithMedicareRecorded += wages; row.actualMedicareWithheld += medicare; }
       }
-      for (const c of (ytdCatchups || []) as any[]) {
-        if (c.tax_year !== currentYear || c.source_type !== "w2") continue;
-        if (incomeScope === "actualOnly" && !isYtdSummaryWithinCutoff(c.period_end, todayStr)) continue;
-        const section125 = Number(c.healthcare_premiums || 0) + Number(c.dental_vision || 0) + Number(c.hsa_contribution || 0);
-        medicareEmployer(employerKey(c.company_id, c.company_name, c.owner_person === "spouse" ? "spouse" : undefined)).actualWages += Math.max(0, Number(c.gross_income || 0) - section125);
-        const payrollRow = payrollEmployer(
-          employerKey(c.company_id, c.company_name, c.owner_person === "spouse" ? "spouse" : undefined),
-          c.owner_person === "spouse" ? "spouse" : earnerOf(c.company_id, c.company_name),
-          c.company_name,
-        );
-        payrollRow.actualWages! += Math.max(0, Number(c.gross_income || 0) - section125);
-        payrollRow.actualSocialSecurityWithheld! += Math.max(0, Number(c.ss_withholding || 0));
+      // Year-to-date summaries add only what recorded paychecks in the same
+      // period have not already counted (wages and Social Security alike), on
+      // that employer's and that person's own accumulator.
+      for (const c of w2YtdResiduals) {
+        const key = employerKey(c.companyId, c.companyName, c.ownerPerson === "spouse" ? "spouse" : undefined);
+        medicareEmployer(key).actualWages += c.ficaWages;
+        const payrollRow = payrollEmployer(key, c.ownerPerson === "spouse" ? "spouse" : earnerOf(c.companyId, c.companyName), c.companyName);
+        payrollRow.actualWages! += c.ficaWages;
+        payrollRow.actualSocialSecurityWithheld! += c.socialSecurityWithheld;
       }
       for (const p of projectedPaychecks) {
         if (p.matchStatus !== "active") continue;
@@ -1702,9 +1721,20 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         if (projectedFiling !== "w2" && projectedFiling !== "scorp_w2") continue;
         const plannedWages = Math.max(0, p.grossAmount - getProjectedTotals([p], streams || [], companies).section125Deductions);
         const plannedKey = employerKey(stream?.source_id, stream?.company);
-        medicareEmployer(plannedKey).projectedWages += plannedWages;
+        // Amounts typed in for this one paycheck are kept exactly, $0 included.
+        const override = plannedWithholdingOverrides(p);
+        const medicareRow = medicareEmployer(plannedKey);
+        (medicareRow.projectedPaychecks ??= []).push({
+          date: p.date,
+          wages: plannedWages,
+          manualAdditionalWithheld: override.medicare == null ? null : Math.max(0, override.medicare - plannedWages * REGULAR_MEDICARE_TAX_RATE),
+        });
         payrollEmployer(plannedKey, earnerOf(stream?.source_id, stream?.company), stream?.company);
-        plannedPayroll.push({ date: p.date, employerKey: plannedKey, ficaWages: plannedWages });
+        plannedPayroll.push({
+          date: p.date, employerKey: plannedKey, ficaWages: plannedWages,
+          ...(override.socialSecurity == null ? {} : { savedSocialSecurity: override.socialSecurity, fixedSocialSecurity: true }),
+          ...(override.medicare == null ? {} : { savedMedicare: override.medicare, fixedMedicare: true }),
+        });
       }
       // Employers forecast from Settings only (no Planner stream): the same
       // remaining wages the household liability already counts. Companies with
@@ -1720,8 +1750,9 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         payrollEmployer(employerKey(row.companyId, row.companyName), earnerOf(row.companyId, row.companyName), row.companyName);
         plannedPayroll.push({ date: `${currentYear}-12-31`, employerKey: employerKey(row.companyId, row.companyName), ficaWages: Math.max(0, row.historical) });
       }
-      // Exposed for planning only: the credit is NOT netted into liability,
-      // withholding or any recommendation here (Phase 5 decides how to use it).
+      // The excess Social Security credit from this one reconciliation is the
+      // only source of the federal payment credit below: liability, wages and
+      // each paycheck's own withholding are unchanged.
       const payrollTaxReconciliation = reconcileAnnualPayrollTax({
         taxYear: currentYear,
         filingStatus: rates.filingStatus as FilingStatus,
@@ -1729,6 +1760,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         paychecks: plannedPayroll,
       });
       const additionalMedicareWithholding = computeAdditionalMedicareWithholding([...medicareEmployers.values()]);
+      const excessSocialSecurity = excessSocialSecurityCredits(payrollTaxReconciliation);
 
       // ── Employee retirement deferrals: tax exclusion per person ──────────
       // Payroll deducts what was elected, but only the amount up to each
@@ -1901,6 +1933,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         txActualWithholding,
         actualAdditionalMedicareWithheld: additionalMedicareWithholding.actual,
         projectedAdditionalMedicareWithheld: additionalMedicareWithholding.projected,
+        actualExcessSocialSecurityCredit: excessSocialSecurity.actual,
+        projectedExcessSocialSecurityCredit: excessSocialSecurity.projected,
         actualEstimatedPaymentsMade: quarterlyPaid,
         taxSavingsSetAside: savingsTotal,
         remainingPayPeriods,
@@ -2138,9 +2172,10 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       actual: scopedBaseInputs?.actualOnlyTaxInputs.nonOperatingBusinessIncome ?? 0,
       forecast: scopedBaseInputs?.includePlannedTaxInputs.nonOperatingBusinessIncome ?? 0,
     },
-    /** Annual Social Security / Medicare reconciliation by employer and taxpayer, including the
-     *  anticipated excess Social Security credit. Planning information only — not netted into any figure above. */
+    /** Annual Social Security / Medicare reconciliation by employer and taxpayer. Its excess Social
+     *  Security credit is applied once, as a federal payment credit, in the estimates above. */
     payrollTaxReconciliation: scopedBaseInputs?.includePlannedTaxInputs.payrollTaxReconciliation ?? null,
+    payrollTaxReconciliationActual: scopedBaseInputs?.actualOnlyTaxInputs.payrollTaxReconciliation ?? null,
     /** Employee deferrals excluded from taxable income and the amount above each person's limit.
      *  Payroll deductions are unchanged; only the tax exclusion stops at the limit. */
     employeeDeferralExclusion: scopedBaseInputs

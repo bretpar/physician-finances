@@ -99,11 +99,18 @@ export interface EmployerPayrollSummary {
   taxpayer: Taxpayer;
   wages: number;
   socialSecurityWages: number;
+  /** Social Security wages of recorded paychecks alone (up to the wage base). */
+  actualSocialSecurityWages: number;
   /** Recorded so far. */
   actualSocialSecurityWithheld: number;
   /** Expected on planned paychecks. */
   projectedSocialSecurityWithheld: number;
   socialSecurityWithheld: number;
+  /**
+   * Recorded Social Security above the annual maximum at THIS employer alone.
+   * A payroll error the employer must refund — never part of the federal credit.
+   */
+  socialSecurityOverWithheld: number;
   /** First planned pay date with no (or reduced) Social Security; null = not reached in this plan. */
   socialSecurityStopsOn: string | null;
   medicareWithheld: number;
@@ -114,7 +121,15 @@ export interface TaxpayerPayrollSummary {
   taxpayer: Taxpayer;
   employerCount: number;
   socialSecurityWages: number;
+  /** This person's Social Security wages on recorded paychecks alone. */
+  actualSocialSecurityWages: number;
   socialSecurityWithheld: number;
+  /** Recorded so far (each employer counted up to the annual maximum). */
+  actualSocialSecurityWithheld: number;
+  /** Expected on the paychecks still planned this year. */
+  projectedSocialSecurityWithheld: number;
+  /** Recorded above the annual maximum at a single employer: a payroll error to correct with that employer, not a credit. */
+  singleEmployerOverWithholding: number;
   /** One person's annual maximum: wage base × 6.2%. */
   socialSecurityMaximum: number;
   /** Excess already established by recorded paychecks alone. */
@@ -147,6 +162,8 @@ export interface AnnualPayrollTaxReconciliation {
   taxpayers: TaxpayerPayrollSummary[];
   /** Household total across both taxpayers. Not a deposit, not a payment. */
   anticipatedExcessSocialSecurityCredit: number;
+  /** Household credit already established by recorded paychecks alone. */
+  actualExcessSocialSecurityCredit: number;
   additionalMedicare: {
     /** Household liability on wages and self-employment (Form 8959). */
     liability: number;
@@ -209,8 +226,17 @@ export function reconcileAnnualPayrollTax(input: {
     return { ...walk.paychecks[i], employeeDeferral: cents(wanted), employeeDeferralOverLimit: cents(wanted - within) };
   });
 
+  // What each employer recorded before the one-employer maximum was applied.
+  const recordedSocialSecurity = new Map<string, number>();
+  const recordedWages = new Map<string, number>();
+  for (const b of input.employers ?? []) {
+    recordedSocialSecurity.set(b.key, (recordedSocialSecurity.get(b.key) ?? 0) + pos(b.actualSocialSecurityWithheld));
+    recordedWages.set(b.key, (recordedWages.get(b.key) ?? 0) + pos(b.actualWages));
+  }
   const employerRows: EmployerPayrollSummary[] = walk.employers.map((e) => ({
     ...e,
+    socialSecurityOverWithheld: cents(Math.max(0, (recordedSocialSecurity.get(e.key) ?? 0) - maximum)),
+    actualSocialSecurityWages: cents(Math.min(wageBase, recordedWages.get(e.key) ?? 0)),
     name: meta.get(e.key)?.name,
     taxpayer: taxpayerOf(e.key),
     wages: cents(e.wages),
@@ -231,7 +257,11 @@ export function reconcileAnnualPayrollTax(input: {
         taxpayer: t,
         employerCount: rows.length,
         socialSecurityWages: ssWages,
+        actualSocialSecurityWages: cents(rows.reduce((s, e) => s + e.actualSocialSecurityWages, 0)),
         socialSecurityWithheld: withheld,
+        actualSocialSecurityWithheld: actualWithheld,
+        projectedSocialSecurityWithheld: cents(withheld - actualWithheld),
+        singleEmployerOverWithholding: cents(rows.reduce((s, e) => s + e.socialSecurityOverWithheld, 0)),
         socialSecurityMaximum: maximum,
         actualExcessSocialSecurityCredit: severalActual ? cents(Math.max(0, actualWithheld - maximum)) : 0,
         anticipatedExcessSocialSecurityCredit: several ? cents(Math.max(0, withheld - maximum)) : 0,
@@ -265,8 +295,68 @@ export function reconcileAnnualPayrollTax(input: {
     employers: employerRows,
     taxpayers,
     anticipatedExcessSocialSecurityCredit: cents(taxpayers.reduce((s, t) => s + t.anticipatedExcessSocialSecurityCredit, 0)),
+    actualExcessSocialSecurityCredit: cents(taxpayers.reduce((s, t) => s + t.actualExcessSocialSecurityCredit, 0)),
     additionalMedicare: { liability, withheld, balance: cents(liability - withheld) },
   };
+}
+
+/**
+ * What a W-2 year-to-date summary still adds to its employer's payroll
+ * position once the paychecks recorded inside its period are counted on
+ * their own: the summary's amounts minus those paychecks', never below zero.
+ * Wages and withholding are reduced by the same paychecks, so neither is
+ * counted twice and neither is dropped.
+ */
+export function ytdPayrollResidual(input: {
+  /** Summary gross and Section 125 after the same overlap was removed. */
+  residualGross: number;
+  residualSection125: number;
+  summarySocialSecurityWithheld: number;
+  summaryMedicareWithheld: number;
+  overlappingPaychecks: ReadonlyArray<{ ss_withholding?: unknown; medicare_withholding?: unknown }>;
+}): { ficaWages: number; socialSecurityWithheld: number; medicareWithheld: number } {
+  const overlap = (key: "ss_withholding" | "medicare_withholding") =>
+    input.overlappingPaychecks.reduce((s, e) => s + pos(e[key]), 0);
+  return {
+    ficaWages: cents(Math.max(0, pos(input.residualGross) - pos(input.residualSection125))),
+    socialSecurityWithheld: cents(Math.max(0, pos(input.summarySocialSecurityWithheld) - overlap("ss_withholding"))),
+    medicareWithheld: cents(Math.max(0, pos(input.summaryMedicareWithheld) - overlap("medicare_withholding"))),
+  };
+}
+
+/**
+ * Social Security / Medicare typed in for ONE planned paycheck (a saved
+ * single-paycheck override). Returned exactly as saved — an explicit $0 is an
+ * override too — and `null` when the amount is still the calculated one.
+ * Bonuses and totals without a Social Security / Medicare split are not
+ * overrides: they carry no entered figure to respect.
+ */
+export function plannedWithholdingOverrides(p: {
+  type?: string;
+  stateSeparate?: boolean;
+  ssWithholding?: number | null;
+  medicareWithholding?: number | null;
+  payrollTax?: { socialSecurityFixed?: boolean; medicareFixed?: boolean } | null;
+}): { socialSecurity: number | null; medicare: number | null } {
+  const entered = p.type !== "bonus" && !!p.stateSeparate && !!p.payrollTax;
+  return {
+    socialSecurity: entered && p.payrollTax!.socialSecurityFixed ? pos(p.ssWithholding) : null,
+    medicare: entered && p.payrollTax!.medicareFixed ? pos(p.medicareWithholding) : null,
+  };
+}
+
+/**
+ * The excess Social Security credit as the tax estimate applies it: a federal
+ * payment credit of its own, split into the part recorded paychecks already
+ * establish and the part still expected from planned paychecks. Each spouse is
+ * measured against their own maximum; the two parts always add up to the
+ * full-year credit, so it can only be applied once.
+ */
+export function excessSocialSecurityCredits(
+  reconciliation: Pick<AnnualPayrollTaxReconciliation, "actualExcessSocialSecurityCredit" | "anticipatedExcessSocialSecurityCredit"> | null | undefined,
+): { actual: number; projected: number } {
+  const actual = cents(pos(reconciliation?.actualExcessSocialSecurityCredit));
+  return { actual, projected: cents(Math.max(0, pos(reconciliation?.anticipatedExcessSocialSecurityCredit) - actual)) };
 }
 
 /* ─── Contribution adjustment recommendation ─── */

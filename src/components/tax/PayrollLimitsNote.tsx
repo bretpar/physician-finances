@@ -5,6 +5,9 @@ import type { AnnualPayrollTaxReconciliation, DeferralAdjustmentRecommendation }
 const money = (n: number) =>
   n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 
+const cents = (n: number) =>
+  n.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
 /**
  * Plain-language summary of the year's payroll-tax limits: when each employer
  * is expected to stop withholding Social Security, and any Social Security
@@ -15,7 +18,8 @@ export function PayrollLimitsNote({ reconciliation }: { reconciliation: AnnualPa
   if (!reconciliation) return null;
   const stopping = reconciliation.employers.filter((e) => e.socialSecurityStopsOn);
   const credits = reconciliation.taxpayers.filter((t) => t.anticipatedExcessSocialSecurityCredit >= 1);
-  if (stopping.length === 0 && credits.length === 0) return null;
+  const payrollErrors = reconciliation.employers.filter((e) => e.socialSecurityOverWithheld >= 1);
+  if (stopping.length === 0 && credits.length === 0 && payrollErrors.length === 0) return null;
   const several = reconciliation.taxpayers.length > 1;
   return (
     <div className="rounded-xl border border-border bg-muted/30 p-4 space-y-2" data-testid="payroll-limits-note">
@@ -30,12 +34,38 @@ export function PayrollLimitsNote({ reconciliation }: { reconciliation: AnnualPa
         </p>
       ))}
       {credits.map((t) => (
-        <p key={t.taxpayer} className="text-sm text-muted-foreground">
-          {several ? (t.taxpayer === "spouse" ? "Spouse: about " : "You: about ") : "About "}
-          <span className="font-medium text-foreground">{money(t.anticipatedExcessSocialSecurityCredit)}</span> more
-          Social Security than the yearly maximum is expected to be withheld across {t.employerCount} employers. Each
-          employer keeps withholding as usual, so paychecks do not change. The extra comes back as a credit on the
-          federal tax return.
+        <div key={t.taxpayer} className="space-y-1.5 text-sm text-muted-foreground" data-testid={`social-security-credit-${t.taxpayer}`}>
+          <p>
+            {several ? (t.taxpayer === "spouse" ? "Spouse: about " : "You: about ") : "About "}
+            <span className="font-medium text-foreground">{money(t.anticipatedExcessSocialSecurityCredit)}</span> more
+            Social Security than the yearly maximum is expected to be withheld across {t.employerCount} employers. Each
+            employer keeps withholding as usual, so paychecks do not change. The extra comes back as a credit on the
+            federal tax return and is already counted in your tax estimate.
+          </p>
+          <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 rounded-lg bg-background/60 p-3 text-xs">
+            <dt>Withheld so far</dt>
+            <dd className="text-right font-medium tabular-nums text-foreground">{cents(t.actualSocialSecurityWithheld)}</dd>
+            <dt>Expected on remaining paychecks</dt>
+            <dd className="text-right font-medium tabular-nums text-foreground">{cents(t.projectedSocialSecurityWithheld)}</dd>
+            <dt>Yearly maximum for one person</dt>
+            <dd className="text-right font-medium tabular-nums text-foreground">{cents(t.socialSecurityMaximum)}</dd>
+            <dt className="font-medium text-foreground">Expected federal credit</dt>
+            <dd className="text-right font-semibold tabular-nums text-foreground">{cents(t.anticipatedExcessSocialSecurityCredit)}</dd>
+            {t.actualExcessSocialSecurityCredit >= 0.01 && (
+              <>
+                <dt>Already earned from recorded paychecks</dt>
+                <dd className="text-right font-medium tabular-nums text-foreground">{cents(t.actualExcessSocialSecurityCredit)}</dd>
+              </>
+            )}
+          </dl>
+        </div>
+      ))}
+      {payrollErrors.map((e) => (
+        <p key={`error-${e.key}`} className="text-sm text-muted-foreground" data-testid="social-security-single-employer">
+          <span className="font-medium text-foreground capitalize">{e.name || e.key}</span> has recorded{" "}
+          <span className="font-medium text-foreground">{cents(e.socialSecurityOverWithheld)}</span> more Social Security
+          than one employer may withhold in a year. That is a payroll error for that employer to refund, so it is not
+          counted as a federal credit.
         </p>
       ))}
     </div>

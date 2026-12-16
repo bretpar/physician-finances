@@ -306,7 +306,8 @@ export default function Taxes() {
     const today = localToday();
     return buildFederalCoverage({
       // Additional Medicare Tax withheld is a federal withholding credit (Form 8959 Part V).
-      actualFederalWithheld: Number(actualDebug?.actualFederalWithheld || 0) + Number(actualDebug?.actualAdditionalMedicareWithheld || 0),
+      // Excess Social Security already established by recorded paychecks is a federal payment credit as well.
+      actualFederalWithheld: Number(actualDebug?.actualFederalWithheld || 0) + Number(actualDebug?.actualAdditionalMedicareWithheld || 0) + Number(actualDebug?.actualExcessSocialSecurityCredit || 0),
       unreviewedDraftFederalWithheld: unreviewedDraftFederalWithholding([...(incomeEntries || []), ...(personalEntries || [])] as any[], selectedYear, today),
       payments: buildPaymentsByJurisdiction(payments, selectedYear, today),
       projectedFederalWithheld: yearPosition === "past" ? 0 : Number(forecastDebug?.projectedFederalWithheld || 0),
@@ -604,6 +605,7 @@ export default function Taxes() {
         <QuarterlyTracker
           showPaceStatus={canFeature("quarterlySavingsPace")}
           annualTaxLiability={sharedQrInput.annualTaxLiability}
+          annualExcessSocialSecurityCredit={sharedQrInput.annualExcessSocialSecurityCredit}
           federalIncomeTax={sharedQrInput.federalIncomeTax}
           selfEmploymentTax={sharedQrInput.selfEmploymentTax}
           annualStateTaxLiability={sharedQrInput.annualStateTaxLiability}
