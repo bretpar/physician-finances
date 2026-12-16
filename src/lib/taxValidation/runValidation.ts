@@ -36,6 +36,8 @@ export function extractScenarioValues(result: UnifiedTaxResult): ScenarioValues 
   const { estimate, debug } = result;
   const quarterly = buildQuarterRecommendation({
     annualTaxLiability: debug.totalEstimatedTax,
+    annualExcessSocialSecurityCredit:
+      Number(debug.actualExcessSocialSecurityCredit ?? 0) + Number(debug.projectedExcessSocialSecurityCredit ?? 0),
     quarterMethod: "even",
   });
   return {

@@ -59,7 +59,8 @@ export default function QuarterlyTaxPlanner() {
   const t = estimate?.tracking;
 
   const totalPaid = useMemo(() => payments.filter((p) => paymentAppliesToTaxYear(p, currentYear)).reduce((s, p) => s + Number(p.amount), 0), [payments, currentYear]);
-  const totalCovered = (estimate?.taxesAlreadyWithheld ?? 0) + totalPaid;
+  // Excess Social Security withheld across employers is a federal payment credit, counted once.
+  const totalCovered = (estimate?.taxesAlreadyWithheld ?? 0) + (estimate?.excessSocialSecurityCredit ?? 0) + totalPaid;
   const stillOwed = Math.max(0, totalEstTax - totalCovered);
 
   // Per-quarter calculations — attribute by applied_quarter + applied_tax_year (current tax year).
