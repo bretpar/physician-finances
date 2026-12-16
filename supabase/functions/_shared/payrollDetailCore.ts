@@ -16,24 +16,37 @@
  *     amount. Whatever is not classified keeps the legacy interpretation
  *     (traditional, counted against the shared employee deferral limit).
  *
- * A row with no tag is a legacy row and behaves exactly as before.
+ *   • a mandatory after-tax employee pension contribution (`pension`, e.g.
+ *     FERS) is in no other field: it lowers the net deposit only, never
+ *     taxable wages, and is never an elective deferral. Whether it is an
+ *     annual addition under §415 is plan-specific (`pension415`); absent means
+ *     not verified, never "exempt";
+ *   • employer defined-benefit pension funding (`employerDb`) is in no other
+ *     field: informational only, never employee cash and never part of the
+ *     row's employer defined-contribution amount.
+ *
+ * A row with no tag is a legacy row and behaves exactly as before; nothing
+ * here reclassifies a saved amount.
  * Pure: no imports, no I/O.
  */
 
 export type RetirementKind =
   | "traditional_401k" | "roth_401k"
+  | "traditional_tsp" | "roth_tsp"
   | "traditional_403b" | "roth_403b"
   | "gov_457b" | "roth_gov_457b"
   | "solo_401k_employee" | "roth_solo_401k_employee";
 
 export const RETIREMENT_KINDS: RetirementKind[] = [
-  "traditional_401k", "roth_401k", "traditional_403b", "roth_403b",
+  "traditional_401k", "roth_401k", "traditional_tsp", "roth_tsp", "traditional_403b", "roth_403b",
   "gov_457b", "roth_gov_457b", "solo_401k_employee", "roth_solo_401k_employee",
 ];
 
 export const RETIREMENT_KIND_LABELS: Record<RetirementKind, string> = {
   traditional_401k: "Traditional 401(k)",
   roth_401k: "Roth 401(k)",
+  traditional_tsp: "Traditional TSP",
+  roth_tsp: "Roth TSP",
   traditional_403b: "Traditional 403(b)",
   roth_403b: "Roth 403(b)",
   gov_457b: "Governmental 457(b)",
@@ -42,7 +55,7 @@ export const RETIREMENT_KIND_LABELS: Record<RetirementKind, string> = {
   roth_solo_401k_employee: "Roth Solo 401(k) employee contribution",
 };
 
-const ROTH_KINDS = new Set<RetirementKind>(["roth_401k", "roth_403b", "roth_gov_457b", "roth_solo_401k_employee"]);
+const ROTH_KINDS = new Set<RetirementKind>(["roth_401k", "roth_tsp", "roth_403b", "roth_gov_457b", "roth_solo_401k_employee"]);
 const GOV_457_KINDS = new Set<RetirementKind>(["gov_457b", "roth_gov_457b"]);
 export const isRothKind = (k: RetirementKind) => ROTH_KINDS.has(k);
 export const isGovernmental457Kind = (k: RetirementKind) => GOV_457_KINDS.has(k);
@@ -56,7 +69,18 @@ export interface PayrollDetail {
   postTax?: number;
   /** Classification of the row's employee retirement amount. */
   ret?: Partial<Record<RetirementKind, number>>;
+  /** Mandatory after-tax employee pension contribution per paycheck (in no other field). */
+  pension?: number;
+  /**
+   * Plan-specific §415 treatment of `pension`: "counts" = an annual addition,
+   * "excluded" = confirmed not one. Absent = not verified (never assumed exempt).
+   */
+  pension415?: Pension415Treatment;
+  /** Employer defined-benefit pension funding per paycheck (informational; in no other field). */
+  employerDb?: number;
 }
+
+export type Pension415Treatment = "counts" | "excluded";
 
 const TAG = /\n?\[paycheckmd-detail:(\{[^\n]*\})\]/g;
 const ONE = /\[paycheckmd-detail:(\{[^\n]*\})\]/;
@@ -78,6 +102,11 @@ export function normalizePayrollDetail(raw: unknown): PayrollDetail {
   if (pos(r.vision) > 0) out.vision = pos(r.vision);
   if (r.dentalVisionPretax === false && (out.dental || out.vision)) out.dentalVisionPretax = false;
   if (pos(r.postTax) > 0) out.postTax = pos(r.postTax);
+  if (pos(r.pension) > 0) {
+    out.pension = pos(r.pension);
+    if (r.pension415 === "counts" || r.pension415 === "excluded") out.pension415 = r.pension415;
+  }
+  if (pos(r.employerDb) > 0) out.employerDb = pos(r.employerDb);
   if (r.ret && typeof r.ret === "object") {
     const ret: Partial<Record<RetirementKind, number>> = {};
     for (const k of RETIREMENT_KINDS) {
@@ -124,10 +153,20 @@ export function occurrencePayrollDetail(streamNotes?: string | null, overrideNot
   return readPayrollDetail(streamNotes);
 }
 
-/** After-tax money in no other field: lowers the deposit only. */
-export function postTaxTotal(d: PayrollDetail | null | undefined): number {
+/** Other after-tax deductions (general after-tax, and dental or vision marked after-tax). */
+export function otherAfterTaxTotal(d: PayrollDetail | null | undefined): number {
   if (!d) return 0;
   return pos(pos(d.postTax) + (d.dentalVisionPretax === false ? pos(d.dental) + pos(d.vision) : 0));
+}
+
+/** Mandatory after-tax employee pension contribution. Never an elective deferral. */
+export function mandatoryPensionTotal(d: PayrollDetail | null | undefined): number {
+  return d ? pos(d.pension) : 0;
+}
+
+/** All after-tax money in no other field (other after-tax + mandatory pension): lowers the deposit only. */
+export function postTaxTotal(d: PayrollDetail | null | undefined): number {
+  return pos(otherAfterTaxTotal(d) + mandatoryPensionTotal(d));
 }
 
 /** Pre-tax dental and vision: part of Other Pre-Tax and Section 125 (FICA-exempt). */
@@ -169,4 +208,131 @@ export function splitEmployeeDeferral(amount: unknown, detail?: PayrollDetail | 
   out.sharedTraditional += out.unclassified;
   for (const k of Object.keys(out) as Array<keyof DeferralSplit>) out[k] = Math.round(out[k] * 100) / 100;
   return out;
+}
+
+/**
+ * Section 125 amount of one paycheck (leaves Social Security and Medicare
+ * wages): classified FSA and pre-tax dental/vision, limited to the row's
+ * Other Pre-Tax total, plus payroll HSA and a pre-tax health premium.
+ * Unrestricted Other Pre-Tax is never assumed to be Section 125.
+ */
+export function section125Amount(input: {
+  preTaxDeductions?: unknown; fsa?: unknown; hsa?: unknown; healthcare?: unknown;
+  healthcarePretax?: boolean; detail?: PayrollDetail | null;
+}): number {
+  const classified = pos(input.fsa) + section125Detail(input.detail);
+  return Math.min(pos(input.preTaxDeductions), classified) + pos(input.hsa) + (input.healthcarePretax ? pos(input.healthcare) : 0);
+}
+
+export interface PaycheckClassificationInput {
+  gross: unknown;
+  /** The row's employee elective retirement amount (traditional + Roth, every plan). */
+  retirement?: unknown;
+  /** The row's Other Pre-Tax total. FSA and pre-tax dental/vision are INCLUDED in it. */
+  preTaxDeductions?: unknown;
+  /** Classified FSA amounts inside `preTaxDeductions`. */
+  fsa?: unknown;
+  healthcare?: unknown;
+  /** Health premium is taken pre-tax (employer setting). Default: after-tax. */
+  healthcarePretax?: boolean;
+  /** Employee payroll HSA (Section 125). */
+  hsa?: unknown;
+  /** All tax withheld from the paycheck (federal income tax, Social Security, Medicare, state). */
+  withholding?: unknown;
+  /** The row's employer defined-contribution amount (match, profit sharing, agency TSP). */
+  employerRetirement?: unknown;
+  /** Employer setting: the employer contribution is funded from the employee's compensation. */
+  employerRetirementReducesPaycheck?: boolean;
+  employerHsa?: unknown;
+  employerHsaReducesPaycheck?: boolean;
+  detail?: PayrollDetail | null;
+}
+
+export interface PaycheckClassification {
+  gross: number;
+  /** Gross − Other Pre-Tax − payroll HSA − pre-tax health premium − traditional elective deferrals. */
+  federalTaxableWages: number;
+  /** Gross − Section 125 amounts. Retirement and after-tax money never reduce it. */
+  ficaWages: number;
+  section125: number;
+  /** Employee money leaving the paycheck other than tax (pre-tax and after-tax). */
+  employeeCashDeductions: number;
+  /** Employer contributions funded from the employee's compensation (per employer setting). */
+  employerFundedFromCompensation: number;
+  /** Gross − withholding − employee cash deductions − employer amounts funded from compensation. */
+  calculatedNetPay: number;
+  /** Other after-tax deductions (not pension). */
+  otherAfterTax: number;
+  retirement: {
+    /** Traditional elective deferrals sharing the employee limit (401(k), 403(b), TSP, Solo, unclassified). */
+    traditionalElective: number;
+    /** Roth elective deferrals sharing the same limit. */
+    rothElective: number;
+    /** Governmental 457(b): its own separate limit. */
+    governmental457Traditional: number;
+    governmental457Roth: number;
+    /** Part of the employee amount with no classification (inside traditionalElective). */
+    unclassified: number;
+    /** Every employee elective deferral in the row. Mandatory pension is never in it. */
+    employeeElectiveTotal: number;
+    /** Mandatory after-tax employee pension contribution. */
+    mandatoryPensionAfterTax: number;
+    /** Plan-specific §415 treatment of the pension contribution. */
+    pension415: Pension415Treatment | "unverified" | null;
+    /** Pension amount recorded as an annual addition by the plan ("counts" only). */
+    pensionAnnualAdditions: number;
+    /** Employer defined-contribution funding (uses defined-contribution capacity). */
+    employerDefinedContribution: number;
+    /** Employer defined-benefit funding (informational: no defined-contribution capacity, no employee cash). */
+    employerDefinedBenefit: number;
+  };
+}
+
+/**
+ * One paycheck's wages, cash deductions, net pay and classified retirement
+ * money. The single rule every surface should read; it never caps, scales to
+ * a limit or reclassifies a saved amount.
+ */
+export function classifyPaycheck(input: PaycheckClassificationInput): PaycheckClassification {
+  const cents = (v: number) => Math.round(v * 100) / 100;
+  const detail = input.detail ?? null;
+  const gross = pos(input.gross);
+  const preTax = pos(input.preTaxDeductions);
+  const healthcare = pos(input.healthcare);
+  const hsa = pos(input.hsa);
+  const employeeElective = pos(input.retirement);
+  const split = splitEmployeeDeferral(employeeElective, detail);
+  const traditional = split.sharedTraditional + split.gov457Traditional;
+  const section125 = section125Amount({
+    preTaxDeductions: preTax, fsa: input.fsa, hsa, healthcare, healthcarePretax: input.healthcarePretax, detail,
+  });
+  const pension = mandatoryPensionTotal(detail);
+  const otherAfterTax = otherAfterTaxTotal(detail);
+  const employerDc = pos(input.employerRetirement);
+  const employerFunded = (input.employerRetirementReducesPaycheck ? employerDc : 0)
+    + (input.employerHsaReducesPaycheck ? pos(input.employerHsa) : 0);
+  const employeeCashDeductions = employeeElective + preTax + healthcare + hsa + pension + otherAfterTax;
+  return {
+    gross,
+    federalTaxableWages: cents(Math.max(0, gross - preTax - hsa - (input.healthcarePretax ? healthcare : 0) - traditional)),
+    ficaWages: cents(Math.max(0, gross - section125)),
+    section125: cents(section125),
+    employeeCashDeductions: cents(employeeCashDeductions),
+    employerFundedFromCompensation: cents(employerFunded),
+    calculatedNetPay: cents(Math.max(0, gross - pos(input.withholding) - employeeCashDeductions - employerFunded)),
+    otherAfterTax,
+    retirement: {
+      traditionalElective: split.sharedTraditional,
+      rothElective: split.sharedRoth,
+      governmental457Traditional: split.gov457Traditional,
+      governmental457Roth: split.gov457Roth,
+      unclassified: split.unclassified,
+      employeeElectiveTotal: employeeElective,
+      mandatoryPensionAfterTax: pension,
+      pension415: pension > 0 ? (detail?.pension415 ?? "unverified") : null,
+      pensionAnnualAdditions: detail?.pension415 === "counts" ? pension : 0,
+      employerDefinedContribution: employerDc,
+      employerDefinedBenefit: detail ? pos(detail.employerDb) : 0,
+    },
+  };
 }

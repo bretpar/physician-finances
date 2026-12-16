@@ -29,6 +29,11 @@ export interface EstimatedNetInput {
   employerRetirementReducesPaycheck?: boolean;
   employerHsa?: number;
   employerHsaReducesPaycheck?: boolean;
+  /**
+   * After-tax money saved in the paycheck's payroll detail (mandatory pension
+   * and other after-tax deductions, `postTaxTotal`). Lowers net only.
+   */
+  postTax?: number;
 }
 
 
@@ -76,7 +81,8 @@ export function computeEstimatedNet(input: EstimatedNetInput): number {
     n(input.otherPreTax) -
     n(input.healthcare) -
     n(input.hsa) -
-    employerPaycheckReductions(input);
+    employerPaycheckReductions(input) -
+    Math.max(0, n(input.postTax));
   return Math.max(0, net);
 
 }

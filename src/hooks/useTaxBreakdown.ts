@@ -43,6 +43,13 @@ import {
   getProjectedTotals,
 } from "@/hooks/useProjectedIncome";
 import { paycheckSection125 } from "@/lib/w2PayrollTax";
+import { readPayrollDetail, splitEmployeeDeferral, type PayrollDetail } from "@/lib/payrollDetail";
+
+/** Roth part of an employee retirement amount (shared plans and governmental 457(b)). */
+const rothPartOf = (amount: unknown, detail?: PayrollDetail | null) => {
+  const split = splitEmployeeDeferral(amount, detail);
+  return split.sharedRoth + split.gov457Roth;
+};
 import { mapToScheduleC, type ScheduleCCategory } from "@/lib/scheduleC";
 import { useMileageYTD, getMileageEntryDeduction } from "@/hooks/useMileage";
 import { useHomeOfficeDeductions } from "@/hooks/useHomeOfficeDeductions";
@@ -308,6 +315,8 @@ export function useTaxBreakdown(
       plannedGross: number;
       preTax: number;
       retirement: number;
+      /** Roth part of `retirement` (classified in payroll detail): never reduces taxable wages. */
+      rothRetirement: number;
       healthcare: number;
       payrollHsa: number;
       section125: number;
@@ -348,7 +357,7 @@ export function useTaxBreakdown(
       const existing = companyAgg.get(key) ?? {
         companyId: resolvedId, name, filingType: ft,
         actualGross: 0, plannedGross: 0,
-        preTax: 0, retirement: 0, healthcare: 0, payrollHsa: 0, section125: 0,
+        preTax: 0, retirement: 0, rothRetirement: 0, healthcare: 0, payrollHsa: 0, section125: 0,
         withheld: 0, stateWithheld: 0, federalWithheld: 0,
         plannedPreTax: 0, plannedRetirement: 0,
       };
@@ -422,6 +431,7 @@ export function useTaxBreakdown(
       const retirement = Number(e.retirement_401k) || 0;
       agg.preTax += preTax;
       agg.retirement += retirement;
+      agg.rothRetirement += rothPartOf(retirement, readPayrollDetail(e.notes));
       if (isPlanned) {
         agg.plannedPreTax += preTax;
         agg.plannedRetirement += retirement;
@@ -471,6 +481,7 @@ export function useTaxBreakdown(
         agg.plannedRetirement += p.retirement401k;
         agg.preTax += p.preTaxDeductions;
         agg.retirement += p.retirement401k;
+        agg.rothRetirement += rothPartOf(p.retirement401k, (p as any).payrollDetail);
         agg.healthcare += p.healthcareDeduction || 0;
         agg.section125 += getProjectedTotals([p], streams, companies).section125Deductions;
         agg.payrollHsa += p.hsaContribution || 0;
@@ -662,7 +673,7 @@ export function useTaxBreakdown(
       const totalGross = agg.actualGross + agg.plannedGross;
 
       if (kind === "w2") {
-        const taxableWages = Math.max(0, totalGross - agg.preTax - agg.retirement);
+        const taxableWages = Math.max(0, totalGross - agg.preTax - (agg.retirement - agg.rothRetirement));
         totalW2Income += totalGross;
         actualW2Income += agg.actualGross;
         plannedW2Income += agg.plannedGross;
@@ -714,7 +725,7 @@ export function useTaxBreakdown(
           companyName: agg.name,
           filingType: agg.filingType,
           grossAmount: totalGross, actualGrossAmount: agg.actualGross, plannedGrossAmount: agg.plannedGross,
-          taxableAmount: Math.max(0, totalGross - agg.preTax - agg.retirement),
+          taxableAmount: Math.max(0, totalGross - agg.preTax - (agg.retirement - agg.rothRetirement)),
         });
       }
     }

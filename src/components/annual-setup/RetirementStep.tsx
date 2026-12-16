@@ -29,14 +29,15 @@ const money2 = (v: number) => setupMoney(v, 2);
 const shortDate = (iso: string) =>
   /^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Date(`${iso}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "no date yet";
 
-type Plan = "401k" | "403b" | "gov457" | "solo";
-const PLAN_LABEL: Record<Plan, string> = { "401k": "401(k)", "403b": "403(b)", gov457: "Governmental 457(b)", solo: "Solo 401(k)" };
+type Plan = "401k" | "tsp" | "403b" | "gov457" | "solo";
+const PLAN_LABEL: Record<Plan, string> = { "401k": "401(k)", tsp: "TSP", "403b": "403(b)", gov457: "Governmental 457(b)", solo: "Solo 401(k)" };
 const PLANS = Object.keys(PLAN_LABEL) as Plan[];
 const planOf = (k: RetirementKind): Plan =>
-  isGovernmental457Kind(k) ? "gov457" : k.includes("solo") ? "solo" : k.includes("403b") ? "403b" : "401k";
+  isGovernmental457Kind(k) ? "gov457" : k.includes("solo") ? "solo" : k.includes("tsp") ? "tsp" : k.includes("403b") ? "403b" : "401k";
 const kindOf = (plan: Plan, roth: boolean): RetirementKind =>
   plan === "gov457" ? (roth ? "roth_gov_457b" : "gov_457b")
     : plan === "solo" ? (roth ? "roth_solo_401k_employee" : "solo_401k_employee")
+      : plan === "tsp" ? (roth ? "roth_tsp" : "traditional_tsp")
       : plan === "403b" ? (roth ? "roth_403b" : "traditional_403b")
         : roth ? "roth_401k" : "traditional_401k";
 

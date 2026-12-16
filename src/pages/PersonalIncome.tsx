@@ -76,6 +76,7 @@ import {
 import { isW2FilingType } from "@/lib/filingTypes";
 import { getTotalFederalPaid, getCanonicalTotalFederalPayrollTaxes, getFederalIncomeTaxWithheld } from "@/lib/federalWithholding";
 import { computeEstimatedNet } from "@/lib/estimatedNet";
+import { postTaxTotal, readPayrollDetail } from "@/lib/payrollDetail";
 import { calculatePaycheckProfileSavings } from "@/lib/paycheckProfileSavings";
 import { buildReminderComparison } from "@/lib/incomeRecommendationSurface";
 import { buildPersonalPreviewInput, buildPersonalSaveInput, recommendationDisplayCents } from "@/lib/personalIncomeRecommendationAdapters";
@@ -1609,6 +1610,7 @@ export default function PersonalIncome() {
                 employerRetirementReducesPaycheck: employerReducesPaycheck.retirement,
                 employerHsa: num(form.employer_hsa_contribution),
                 employerHsaReducesPaycheck: employerReducesPaycheck.hsa,
+                postTax: postTaxTotal(readPayrollDetail(form.notes)),
               });
               return (
               <div className="space-y-2">
