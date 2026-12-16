@@ -14,8 +14,8 @@ import { hydrateOverridePayrollTax, finalizeOverridePayrollTax, type OverridePay
 import { carryPayrollTaxTreatment, withAutomaticPayrollNote } from "../../supabase/functions/_shared/payrollTaxCore";
 import { carryPayrollDetail, hasPayrollDetail, stripPayrollDetail } from "@/lib/payrollDetail";
 import {
-  buildPlannerClassified, hydratePlannerClassified, plannerClassifiedLines, plannerClassifiedSource, preTaxWithIncludedFsa,
-  type PlannerClassifiedSource,
+  buildPlannerClassified, hydratePlannerClassified, plannerClassifiedLines, plannerClassifiedSource, preTaxWithIncludedFsa, previousPaycheckPlanSource,
+  type PlannerClassifiedSource, type PreviousPaycheckPlanSource,
 } from "@/lib/plannerPaycheckDetail";
 import { recommendDeferralAdjustments } from "@/lib/annualPayrollTax";
 import { InvestmentIncompleteNotice } from "@/components/tax/InvestmentIncompleteNotice";
@@ -536,11 +536,14 @@ export default function ProjectedIncome() {
   const [planMethod, setPlanMethod] = useState<PaycheckPlanMethod>("gross_per_paycheck");
   const [planInputs, setPlanInputs] = useState({ annual: "", federalPct: "", statePct: "", retirementPct: "" });
   const [planNotes, setPlanNotes] = useState<string[]>([]);
+  /** Add only: classifications of the recorded paycheck the plan was filled from, and the employer it belongs to. */
+  const [planPaycheck, setPlanPaycheck] = useState<{ employer: string; source: PreviousPaycheckPlanSource } | null>(null);
   const resetPlanHelpers = () => {
     setEffectiveFrom("");
     setPlanMethod("gross_per_paycheck");
     setPlanInputs({ annual: "", federalPct: "", statePct: "", retirementPct: "" });
     setPlanNotes([]);
+    setPlanPaycheck(null);
   };
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
   const [detailEntry, setDetailEntry] = useState<ProjectedPaycheck | null>(null);
@@ -933,11 +936,14 @@ export default function ProjectedIncome() {
     return resolveEmployerPaycheckReduction(filingType, company?.advancedFieldVisibility);
   }, [companies, form.source_id, form.ui_income_subtype]);
 
-  /** What the schedule editor opened with (saved schedule or copied paycheck); null for a new plan. */
+  /** "Copy a previous paycheck" source, while the form still names that paycheck's employer. */
+  const planSource = !editingId && !copySource && planPaycheck && planPaycheck.employer === (form.source_id || form.source_name.trim().toLowerCase())
+    ? planPaycheck.source : null;
+  /** What the schedule editor opened with (saved schedule, copied paycheck or the recorded paycheck a plan was filled from); null otherwise. */
   const formClassifiedSource = useMemo<PlannerClassifiedSource | null>(() => {
     if (editingId) return plannerClassifiedSource((streams || []).find((st) => st.id === editingId));
-    return copySource ? plannerClassifiedSource(copySource.template) : null;
-  }, [editingId, copySource, streams]);
+    return plannerClassifiedSource(copySource?.template ?? planSource);
+  }, [editingId, copySource, planSource, streams]);
   const formIncludedFsa = (f: { fsa_included?: Partial<Record<FsaKind, string>> }): Partial<Record<FsaKind, number>> =>
     Object.fromEntries(Object.entries(f.fsa_included ?? {}).filter(([, v]) => v !== "").map(([k, v]) => [k, num(v ?? "")]));
   /**
@@ -946,8 +952,8 @@ export default function ProjectedIncome() {
    * FSA amount joins the saved total and the unrelated remainder is kept).
    */
   const scheduleMoney = () => {
-    const saved = editingId ? (streams || []).find((st) => st.id === editingId) : copySource?.template;
-    const savedNotes = (editingId ? saved?.notes : copySource?.notes) || "";
+    const saved = editingId ? (streams || []).find((st) => st.id === editingId) : (copySource?.template ?? planSource);
+    const savedNotes = (editingId ? saved?.notes : (copySource?.notes ?? planSource?.notes)) || "";
     const preTaxHidden = !visibleFields.pre_tax_deductions;
     const included = formIncludedFsa(form);
     const classified = buildPlannerClassified(
@@ -1124,7 +1130,7 @@ export default function ProjectedIncome() {
   }, [incomeEntries, form.source_id, form.source_name, form.company]);
 
   /** Fill the form from a plan draft and badge where each amount came from. */
-  const applyPlanDraft = (draft: PaycheckPlanDraft | null) => {
+  const applyPlanDraft = (draft: PaycheckPlanDraft | null, classified?: Partial<StreamForm>) => {
     if (!draft) {
       toast.error("That paycheck could not be calculated. Check the start date and frequency.");
       return;
@@ -1137,6 +1143,8 @@ export default function ProjectedIncome() {
       (next as any)[key] = value.amount > 0 ? String(value.amount) : "";
       if (value.amount > 0 && badge[value.provenance]) labels[key] = badge[value.provenance];
     }
+    // A recorded paycheck's classified amounts replace the draft's single retirement figure.
+    Object.assign(next, classified);
     const federalTotal = Math.round((num(next.federal_withholding) + num(next.ss_withholding) + num(next.medicare_withholding)) * 100) / 100;
     if (federalTotal > 0) {
       next.total_federal_payroll_taxes = String(federalTotal);
@@ -1181,11 +1189,19 @@ export default function ProjectedIncome() {
     const paycheck = previousPaycheckOptions.find((e) => e.id === id);
     if (!paycheck) return;
     const company = companies.find((c) => c.id === form.source_id);
-    applyPlanDraft(planFromPreviousPaycheck({
+    const draft = planFromPreviousPaycheck({
       paycheck,
       sameEmployerPaychecks: previousPaycheckOptions,
       healthcarePretax: !!company?.companyType && resolveHealthcarePretaxPayroll(normalizeFilingType(company.companyType), company.advancedFieldVisibility),
-    }));
+    });
+    // Keep the paycheck's traditional / Roth split, pension, employer pension
+    // funding, after-tax deductions and the FSA already inside its pre-tax total.
+    const source = draft ? previousPaycheckPlanSource(paycheck, draft.fields.retirement_401k?.amount ?? 0, previousPaycheckOptions) : null;
+    applyPlanDraft(draft, source ? {
+      ...source.classified,
+      fsa_included: Object.fromEntries(Object.entries(source.fsaIncluded).map(([k, v]) => [k, String(v)])),
+    } : undefined);
+    setPlanPaycheck(source ? { employer: form.source_id || form.source_name.trim().toLowerCase(), source } : null);
   };
 
   /** Validates the Source/Employer assignment. Required for W-2 subtypes,
@@ -1263,7 +1279,7 @@ export default function ProjectedIncome() {
     const persistField = (key: ToggleKey) => !!visibleFields[key];
     // The saved schedule's notes: a hidden notes field and the labelled payroll
     // detail are kept, never erased by a save that does not show them.
-    const editingStreamNotes = (editingId ? (streams || []).find((st) => st.id === editingId)?.notes : copySource?.notes) || "";
+    const editingStreamNotes = (editingId ? (streams || []).find((st) => st.id === editingId)?.notes : (copySource?.notes ?? planSource?.notes)) || "";
 
 
 
@@ -2480,7 +2496,7 @@ export default function ProjectedIncome() {
                   <Label>How to fill in this paycheck</Label>
                   <Select
                     value={planMethod}
-                    onValueChange={(v) => { setPlanMethod(v as PaycheckPlanMethod); setPlanNotes([]); }}
+                    onValueChange={(v) => { setPlanMethod(v as PaycheckPlanMethod); setPlanNotes([]); setPlanPaycheck(null); }}
                     onOpenChange={(o) => { if (o) closeOtherPickers(); }}
                   >
                     <SelectTrigger className="h-11"><SelectValue /></SelectTrigger>

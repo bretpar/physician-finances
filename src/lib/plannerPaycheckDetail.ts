@@ -18,7 +18,7 @@
  *     saved pre-tax total; the unrelated remainder is kept, never added twice.
  * Pure.
  */
-import { fsaTotal, type FsaKind } from "./fsaDeductions";
+import { FSA_COLUMN, FSA_KINDS, fsaTotal, plannerFsaNotes, type FsaKind } from "./fsaDeductions";
 import {
   hasPayrollDetail, mandatoryPensionTotal, normalizePayrollDetail, otherAfterTaxTotal, postTaxTotal, readPayrollDetail,
   splitEmployeeDeferral, withPayrollDetail, type PayrollDetail,
@@ -123,5 +123,56 @@ export function plannerClassifiedLines(retirement401k: unknown, detail: PayrollD
     pension: mandatoryPensionTotal(detail),
     otherAfterTax: otherAfterTaxTotal(detail),
     employerDb: pos(detail?.employerDb),
+  };
+}
+
+/** What "Copy a previous paycheck" carries beside the plain amounts of its plan draft. */
+export interface PreviousPaycheckPlanSource {
+  /** Whole employee elective amount the plan uses (traditional + Roth). */
+  retirement_401k: number;
+  pre_tax_deductions: number;
+  /** Only the labelled payroll detail and the FSA amounts included in the pre-tax total. */
+  notes: string;
+  classified: PlannerClassifiedForm;
+  fsaIncluded: Partial<Record<FsaKind, number>>;
+}
+
+type RecordedPaycheck = { retirement_401k?: unknown; pre_tax_deductions?: unknown; notes?: unknown; income_date?: unknown; [key: string]: unknown };
+
+/**
+ * Classifications of a recorded paycheck for a recurring plan made from it:
+ * the traditional / Roth split, mandatory pension, employer pension funding,
+ * other after-tax deductions and the FSA amounts already inside its pre-tax
+ * total (so the employer's FSA defaults are not added a second time).
+ *
+ * `plannedRetirement` is the plan's employee amount. When it differs from the
+ * paycheck's own (the usual amount replaced one cut short by the annual
+ * limit), the split comes from a same-employer paycheck that recorded that
+ * amount; with none, the added part stays unclassified (traditional).
+ */
+export function previousPaycheckPlanSource(
+  paycheck: RecordedPaycheck,
+  plannedRetirement: number,
+  sameEmployerPaychecks: ReadonlyArray<RecordedPaycheck> = [],
+): PreviousPaycheckPlanSource {
+  const notes = String(paycheck.notes ?? "");
+  const detail: PayrollDetail = { ...readPayrollDetail(notes) };
+  const planned = cents(pos(plannedRetirement));
+  if (Math.abs(planned - pos(paycheck.retirement_401k)) > 0.005) {
+    const usual = [...sameEmployerPaychecks]
+      .filter((r) => Math.abs(pos(r.retirement_401k) - planned) <= 0.005)
+      .sort((a, b) => String(b.income_date ?? "").localeCompare(String(a.income_date ?? "")))[0];
+    if (usual) detail.ret = readPayrollDetail(String(usual.notes ?? "")).ret;
+  }
+  const fsaIncluded: Partial<Record<FsaKind, number>> = Object.fromEntries(
+    FSA_KINDS.filter((k) => pos(paycheck[FSA_COLUMN[k]]) > 0).map((k) => [k, cents(pos(paycheck[FSA_COLUMN[k]]))]),
+  );
+  const hadTag = hasPayrollDetail(notes);
+  return {
+    retirement_401k: planned,
+    pre_tax_deductions: cents(pos(paycheck.pre_tax_deductions)),
+    notes: plannerFsaNotes(withPayrollDetail("", detail, hadTag), fsaIncluded),
+    classified: hydratePlannerClassified({ retirement401k: planned, detail, hadTag }),
+    fsaIncluded,
   };
 }

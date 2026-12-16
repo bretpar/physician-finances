@@ -172,6 +172,15 @@ export function buildOccurrenceLedgerFields(src: OccurrenceLedgerSource): Occurr
 }
 
 /**
+ * Ledger columns for an AUTOMATIC in-app conversion, personal and business
+ * alike: the occurrence's own amounts plus the employer's "employer retirement
+ * reduces my paycheck" setting, the same input manual and daily conversion use.
+ */
+export function conversionLedgerFields(paycheck: OccurrenceLedgerSource, employerRetirementReducesPaycheck?: boolean): OccurrenceLedgerFields {
+  return buildOccurrenceLedgerFields({ ...paycheck, employerRetirementReducesPaycheck: !!employerRetirementReducesPaycheck });
+}
+
+/**
  * CANONICAL: when a planner occurrence already points at a real imported bank
  * transaction (confirmed match or high-confidence suggestion in the business
  * bucket), conversion must ENRICH that transaction instead of inserting a new
