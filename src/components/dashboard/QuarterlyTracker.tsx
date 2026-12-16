@@ -510,6 +510,7 @@ export default function QuarterlyTracker({
               <span className="h-2 w-2 rounded-sm bg-primary" />
               Paid
               <InfoTip label="About paid">
+                <div className="mb-1 font-semibold">Total - {fmt(paidThisQuarter)}</div>
                 Federal income tax already withheld from W-2 paychecks plus estimated tax payments already submitted.
               </InfoTip>
             </span>
@@ -517,6 +518,7 @@ export default function QuarterlyTracker({
               <span className="h-2 w-2 rounded-sm bg-primary/40" />
               Saved
               <InfoTip label="About saved">
+                <div className="mb-1 font-semibold">Total - {fmt(savedThisQuarter)}</div>
                 Money you've reserved for taxes but have not yet submitted as an estimated payment.
               </InfoTip>
             </span>
