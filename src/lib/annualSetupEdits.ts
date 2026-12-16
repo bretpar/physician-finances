@@ -98,6 +98,32 @@ export function addSetupBenefitChange(source: SetupSource, change: { field: Setu
   return { ...source, benefitChanges: [...(source.benefitChanges ?? []), row] };
 }
 
+/** Move or re-price a dated benefit change. */
+export function updateSetupBenefitChange(source: SetupSource, id: string, patch: Partial<Pick<SetupBenefitChange, "effectiveDate" | "amount">>): SetupSource {
+  return { ...source, benefitChanges: (source.benefitChanges ?? []).map((c) => (c.id === id ? { ...c, ...patch } : c)) };
+}
+
+/** Show a supported payroll deduction for this company in this plan. Changes no amount. */
+export function addSetupDeductionField(source: SetupSource, field: SetupBenefitField): SetupSource {
+  const shown = source.shownDeductions ?? [];
+  return shown.includes(field) ? source : { ...source, shownDeductions: [...shown, field] };
+}
+
+/** Hide a deduction that was added in this plan. The amount is kept: hiding is not ending. */
+export function hideSetupDeductionField(source: SetupSource, field: SetupBenefitField): SetupSource {
+  return { ...source, shownDeductions: (source.shownDeductions ?? []).filter((f) => f !== field) };
+}
+
+/**
+ * Discontinue an optional deduction from a date (January 1 of the target year
+ * unless another date is given). Paychecks before the date keep the amount.
+ */
+export function endSetupDeduction(source: SetupSource, field: SetupBenefitField, targetYear: number, effectiveDate?: string): SetupSource {
+  const date = effectiveDate || `${targetYear}-01-01`;
+  const others = (source.benefitChanges ?? []).filter((c) => !(c.field === field && c.effectiveDate === date));
+  return addSetupBenefitChange({ ...source, benefitChanges: others }, { field, effectiveDate: date, amount: 0 });
+}
+
 export function removeSetupBenefitChange(source: SetupSource, id: string): SetupSource {
   return { ...source, benefitChanges: (source.benefitChanges ?? []).filter((c) => c.id !== id) };
 }

@@ -29,7 +29,7 @@ import { readPayrollDetail, section125Detail, splitEmployeeDeferral, stripPayrol
 import { defaultW4Elections, estimateFederalWithholding, readW4Elections, W4_ELECTIONS_KEY, type W4Elections } from "./federalWithholdingEstimate";
 import type { PreviewAmounts, AnnualFinancialPreview } from "./annualFinancialPreview";
 import type { PriorYearBasis } from "./safeHarbor";
-import { FSA_COLUMN, FSA_KINDS, fsaTotal, plannerFsaNotes, readPlannerFsa, type FsaKind } from "./fsaDeductions";
+import { FSA_COLUMN, FSA_KINDS, fsaDefaultsForDate, fsaTotal, plannerFsaNotes, readFsaConfigs, readPlannerFsa, type FsaKind } from "./fsaDeductions";
 
 export const ANNUAL_SETUP_DRAFT_VERSION = 1;
 export const ANNUAL_SETUP_STEPS = [
@@ -120,6 +120,12 @@ export interface SetupSource {
   fsa?: Partial<Record<FsaKind, number>>;
   /** Benefits that begin, change or end on their own dates within this plan. */
   benefitChanges?: SetupBenefitChange[];
+  /**
+   * Payroll deductions added to this company's paycheck entry in this plan
+   * ("Add payroll deduction"). Presentation only: showing or hiding a field
+   * never changes an amount; a deduction stops only through a dated change.
+   */
+  shownDeductions?: SetupBenefitField[];
 }
 
 export interface SetupNewCompany { id: string; name: string; companyType: FilingType; employeeRole: SetupTaxpayer }
@@ -546,9 +552,24 @@ export interface SetupPaycheckPreview {
   federalTaxableWages: number;
   ficaWages: number;
   net: number;
+  /**
+   * FSA taken from the employer's own FSA settings (kinds not set explicitly
+   * in the plan). Inside `preTaxTotal` and the wage figures here; the Planner
+   * adds it per pay date, so the staged schedule stores the total without it.
+   */
+  automaticFsa: number;
 }
 
-export function resolveSetupPaycheck(source: SetupSource, taxYear: number, scheduleStart?: string): SetupPaycheckPreview {
+/** The employer's own dated FSA amounts for a pay date (W-2 only). Field visibility plays no part. */
+export function setupEmployerFsa(source: Pick<SetupSource, "incomeType">, company: Pick<SetupCompany, "advancedFieldVisibility"> | null | undefined, date: string): Record<FsaKind, number> | undefined {
+  return source.incomeType === "w2" && company ? fsaDefaultsForDate(readFsaConfigs(company.advancedFieldVisibility), date) : undefined;
+}
+
+export function resolveSetupPaycheck(
+  source: SetupSource, taxYear: number, scheduleStart?: string,
+  /** Employer FSA settings for this pay date; used for every kind the plan does not set explicitly. */
+  employerFsa?: Partial<Record<FsaKind, number>>,
+): SetupPaycheckPreview {
   const f = source.fields;
   const isW2 = source.incomeType === "w2";
   const anchor = scheduleStart || (isDate(source.effectiveDate) ? source.effectiveDate : `${taxYear}-01-01`);
@@ -558,7 +579,10 @@ export function resolveSetupPaycheck(source: SetupSource, taxYear: number, sched
     : null;
   const gross = cents(source.method === "annual_compensation" ? annual?.grossPerPaycheck ?? 0 : pos(source.grossPerPaycheck));
   const dvPre = f.dentalVisionPretax ? pos(f.dental) + pos(f.vision) : 0;
-  const fsa = isW2 ? cents(fsaTotal(source.fsa ?? {})) : 0;
+  const automaticFsa = isW2 && employerFsa
+    ? cents(FSA_KINDS.reduce((sum, k) => sum + (source.fsa?.[k] == null ? pos(employerFsa[k]) : 0), 0))
+    : 0;
+  const fsa = isW2 ? cents(fsaTotal(source.fsa ?? {}) + automaticFsa) : 0;
   const preTaxTotal = cents(pos(f.otherPreTax) + dvPre + fsa);
   const postTax = cents(pos(f.postTax) + (f.dentalVisionPretax ? 0 : pos(f.dental) + pos(f.vision)));
   const split = splitEmployeeDeferral(f.retirement, { ret: source.retirementKinds });
@@ -588,7 +612,7 @@ export function resolveSetupPaycheck(source: SetupSource, taxYear: number, sched
     federal: cents(federal), federalProvenance, federalEstimateMissing,
     state, socialSecurity, medicare,
     retirement: pos(f.retirement), employerRetirement: pos(f.employerRetirement),
-    healthcare: pos(f.healthcare), hsa: pos(f.hsa), preTaxTotal, postTax, federalTaxableWages, ficaWages, net,
+    healthcare: pos(f.healthcare), hsa: pos(f.hsa), preTaxTotal, postTax, federalTaxableWages, ficaWages, net, automaticFsa,
   };
 }
 
@@ -626,6 +650,18 @@ const BENEFIT_LABEL: Record<SetupBenefitField, string> = {
 };
 export const SETUP_BENEFIT_FIELDS = Object.keys(BENEFIT_LABEL) as SetupBenefitField[];
 export const setupBenefitLabel = (field: SetupBenefitField) => BENEFIT_LABEL[field];
+
+/** The company field preference that shows each deduction in paycheck entry. */
+const BENEFIT_VISIBILITY_KEY = (field: SetupBenefitField): string =>
+  field === "healthcare" ? "healthcare_deduction" : field === "hsa" ? "hsa_contribution" : "pre_tax_deductions";
+
+/** Field preferences this plan approves for the company: deductions added to its paycheck entry stay shown. */
+export function approvedFieldPreferences(source: SetupSource): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  if (source.incomeType !== "w2") return out;
+  for (const field of source.shownDeductions ?? []) out[BENEFIT_VISIBILITY_KEY(field)] = true;
+  return out;
+}
 
 const fsaKindOf = (field: SetupBenefitField): FsaKind | null => (field.startsWith("fsa_") ? (field.slice(4) as FsaKind) : null);
 
@@ -676,7 +712,8 @@ function streamFieldsFor(source: SetupSource, p: SetupPaycheckPreview, startDate
     medicare_withholding: p.medicare,
     retirement_401k: p.retirement,
     employer_retirement_contribution: p.employerRetirement,
-    pre_tax_deductions: p.preTaxTotal,
+    // Employer-setting FSA is added per pay date by the Planner, never stored twice.
+    pre_tax_deductions: cents(p.preTaxTotal - p.automaticFsa),
     healthcare_deduction: p.healthcare,
     hsa_contribution: p.hsa,
     additional_tax_reserve: isW2 ? 0 : pos(f.taxReserve),
@@ -780,14 +817,16 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
         startDate = change.successorStartDate;
       }
     }
-    const p = resolveSetupPaycheck(src, year, startDate);
+    const fsaAt = (date: string) => setupEmployerFsa(src, companyById.get(sourceId!), date);
+    const baseNotes = stripPayrollDetail(existing?.notes ?? "");
+    const p = resolveSetupPaycheck(src, year, startDate, fsaAt(startDate));
     paychecks[src.key] = p;
     if (p.gross <= 0) issues.push({ sourceKey: src.key, level: "blocking", message: `${label}: enter the pay for each paycheck or for the year.` });
     if (p.federalEstimateMissing) issues.push({ sourceKey: src.key, level: "note", message: `${label}: no automatic federal withholding estimate. ${p.federalEstimateMissing} The last known amount is used.` });
     if (src.incomeType === "w2" && p.state <= 0 && src.fields.state.mode !== "entered") {
       issues.push({ sourceKey: src.key, level: "note", message: `${label}: state withholding is not estimated automatically. Enter it if your state withholds.` });
     }
-    const fields = streamFieldsFor(src, p, startDate, stripPayrollDetail(existing?.notes ?? ""));
+    const fields = streamFieldsFor(src, p, startDate, baseNotes);
     // The schedule this source's plan starts on, for dated benefit changes below.
     let segment: ProjectedIncomeStream;
     let segmentFields: Record<string, unknown> | null = null;
@@ -816,9 +855,29 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
     // ended the day before and continues as a new one with that amount, so
     // earlier paychecks keep the earlier amount (same rule as a pay change).
     let current = src;
+    const firstSegment = segment;
     for (const group of benefitChangeGroups(src)) {
       const id = group.changes[0].id;
       const what = group.changes.map((c) => BENEFIT_LABEL[c.field] ?? "Benefit").join(", ");
+      if (group.date <= String(segment.start_date)) {
+        // Effective on or before this schedule's first pay date (January 1 with a
+        // first paycheck later in January): the schedule starts with the new
+        // amount. Nothing before it is touched.
+        current = applyBenefitChanges(current, group.changes);
+        const start = String(segment.start_date);
+        const p2 = resolveSetupPaycheck(current, year, start, fsaAt(start));
+        const f2 = streamFieldsFor(current, p2, start, baseNotes);
+        const endDate = segment.end_date;
+        Object.assign(segment, f2, { end_date: endDate });
+        if (segmentFields) Object.assign(segmentFields, f2, { end_date: endDate });
+        else {
+          const { company: _c, company_type: _t, ui_income_subtype: _u, end_date: _e, ...updatable } = f2;
+          const entry = plan.update_streams.find((u) => u.id === segment.id);
+          if (entry) entry.fields = updatable;
+        }
+        if (segment === firstSegment) paychecks[src.key] = p2;
+        continue;
+      }
       const change = planCompensationChange({ stream: segment as any, effectiveDate: group.date });
       if (change.ok === false) { issues.push({ sourceKey: src.key, level: "blocking", message: `${label}: ${what} change: ${change.reason}` }); continue; }
       if (streamById.has(id)) { issues.push({ sourceKey: src.key, level: "blocking", message: `${label}: this change was already applied. Reload the setup.` }); continue; }
@@ -826,8 +885,8 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
       if (segmentFields) segmentFields.end_date = change.endExisting.end_date;
       else plan.end_streams.push(change.endExisting);
       current = applyBenefitChanges(current, group.changes);
-      const nextPaycheck = resolveSetupPaycheck(current, year, change.successorStartDate);
-      const nextFields = streamFieldsFor(current, nextPaycheck, change.successorStartDate, stripPayrollDetail(existing?.notes ?? ""));
+      const nextPaycheck = resolveSetupPaycheck(current, year, change.successorStartDate, fsaAt(change.successorStartDate));
+      const nextFields = streamFieldsFor(current, nextPaycheck, change.successorStartDate, baseNotes);
       const next = asStream(id, sourceId, nextFields, existing);
       streams.push(next);
       streamById.set(id, next);
@@ -848,7 +907,7 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
     // Employer settings the plan relies on.
     const existingCompany = companyById.get(sourceId);
     if (existingCompany) {
-      const patch: Record<string, unknown> = {};
+      const patch: Record<string, unknown> = { ...approvedFieldPreferences(src) };
       if (src.incomeType === "w2") patch[W4_ELECTIONS_KEY] = { ...src.w4 };
       const meta: ActivationPlan["company_meta"][number] = { id: sourceId, patch };
       if (src.incomeType === "w2" && src.taxpayer !== (existingCompany.employeeRole === "spouse" ? "spouse" : "primary")) meta.employee_role = src.taxpayer;
@@ -860,7 +919,7 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
         if (meta.current_extra_w4_withholding != null) existingCompany.currentExtraW4Withholding = meta.current_extra_w4_withholding;
       }
     } else if (newCompany && !companyById.has(newCompany.id)) {
-      const meta: Record<string, unknown> = {};
+      const meta: Record<string, unknown> = { ...approvedFieldPreferences(src) };
       if (src.incomeType === "w2") {
         meta[W4_ELECTIONS_KEY] = { ...src.w4 };
         if (src.healthcarePretax) meta.healthcare_pretax_payroll = "pretax";
@@ -1013,6 +1072,20 @@ export interface AnnualPlanSummary {
   availableCashAfterAllocations: number;
 }
 
+/**
+ * K-1 cash. The taxable allocation is what tax is calculated on; the cash
+ * distribution is what actually arrives. When a distribution is entered for a
+ * K-1 source, its planned (not yet recorded) periods deposit the distribution,
+ * and available cash follows it. Revenue, expenses and reserves are unchanged.
+ */
+export function k1CashRow<T extends Pick<PreviewAmounts, "expectedDeposits" | "availableCash" | "businessExpenses" | "taxReserves"> & { type?: string; recorded?: boolean }>(
+  row: T, source: Pick<SetupSource, "incomeType" | "fields"> | null | undefined,
+): T {
+  const distribution = pos(source?.fields.distributionPerPeriod);
+  if (source?.incomeType !== "k1" || distribution <= 0 || row.recorded || (row.type && row.type !== "paycheck")) return row;
+  return { ...row, expectedDeposits: cents(distribution), availableCash: cents(distribution - row.businessExpenses - row.taxReserves) };
+}
+
 export function buildAnnualPlanSummary(input: {
   draft: AnnualSetupDraft;
   staged: StagedAnnualSetup;
@@ -1029,14 +1102,17 @@ export function buildAnnualPlanSummary(input: {
   }
   let k1Taxable = 0;
   let k1Cash = 0;
+  // Cash that never arrives: taxable K-1 income beyond the distribution, per month.
+  const k1CashGap = Array.from({ length: 12 }, () => 0);
   for (const row of preview.paychecks) {
     const src = sourceByStream.get(row.streamId);
-    if (src?.incomeType !== "k1" && row.kind !== "business") continue;
-    if (src?.incomeType === "k1") {
-      k1Taxable += row.businessRevenue;
-      k1Cash += row.type === "paycheck" && pos(src.fields.distributionPerPeriod) > 0 ? pos(src.fields.distributionPerPeriod) : row.expectedDeposits;
-    }
+    if (src?.incomeType !== "k1") continue;
+    const cash = k1CashRow(row, src);
+    k1Taxable += row.businessRevenue;
+    k1Cash += cash.expectedDeposits;
+    if (row.month >= 0 && row.month < 12) k1CashGap[row.month] += row.availableCash - cash.availableCash;
   }
+  const k1CashGapTotal = k1CashGap.reduce((s, v) => s + v, 0);
   const federalPlanned = draft.plannedPayments.filter((p) => p.appliedTaxYear === year && p.jurisdiction === "federal").reduce((s, p) => s + pos(p.amount), 0);
   const allPlanned = draft.plannedPayments.filter((p) => p.appliedTaxYear === year).reduce((s, p) => s + pos(p.amount), 0);
   const reserves = preview.annual.taxReserves;
@@ -1050,11 +1126,11 @@ export function buildAnnualPlanSummary(input: {
     return {
       month: m.month,
       income: cents(m.grossCompensation + m.businessRevenue),
-      deposits: m.expectedDeposits,
+      deposits: cents(m.expectedDeposits - k1CashGap[m.month]),
       businessCash: cents(m.businessRevenue - m.businessExpenses),
       reserves: m.taxReserves,
       plannedPayments: cents(planned),
-      availableCash: m.availableCash,
+      availableCash: cents(m.availableCash - k1CashGap[m.month]),
     };
   });
   const liability = tax.federalLiability;
@@ -1076,7 +1152,7 @@ export function buildAnnualPlanSummary(input: {
     fundingSurplus: liability == null ? null : cents(tax.federalWithholding + tax.recordedEstimatedPayments + federalPlanned - liability),
     paymentsFundedByReserves: cents(fundedByReserves),
     months,
-    availableCashAfterAllocations: cents(preview.annual.availableCash - (allPlanned - fundedByReserves)),
+    availableCashAfterAllocations: cents(preview.annual.availableCash - k1CashGapTotal - (allPlanned - fundedByReserves)),
   };
 }
 
