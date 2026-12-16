@@ -131,7 +131,7 @@ describe("Phase 4D page 4: tax profile and anticipated income", () => {
 
     const { forecastIncome } = annualSetupAssumptions(draft);
     const ahead = remainingForecastIncome({ forecast: forecastIncome, taxYear: 2027, today: "2026-12-16" });
-    expect(ahead).toEqual({ ordinaryInvestment: 3500, preferentialInvestment: 63000, otherIncome: 5200 });
+    expect(ahead).toMatchObject({ ordinaryInvestment: 3500, preferentialInvestment: 63000, otherIncome: 5200 });
     // Recorded investment income replaces the forecast dollar for dollar; a past one-time event drops out.
     const later = remainingForecastIncome({ forecast: forecastIncome, taxYear: 2027, today: "2027-06-30", recordedOrdinaryInvestment: 3000, recordedPreferentialInvestment: 63000 });
     expect(later.ordinaryInvestment).toBe(500);

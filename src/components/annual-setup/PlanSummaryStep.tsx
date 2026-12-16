@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { useTaxEstimate } from "@/hooks/useTaxEstimate";
 import { useTaxPayments } from "@/hooks/useTaxPayments";
 import { annualSetupAssumptions, type AnnualSetupDraft, type SetupCompany } from "@/lib/annualSetup";
-import { buildSetupPlanView, setupMonthName, setupTaxFiguresFromEstimate, type SetupPlanSourceRow } from "@/lib/annualSetupSummary";
+import { buildSetupPlanView, setupForecastIncomeFromInputs, setupMonthName, setupPlanEstimate, setupTaxFiguresFromEstimate, type SetupPlanSourceRow } from "@/lib/annualSetupSummary";
 import { cn } from "@/lib/utils";
 import { PreviewRow, SETUP_INCOME_TYPE_LABEL, setupMoney, SourceSection } from "./SetupFields";
 import { useStagedSetupYear } from "./useStagedSetupYear";
@@ -94,17 +94,25 @@ export function PlanSummaryStep({ draft, companies, onEditStep }: {
     () => ({ streams: staged.streams, bonuses: staged.bonuses, companies: staged.companies as any[], assumptions: annualSetupAssumptions(draft) }),
     [staged, draft],
   );
-  const { estimate, isLoading: taxLoading } = useTaxEstimate({ taxYear: year, planOverride });
+  const taxResult = useTaxEstimate({ taxYear: year, planOverride });
+  const taxLoading = taxResult.isLoading;
+  // Always the full-year estimate, whatever the Actual Only / Projected display choice is.
+  const estimate = setupPlanEstimate(taxResult);
+  const forecastIncome = useMemo(() => setupForecastIncomeFromInputs(taxResult.canonicalInputs), [taxResult.canonicalInputs]);
   const { data: payments } = useTaxPayments();
   const recordedPayments = useMemo(
-    () => (payments ?? []).filter((p) => p.applied_tax_year === year).reduce((s, p) => s + (Number(p.amount) || 0), 0),
+    () => (payments ?? []).filter((p) => p.applied_tax_year === year).map((p) => ({ date: p.payment_date, amount: Number(p.amount) || 0 })),
     [payments, year],
   );
 
   const plan = useMemo(() => {
     if (!preview) return null;
-    return buildSetupPlanView({ draft, staged, preview, tax: setupTaxFiguresFromEstimate(estimate, preview, recordedPayments) });
-  }, [draft, staged, preview, estimate, recordedPayments]);
+    const recordedTotal = recordedPayments.reduce((s, p) => s + p.amount, 0);
+    return buildSetupPlanView({
+      draft, staged, preview,
+      tax: setupTaxFiguresFromEstimate(estimate, preview, recordedTotal, { recordedPayments, forecastIncome: estimate ? forecastIncome : null }),
+    });
+  }, [draft, staged, preview, estimate, recordedPayments, forecastIncome]);
 
   const blocking = staged.issues.filter((i) => i.level === "blocking");
 
@@ -116,7 +124,7 @@ export function PlanSummaryStep({ draft, companies, onEditStep }: {
   const a = plan.annual;
   const w2Deposits = plan.sources.filter((s) => s.incomeType === "w2").reduce((s, r) => s + r.amounts.expectedDeposits, 0);
   const otherCash = a.expectedDeposits - w2Deposits;
-  const paymentsBeyondReserves = f.plannedEstimatedPayments - f.paymentsFundedByReserves;
+  const paymentsBeyondReserves = f.recordedEstimatedPayments + f.plannedEstimatedPayments - f.paymentsFundedByReserves;
   const taxValue = f.liability != null ? setupMoney(f.liability) : taxLoading ? "Calculating…" : "Not available";
 
   return (
@@ -171,7 +179,11 @@ export function PlanSummaryStep({ draft, companies, onEditStep }: {
                 <PreviewRow label="K-1 cash distributions" value={setupMoney(plan.k1.cashDistributions)} />
               </>
             )}
-            <PreviewRow label="Investment income (anticipated)" value={setupMoney(plan.investmentIncome)} />
+            {plan.recordedInvestmentIncome > 0 && <PreviewRow label="Investment income already recorded" value={setupMoney(plan.recordedInvestmentIncome)} />}
+            <PreviewRow
+              label={plan.recordedInvestmentIncome > 0 ? "Investment income still anticipated" : "Investment income (anticipated)"}
+              value={setupMoney(plan.investmentIncome - plan.recordedInvestmentIncome)}
+            />
             <PreviewRow label="Other anticipated income" value={setupMoney(plan.otherIncome)} />
             <Note>Total projected income is what you are taxed on. Cash you receive is shown below.</Note>
           </Card>
@@ -202,7 +214,7 @@ export function PlanSummaryStep({ draft, companies, onEditStep }: {
             <PreviewRow label="Estimated payments already made" value={setupMoney(f.recordedEstimatedPayments)} />
             <PreviewRow label="Estimated payments planned" value={setupMoney(f.plannedEstimatedPayments)} />
             <PreviewRow
-              label={f.paymentsFundedByReserves > 0 ? "Set aside for tax, after planned payments" : "Set aside for tax (not yet paid)"}
+              label={f.paymentsFundedByReserves > 0 ? "Set aside for tax, after payments made from it" : "Set aside for tax (not yet paid)"}
               value={setupMoney(f.reservesAfterPayments)}
             />
             {f.gap != null && (
@@ -246,8 +258,11 @@ export function PlanSummaryStep({ draft, companies, onEditStep }: {
                 <PreviewRow label="Cash deposited" value={setupMoney(m.expectedDeposits)} />
                 {m.businessExpenses > 0 && <PreviewRow label="Business expenses" value={`−${setupMoney(m.businessExpenses)}`} />}
                 {m.taxReserves > 0 && <PreviewRow label="Set aside for tax" value={`−${setupMoney(m.taxReserves)}`} />}
+                {m.paymentsBeyondReserves > 0 && <PreviewRow label="Estimated tax payment beyond what is set aside" value={`−${setupMoney(m.paymentsBeyondReserves)}`} />}
                 <PreviewRow label="Available cash" value={setupMoney(m.availableCash)} strong />
-                {m.plannedPayments > 0 && <PreviewRow label="Estimated tax payment planned (from money set aside)" value={setupMoney(m.plannedPayments)} />}
+                {m.estimatedPayments - m.paymentsBeyondReserves > 0 && (
+                  <PreviewRow label="Estimated tax payment from money set aside" value={setupMoney(m.estimatedPayments - m.paymentsBeyondReserves)} />
+                )}
                 {m.employerRetirement > 0 && <PreviewRow label="Employer retirement contributions" value={setupMoney(m.employerRetirement)} />}
               </div>
               {m.notes.length > 0 && (

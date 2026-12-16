@@ -1056,6 +1056,9 @@ export interface ForecastIncomeAddOn {
   preferentialInvestment: number;
   /** Other anticipated taxable income and one-time events still ahead. */
   otherIncome: number;
+  /** Recorded investment income that replaced its share of the forecast (never added to it). */
+  recordedOrdinaryInvestment: number;
+  recordedPreferentialInvestment: number;
 }
 
 /**
@@ -1072,10 +1075,13 @@ export function remainingForecastIncome(input: {
   recordedPreferentialInvestment?: number;
 }): ForecastIncomeAddOn {
   const f = input.forecast;
-  if (!f) return { ordinaryInvestment: 0, preferentialInvestment: 0, otherIncome: 0 };
+  const recordedOrdinary = cents(Math.max(0, n(input.recordedOrdinaryInvestment)));
+  const recordedPreferential = cents(Math.max(0, n(input.recordedPreferentialInvestment)));
+  const none = { ordinaryInvestment: 0, preferentialInvestment: 0, otherIncome: 0, recordedOrdinaryInvestment: recordedOrdinary, recordedPreferentialInvestment: recordedPreferential };
+  if (!f) return none;
   const yearStart = `${input.taxYear}-01-01`;
   const yearEnd = `${input.taxYear}-12-31`;
-  if (input.today > yearEnd) return { ordinaryInvestment: 0, preferentialInvestment: 0, otherIncome: 0 };
+  if (input.today > yearEnd) return none;
   const events = (f.oneTimeEvents ?? []).filter((e) => isDate(e.date) && e.date >= yearStart && e.date <= yearEnd && e.date > input.today);
   const ordinaryEvents = events.filter((e) => e.treatment !== "long_term").reduce((s, e) => s + pos(e.amount), 0);
   const longTermEvents = events.filter((e) => e.treatment === "long_term").reduce((s, e) => s + pos(e.amount), 0);
@@ -1085,9 +1091,11 @@ export function remainingForecastIncome(input: {
     remainingShare = Math.max(0, Math.min(1, (day(yearEnd) - day(input.today)) / (day(yearEnd) - day(yearStart) + 86400000)));
   }
   return {
-    ordinaryInvestment: cents(Math.max(0, pos(f.interest) + pos(f.ordinaryDividends) + pos(f.shortTermGains) - Math.max(0, n(input.recordedOrdinaryInvestment)))),
-    preferentialInvestment: cents(Math.max(0, pos(f.qualifiedDividends) + pos(f.longTermGains) + longTermEvents - Math.max(0, n(input.recordedPreferentialInvestment)))),
+    ordinaryInvestment: cents(Math.max(0, pos(f.interest) + pos(f.ordinaryDividends) + pos(f.shortTermGains) - recordedOrdinary)),
+    preferentialInvestment: cents(Math.max(0, pos(f.qualifiedDividends) + pos(f.longTermGains) + longTermEvents - recordedPreferential)),
     otherIncome: cents(pos(f.otherIncome) * remainingShare + ordinaryEvents),
+    recordedOrdinaryInvestment: recordedOrdinary,
+    recordedPreferentialInvestment: recordedPreferential,
   };
 }
 
@@ -1102,6 +1110,42 @@ export interface AnnualPlanTaxFigures {
   stateWithholding: number;
   /** Estimated payments already recorded for this tax year. */
   recordedEstimatedPayments: number;
+  /** The same recorded payments with the date each was paid, so the month that paid it is known. */
+  recordedPayments?: ReadonlyArray<{ date: string; amount: number }>;
+  /**
+   * Anticipated investment and other income exactly as the tax estimate counted
+   * it: recorded income first, then only the forecast still ahead. Absent =
+   * no estimate yet, and the draft's own anticipated amounts are shown.
+   */
+  forecastIncome?: ForecastIncomeAddOn | null;
+}
+
+/**
+ * Estimated tax payments against the money set aside for tax. Payments are
+ * taken in date order and paid out of the year's reserves first; only the
+ * part the reserves do not cover uses other cash, in the month it is paid
+ * (a payment dated outside the year lands in its nearest month). Each
+ * payment is counted once.
+ */
+export function allocateSetupPayments(payments: ReadonlyArray<{ date: string; amount: number }>, reserves: number, taxYear: number) {
+  const paidByMonth = Array.from({ length: 12 }, () => 0);
+  const uncoveredByMonth = Array.from({ length: 12 }, () => 0);
+  let pool = Math.max(0, n(reserves));
+  let total = 0;
+  let funded = 0;
+  for (const p of [...payments].sort((a, b) => String(a.date).localeCompare(String(b.date)))) {
+    const amount = pos(p.amount);
+    if (amount <= 0) continue;
+    const y = Number(String(p.date).slice(0, 4));
+    const month = !isDate(p.date) || y > taxYear ? 11 : y < taxYear ? 0 : Number(p.date.slice(5, 7)) - 1;
+    const fromReserves = Math.min(pool, amount);
+    pool = cents(pool - fromReserves);
+    total += amount;
+    funded += fromReserves;
+    paidByMonth[month] = cents(paidByMonth[month] + amount);
+    uncoveredByMonth[month] = cents(uncoveredByMonth[month] + amount - fromReserves);
+  }
+  return { total: cents(total), fundedByReserves: cents(funded), uncovered: cents(total - funded), paidByMonth, uncoveredByMonth };
 }
 
 export interface AnnualPlanSummary {
@@ -1113,7 +1157,10 @@ export interface AnnualPlanSummary {
   /** K-1 taxable income allocated for the year, and cash actually expected. Kept apart. */
   k1TaxableIncome: number;
   k1CashDistributions: number;
+  /** Investment income for the year: what is recorded plus the forecast still ahead (never both for the same dollars). */
   investmentIncome: number;
+  /** The recorded part of `investmentIncome`. */
+  recordedInvestmentIncome: number;
   otherIncome: number;
   annual: PreviewAmounts;
   anticipatedExcessSocialSecurityCredit: number;
@@ -1122,9 +1169,10 @@ export interface AnnualPlanSummary {
   plannedEstimatedPayments: number;
   /** withholding + recorded + planned payments − liability; null when the liability is unknown. */
   fundingSurplus: number | null;
-  /** Planned payments paid out of the reserves (not subtracted from cash a second time). */
+  /** Recorded and planned payments paid out of the reserves (not subtracted from cash a second time). */
   paymentsFundedByReserves: number;
-  months: Array<{ month: number; income: number; deposits: number; businessCash: number; reserves: number; plannedPayments: number; availableCash: number }>;
+  /** `estimatedPayments` = recorded + planned paid that month; `paymentsBeyondReserves` is the part taken from available cash. */
+  months: Array<{ month: number; income: number; deposits: number; businessCash: number; reserves: number; plannedPayments: number; estimatedPayments: number; paymentsBeyondReserves: number; availableCash: number }>;
   availableCashAfterAllocations: number;
 }
 
@@ -1174,7 +1222,16 @@ export function buildAnnualPlanSummary(input: {
   const reserves = preview.annual.taxReserves;
   // Reserves are cash set aside, not payments. A planned payment is paid out
   // of them first, so only the part beyond the reserves lowers available cash.
-  const fundedByReserves = Math.min(allPlanned, reserves);
+  // Recorded payments for the year draw on the same reserves, in date order.
+  const paid = allocateSetupPayments(
+    [
+      ...(tax.recordedPayments ?? (tax.recordedEstimatedPayments > 0 ? [{ date: `${year}-12-31`, amount: tax.recordedEstimatedPayments }] : [])),
+      ...draft.plannedPayments.filter((p) => p.appliedTaxYear === year).map((p) => ({ date: p.date, amount: p.amount })),
+    ],
+    reserves, year,
+  );
+  const fundedByReserves = paid.fundedByReserves;
+  const fi = tax.forecastIncome ?? null;
   const months = preview.months.map((m) => {
     const planned = draft.plannedPayments
       .filter((p) => isDate(p.date) && p.date.startsWith(`${year}-`) && Number(p.date.slice(5, 7)) - 1 === m.month)
@@ -1186,7 +1243,9 @@ export function buildAnnualPlanSummary(input: {
       businessCash: cents(m.businessRevenue - m.businessExpenses),
       reserves: m.taxReserves,
       plannedPayments: cents(planned),
-      availableCash: cents(m.availableCash - k1CashGap[m.month]),
+      estimatedPayments: paid.paidByMonth[m.month],
+      paymentsBeyondReserves: paid.uncoveredByMonth[m.month],
+      availableCash: cents(m.availableCash - k1CashGap[m.month] - paid.uncoveredByMonth[m.month]),
     };
   });
   const liability = tax.federalLiability;
@@ -1198,8 +1257,13 @@ export function buildAnnualPlanSummary(input: {
     businessProfit: cents(preview.annual.businessRevenue - preview.annual.businessExpenses),
     k1TaxableIncome: cents(k1Taxable),
     k1CashDistributions: cents(k1Cash),
-    investmentIncome: cents(pos(f.interest) + pos(f.ordinaryDividends) + pos(f.qualifiedDividends) + pos(f.shortTermGains) + pos(f.longTermGains)),
-    otherIncome: cents(pos(f.otherIncome) + (f.oneTimeEvents ?? []).filter((e) => isDate(e.date) && e.date.startsWith(`${year}-`)).reduce((s, e) => s + pos(e.amount), 0)),
+    investmentIncome: fi
+      ? cents(fi.recordedOrdinaryInvestment + fi.recordedPreferentialInvestment + fi.ordinaryInvestment + fi.preferentialInvestment)
+      : cents(pos(f.interest) + pos(f.ordinaryDividends) + pos(f.qualifiedDividends) + pos(f.shortTermGains) + pos(f.longTermGains)),
+    recordedInvestmentIncome: fi ? cents(fi.recordedOrdinaryInvestment + fi.recordedPreferentialInvestment) : 0,
+    otherIncome: fi
+      ? cents(fi.otherIncome)
+      : cents(pos(f.otherIncome) + (f.oneTimeEvents ?? []).filter((e) => isDate(e.date) && e.date.startsWith(`${year}-`)).reduce((s, e) => s + pos(e.amount), 0)),
     annual: preview.annual,
     anticipatedExcessSocialSecurityCredit: preview.anticipatedExcessSocialSecurityCredit,
     plannedReserves: reserves,
@@ -1208,7 +1272,7 @@ export function buildAnnualPlanSummary(input: {
     fundingSurplus: liability == null ? null : cents(tax.federalWithholding + tax.recordedEstimatedPayments + federalPlanned - liability),
     paymentsFundedByReserves: cents(fundedByReserves),
     months,
-    availableCashAfterAllocations: cents(preview.annual.availableCash - k1CashGapTotal - (allPlanned - fundedByReserves)),
+    availableCashAfterAllocations: cents(preview.annual.availableCash - k1CashGapTotal - paid.uncovered),
   };
 }
 

@@ -175,6 +175,13 @@ export function buildAnnualFinancialPreview(input: {
   conversions?: ReadonlyArray<PlannerConversionRef>;
   /** Occurrence states to include. Default: only still-planned ("active") — recorded income is never repeated. */
   includeStatuses?: ReadonlyArray<ProjectedMatchStatus>;
+  /**
+   * Also list confirmed recorded W-2 paychecks of the year that no included
+   * occurrence stands for (entered by hand, or outside any schedule), so a
+   * full-year view holds every recorded paycheck once. Use together with
+   * `includeStatuses` covering matched and converted occurrences.
+   */
+  includeUnlinkedRecorded?: boolean;
   selfEmploymentBase?: number;
   employeeDeferralLimit?: Partial<Record<Taxpayer, number>>;
 }): AnnualFinancialPreview {
@@ -205,8 +212,9 @@ export function buildAnnualFinancialPreview(input: {
     conversionEntry.set(c.bonus_event_id ? `bonus:${c.bonus_event_id}` : `${c.stream_id}:${c.occurrence_date}`, c.income_entry_id);
   }
   const recordedFor = (p: ProjectedPaycheck): Record<string, any> | null => {
-    if (p.matchStatus !== "matched" && p.matchStatus !== "converted") return null;
-    const id = p.matchedIncomeId ?? conversionEntry.get(p.bonusEventId ? `bonus:${p.bonusEventId}` : `${p.streamId}:${p.date}`);
+    if (p.matchStatus !== "matched" && p.matchStatus !== "converted" && p.matchStatus !== "suggested") return null;
+    // A likely match awaiting review is already counted as recorded income by the tax estimate.
+    const id = p.matchStatus === "suggested" ? p.suggestedIncomeId : p.matchedIncomeId ?? conversionEntry.get(p.bonusEventId ? `bonus:${p.bonusEventId}` : `${p.streamId}:${p.date}`);
     const entry = id ? entryById.get(id) : undefined;
     return entry && !isProvisionalPayroll(entry as any) ? entry : null;
   };
@@ -243,7 +251,7 @@ export function buildAnnualFinancialPreview(input: {
   // still shown as its planned occurrence (unconfirmed estimate, or a likely
   // match awaiting review) is counted there, never twice.
   if ((input.employerBaselines ?? []).length === 0) {
-    const awaitingReview = new Set(included.map(({ p }) => p.suggestedIncomeId).filter(Boolean) as string[]);
+    const awaitingReview = new Set(included.filter(({ p }) => !recordedFor(p)).map(({ p }) => p.suggestedIncomeId).filter(Boolean) as string[]);
     for (const e of (input.incomeEntries ?? []) as ReadonlyArray<Record<string, any>>) {
       if (!String(e.income_date || "").startsWith(yearPrefix) || awaitingReview.has(e.id)) continue;
       const filing = normalizeFilingType(e.income_type);
@@ -336,6 +344,47 @@ export function buildAnnualFinancialPreview(input: {
     };
   });
 
+  const rowTaxpayers: Taxpayer[] = described.map(({ d }) => d.taxpayer);
+  if (input.includeUnlinkedRecorded) {
+    // Recorded paychecks an occurrence already stands for (its own amounts or the recorded ones).
+    const represented = new Set<string>();
+    for (const { p } of described) {
+      for (const id of [p.matchedIncomeId, p.suggestedIncomeId, recordedFor(p)?.id]) if (id) represented.add(id);
+      const linked = conversionEntry.get(p.bonusEventId ? `bonus:${p.bonusEventId}` : `${p.streamId}:${p.date}`);
+      if (linked) represented.add(linked);
+    }
+    for (const e of (input.incomeEntries ?? []) as ReadonlyArray<Record<string, any>>) {
+      if (represented.has(e.id) || !String(e.income_date || "").startsWith(yearPrefix)) continue;
+      const filing = normalizeFilingType(e.income_type);
+      if ((filing !== "w2" && filing !== "scorp_w2") || e.source_bucket === "business" || e.is_actual === false) continue;
+      if (isProvisionalPayroll(e as any)) continue;
+      const { key } = identity.keyForEntry(e);
+      const company = e.source_id ? companyById.get(e.source_id) : undefined;
+      const deposit = Math.max(0, n(e.deposited_amount));
+      const reserve = Math.max(0, n(e.additional_tax_reserve));
+      rows.push({
+        date: e.income_date, month: Number(String(e.income_date).slice(5, 7)) - 1,
+        companyKey: key, companyName: company?.nickname || company?.name || e.company || "Paycheck",
+        kind: "w2", streamId: "", type: "paycheck",
+        socialSecurityCeilingApplied: false, additionalMedicareApplied: false, deferralOverLimit: false, recorded: true,
+        paycheckCount: 1,
+        grossCompensation: cents(n(e.paycheck_amount)),
+        federalWithholding: cents(n(e.federal_withholding)),
+        stateWithholding: cents(n(e.state_withholding)),
+        socialSecurity: cents(n(e.ss_withholding)),
+        medicare: cents(n(e.medicare_withholding)),
+        employeeRetirement: cents(n(e.retirement_401k)),
+        employerRetirement: cents(n(e.employer_retirement_contribution)),
+        payrollDeductions: cents(n(e.pre_tax_deductions) + n(e.healthcare_deduction) + n(e.hsa_contribution)),
+        expectedDeposits: cents(deposit),
+        businessRevenue: 0, businessExpenses: 0,
+        taxReserves: cents(reserve),
+        availableCash: cents(deposit - reserve),
+      });
+      rowTaxpayers.push(payrollTaxpayerOfKey(key) === "spouse" ? "spouse" : resolveIncomeEarnerFor({ sourceId: e.source_id, companyName: e.company }, companies as any) as Taxpayer);
+    }
+  }
+
   const months = Array.from({ length: 12 }, (_, month) => ({ ...emptyPreviewAmounts(), month }));
   const companyRows = new Map<string, PreviewCompanyRow>();
   const annual = emptyPreviewAmounts();
@@ -345,7 +394,7 @@ export function buildAnnualFinancialPreview(input: {
     const key = `${row.kind}:${row.companyKey}`;
     let c = companyRows.get(key);
     if (!c) {
-      c = { ...emptyPreviewAmounts(), companyKey: row.companyKey, companyName: row.companyName, kind: row.kind, taxpayer: described[i].d.taxpayer };
+      c = { ...emptyPreviewAmounts(), companyKey: row.companyKey, companyName: row.companyName, kind: row.kind, taxpayer: rowTaxpayers[i] };
       companyRows.set(key, c);
     }
     add(c, row);

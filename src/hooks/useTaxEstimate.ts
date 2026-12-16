@@ -1791,7 +1791,11 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         forecast: incomeScope === "actualPlusPlanned" ? setupAssumptions?.forecastIncome : null,
         taxYear: currentYear,
         today: todayStr,
-        recordedOrdinaryInvestment: netStockGain,
+        // Recorded ordinary investment income of every kind replaces the forecast:
+        // net short-term gains and ordinary dividends, plus taxable interest and
+        // dividends recorded as Personal Income or on the ledger. A capital loss
+        // never lowers the interest already recorded.
+        recordedOrdinaryInvestment: Math.max(0, netStockGain) + personalNetInvestmentIncome(personal) + ledgerNonBusinessIncome,
         recordedPreferentialInvestment: longTermCapitalGains,
       });
 

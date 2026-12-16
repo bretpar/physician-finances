@@ -19,6 +19,9 @@ import { employeeDeferralExclusionLimits } from "@/lib/employeeDeferralExclusion
 import { employerMatchFormulaByStream } from "@/lib/employerMatchPaycheck";
 import { getTodayLocalDateString } from "@/lib/localDate";
 
+/** Recorded (matched, converted), awaiting review and still-planned occurrences: the whole year, each paycheck once. */
+export const SETUP_PREVIEW_STATUSES = ["active", "suggested", "matched", "converted"] as const;
+
 export function useStagedSetupYear(draft: AnnualSetupDraft, companies: ReadonlyArray<SetupCompany>) {
   const year = draft.targetYear;
   const { closureLookup } = useCompanies();
@@ -53,6 +56,8 @@ export function useStagedSetupYear(draft: AnnualSetupDraft, companies: ReadonlyA
         taxYear: year, filingStatus: (draft.taxProfile.filingStatus || "single") as any, paychecks, streams: staged.streams, companies: sc,
         incomeEntries: (incomeEntries ?? []) as any, conversions: (conversions ?? []) as any,
         employeeDeferralLimit: Number.isFinite(limits.primary) ? limits : undefined,
+        // Full year: every recorded paycheck (at its saved amounts) plus what is still planned, each once.
+        includeStatuses: SETUP_PREVIEW_STATUSES, includeUnlinkedRecorded: true,
       });
       const today = getTodayLocalDateString();
       const retirement = buildSetupRetirementSummary({

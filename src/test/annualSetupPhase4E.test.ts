@@ -102,8 +102,9 @@ describe("Phase 4E: combined annual plan", () => {
     const without = buildSetupPlanView({ ...plan(), tax });
     const view = buildSetupPlanView({ ...p, tax: { ...tax, recordedEstimatedPayments: 2500 } });
     const f = view.funding;
-    expect(f).toMatchObject({ plannedReserves: 12000, plannedEstimatedPayments: 4000, paymentsFundedByReserves: 4000, reservesAfterPayments: 8000, recordedEstimatedPayments: 2500 });
-    expect(f.totalFunding).toBe(r2(130000 + f.anticipatedExcessSocialSecurityCredit + 2500 + 4000 + 8000));
+    expect(f).toMatchObject({ plannedReserves: 12000, plannedEstimatedPayments: 4000, paymentsFundedByReserves: 6500, reservesAfterPayments: 5500, recordedEstimatedPayments: 2500 });
+    // The recorded $2,500 payment is paid out of the same reserves, so it is funding once, not twice.
+    expect(f.totalFunding).toBe(r2(130000 + f.anticipatedExcessSocialSecurityCredit + 2500 + 4000 + 5500));
     expect(f.gap).toBe(r2(190000 - f.totalFunding));
     expect(f.surplus).toBe(0);
     // Paid out of the reserve: cash is not reduced a second time.

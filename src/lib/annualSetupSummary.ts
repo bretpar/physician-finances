@@ -11,6 +11,7 @@
  *
  * Pure and read-only.
  */
+import type { ForecastIncomeAddOn } from "./annualSetup";
 import { emptyPreviewAmounts, type AnnualFinancialPreview, type PreviewAmounts } from "./annualFinancialPreview";
 import {
   buildAnnualBaseline, buildAnnualPlanSummary, k1CashRow, setupBenefitLabel,
@@ -47,8 +48,12 @@ export interface SetupPlanMonth extends PreviewAmounts {
   /** 0–11. */
   month: number;
   income: number;
-  /** Estimated tax payments dated in this month. Paid from reserves first. */
+  /** Planned estimated tax payments dated in this month. */
   plannedPayments: number;
+  /** Recorded and planned payments paid this month. Paid from reserves first. */
+  estimatedPayments: number;
+  /** The part of this month's payments the reserves did not cover; already taken out of `availableCash`. */
+  paymentsBeyondReserves: number;
   /** What changes this month: Social Security stopping, pay, benefit and retirement changes. */
   notes: string[];
 }
@@ -63,9 +68,9 @@ export interface SetupPlanFunding {
   plannedReserves: number;
   recordedEstimatedPayments: number;
   plannedEstimatedPayments: number;
-  /** Planned payments paid out of the reserves. Counted once. */
+  /** Recorded and planned payments paid out of the reserves. Counted once. */
   paymentsFundedByReserves: number;
-  /** Reserves left after the planned payments they fund. */
+  /** Reserves left after the payments they fund. */
   reservesAfterPayments: number;
   /** withholding + credit + recorded payments + planned payments + reserves left over. */
   totalFunding: number;
@@ -82,7 +87,9 @@ export interface SetupPlanView {
   w2Compensation: number;
   business1099: { revenue: number; expenses: number; profit: number };
   k1: { taxableIncome: number; cashDistributions: number; expenses: number };
+  /** Recorded investment income plus the anticipated amount still ahead, as the tax estimate counts it. */
   investmentIncome: number;
+  recordedInvestmentIncome: number;
   otherIncome: number;
   /** Deposits, expenses, reserves and cash for the year (K-1 cash follows the distribution). */
   annual: PreviewAmounts;
@@ -113,13 +120,20 @@ export function buildSetupPlanView(input: {
 
   const rowFor = new Map<string, SetupPlanSourceRow>();
   const sources: SetupPlanSourceRow[] = [];
-  const months: SetupPlanMonth[] = Array.from({ length: 12 }, (_, month) => ({ ...emptyPreviewAmounts(), month, income: 0, plannedPayments: 0, notes: [] }));
+  const months: SetupPlanMonth[] = Array.from({ length: 12 }, (_, month) => ({ ...emptyPreviewAmounts(), month, income: 0, plannedPayments: 0, estimatedPayments: 0, paymentsBeyondReserves: 0, notes: [] }));
   const annual = emptyPreviewAmounts();
   const additionalMedicareSeen = new Set<string>();
   let recordedPaycheckCount = 0;
 
+  // A recorded paycheck outside any schedule belongs to the source that employer already has.
+  const sourceByCompany = new Map<string, SetupSource>();
   for (const raw of preview.paychecks) {
     const src = sourceByStream.get(raw.streamId);
+    if (src && !sourceByCompany.has(`${raw.kind}:${raw.companyKey}`)) sourceByCompany.set(`${raw.kind}:${raw.companyKey}`, src);
+  }
+
+  for (const raw of preview.paychecks) {
+    const src = sourceByStream.get(raw.streamId) ?? (raw.streamId ? undefined : sourceByCompany.get(`${raw.kind}:${raw.companyKey}`));
     // K-1: cash follows the distribution; the taxable allocation is untouched.
     const row = k1CashRow(raw, src);
     const key = src?.key ?? `company:${raw.kind}:${raw.companyKey}`;
@@ -176,12 +190,17 @@ export function buildSetupPlanView(input: {
     const s = draft.sources.find((x) => x.key === a.sourceKey);
     if (s && inYear(a.effectiveDate)) note(a.effectiveDate, `${s.companyName || "Income"}: retirement contribution changes.`);
   }
-  for (const p of draft.plannedPayments ?? []) {
-    if (!inYear(p.date)) continue;
-    const m = months[Number(p.date.slice(5, 7)) - 1];
-    if (m) m.plannedPayments = cents(m.plannedPayments + pos(p.amount));
+  // Payments by month, from the shared summary: the part the reserves did not
+  // cover leaves that month's available cash, so the months add up to the year.
+  for (const m of months) {
+    const s = summary.months[m.month];
+    m.income = cents(m.grossCompensation + m.businessRevenue);
+    if (!s) continue;
+    m.plannedPayments = s.plannedPayments;
+    m.estimatedPayments = s.estimatedPayments;
+    m.paymentsBeyondReserves = s.paymentsBeyondReserves;
+    m.availableCash = cents(m.availableCash - s.paymentsBeyondReserves);
   }
-  for (const m of months) m.income = cents(m.grossCompensation + m.businessRevenue);
 
   const k1Rows = sources.filter((s) => s.incomeType === "k1");
   const k1Taxable = cents(k1Rows.reduce((s, r) => s + r.taxableIncome, 0));
@@ -207,6 +226,7 @@ export function buildSetupPlanView(input: {
     business1099: { revenue: revenue1099, expenses: expenses1099, profit: cents(revenue1099 - expenses1099) },
     k1: { taxableIncome: k1Taxable, cashDistributions: cents(k1Rows.reduce((s, r) => s + r.cashReceipts, 0)), expenses: k1Expenses },
     investmentIncome: summary.investmentIncome,
+    recordedInvestmentIncome: summary.recordedInvestmentIncome,
     otherIncome: summary.otherIncome,
     annual,
     sources,
@@ -262,9 +282,11 @@ export function setupTaxFiguresFromEstimate(
   } | null | undefined,
   preview: Pick<AnnualFinancialPreview, "annual">,
   recordedEstimatedPayments: number,
+  extra: Pick<AnnualPlanTaxFigures, "recordedPayments" | "forecastIncome"> = {},
 ): AnnualPlanTaxFigures {
   if (!estimate) {
     return {
+      ...extra,
       totalLiability: null, federalLiability: null, stateLiability: null,
       federalWithholding: preview.annual.federalWithholding, stateWithholding: preview.annual.stateWithholding,
       recordedEstimatedPayments: cents(pos(recordedEstimatedPayments)),
@@ -274,6 +296,7 @@ export function setupTaxFiguresFromEstimate(
   const stateLiability = cents(pos(estimate.stateTax) + stateCredited);
   const federalLiability = cents(pos(estimate.totalTaxLiability) - pos(estimate.stateTax));
   return {
+    ...extra,
     totalLiability: cents(federalLiability + stateLiability),
     federalLiability,
     stateLiability,
@@ -281,4 +304,19 @@ export function setupTaxFiguresFromEstimate(
     stateWithholding: cents(stateCredited),
     recordedEstimatedPayments: cents(pos(recordedEstimatedPayments)),
   };
+}
+
+/**
+ * The estimate page 5 prices the plan with: always the full-year figure
+ * (recorded income plus what is still planned), whatever the app-wide Actual
+ * Only / Projected display choice is. That choice is left untouched.
+ */
+export function setupPlanEstimate<T>(result: { forecastEstimate: T | null; estimate?: T | null }): T | null {
+  return result.forecastEstimate ?? null;
+}
+
+/** Anticipated income as the full-year tax estimate counted it (recorded first, then the forecast still ahead). */
+export function setupForecastIncomeFromInputs(canonicalInputs: { includePlannedTaxInputs: unknown } | null | undefined): ForecastIncomeAddOn | null {
+  const addOn = (canonicalInputs?.includePlannedTaxInputs as { forecastIncomeAddOn?: ForecastIncomeAddOn } | null | undefined)?.forecastIncomeAddOn;
+  return addOn ?? null;
 }
