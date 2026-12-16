@@ -1152,9 +1152,9 @@ export function buildAnnualPlanSummary(input: {
   const year = draft.targetYear;
   const f = draft.forecastIncome;
   const sourceByStream = new Map<string, SetupSource>();
+  // Every schedule a source reads: its saved one, its successor and dated segments.
   for (const s of draft.sources) {
-    const id = staged.streamIdBySource[s.key];
-    if (id) sourceByStream.set(id, s);
+    for (const id of staged.streamIdsBySource[s.key] ?? []) sourceByStream.set(id, s);
   }
   let k1Taxable = 0;
   let k1Cash = 0;

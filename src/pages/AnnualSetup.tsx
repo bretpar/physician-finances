@@ -1,6 +1,6 @@
 /**
  * Annual Financial Setup wizard. Pages 1 to 4 are editable (draft only);
- * page 5 is read-only for now. Five steps over the saved
+ * page 5 is the combined plan summary. Approval stays switched off. Five steps over the saved
  * draft model in src/lib/annualSetup.ts. Progress is saved to the setup
  * record's draft columns; active companies, schedules, paychecks and tax
  * settings are never changed here. Separate from first-time onboarding.
@@ -27,42 +27,18 @@ import { CompaniesStep } from "@/components/annual-setup/CompaniesStep";
 import { IncomeStep } from "@/components/annual-setup/IncomeStep";
 import { RetirementStep } from "@/components/annual-setup/RetirementStep";
 import { TaxProfileStep } from "@/components/annual-setup/TaxProfileStep";
+import { PlanSummaryStep } from "@/components/annual-setup/PlanSummaryStep";
 
 const TOTAL = ANNUAL_SETUP_STEPS.length;
 const STEP_TITLES = ANNUAL_SETUP_STEPS.map((s) => s.replace(" and ", " & "));
 const clampStep = (v: unknown) => Math.min(TOTAL, Math.max(1, Math.round(Number(v)) || 1));
-
-function Row({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex items-baseline justify-between gap-4 py-1.5 text-sm">
-      <span className="text-muted-foreground">{label}</span>
-      <span className="text-right font-medium text-card-foreground">{value}</span>
-    </div>
-  );
-}
-
-function PlanStep({ draft }: { draft: AnnualSetupDraft }) {
-  const paid = draft.sources.filter((s) => s.action !== "none");
-  return (
-    <div className="glass-card rounded-xl p-4">
-      <div className="divide-y divide-border">
-        <Row label="Employers and businesses" value={String(draft.sources.length)} />
-        <Row label="With recurring pay planned" value={String(paid.length)} />
-      </div>
-      <p className="mt-3 text-sm text-muted-foreground">
-        Your full {draft.targetYear} plan summary and approval will appear here. Until you approve a plan, nothing in your
-        current income, paychecks or tax settings changes.
-      </p>
-    </div>
-  );
-}
 
 const STEP_INTRO = [
   "Choose what happens to each employer and business. Open one to change it.",
   "Review the pay planned for each one. Open one to change its paychecks, withholding or benefits.",
   "Review what you and your employers contribute, against the yearly limits. Open one to change it.",
   "Your household tax details and the income you expect outside paychecks.",
-  "A review of the whole plan before anything is applied.",
+  "Your whole year in one place. Go back to any step to change something; this summary updates.",
 ];
 
 export default function AnnualSetup() {
@@ -210,7 +186,7 @@ export default function AnnualSetup() {
         <p>
           {step <= 4
             ? "These details are filled in from what you already have. Changes you make here stay in this setup; your current income, paychecks and settings are not changed."
-            : "These details are filled in from what you already have. Editing this page is coming soon."}
+            : "This summary is built from your earlier answers. Nothing in your current income, paychecks or tax settings changes until you approve a plan, and approval isn't switched on yet."}
         </p>
       </div>
 
@@ -219,8 +195,15 @@ export default function AnnualSetup() {
         {step === 2 && <IncomeStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} />}
         {step === 3 && <RetirementStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} />}
         {step === 4 && <TaxProfileStep draft={draft} onChange={setEdited} />}
-        {step > 4 && <PlanStep draft={draft} />}
+        {step > 4 && <PlanSummaryStep draft={draft} companies={(companies ?? []) as any} onEditStep={move} />}
       </section>
+
+      {step === TOTAL && (
+        <p className="text-sm text-muted-foreground" data-testid="annual-setup-update-notice">
+          Feel free to update your responses or financial information before January 1, {targetYear}, by visiting Settings → Annual
+          Financial Setup. You can also make adjustments throughout the year as your financial situation changes.
+        </p>
+      )}
 
       <footer className="flex flex-col-reverse gap-2 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
         <Button variant="ghost" onClick={saveAndExit} disabled={save.isPending} data-testid="annual-setup-save-exit">
@@ -233,6 +216,12 @@ export default function AnnualSetup() {
           {step < TOTAL && (
             <Button className="flex-1 sm:flex-none" onClick={() => move(step + 1)} disabled={save.isPending}>
               Next
+            </Button>
+          )}
+          {step === TOTAL && (
+            // Approval stays off until its safeguards are verified; the summary above is what will be kept as the baseline.
+            <Button className="flex-1 sm:flex-none" disabled title="Approving a plan isn't available yet" data-testid="annual-setup-approve">
+              Approve {targetYear} plan
             </Button>
           )}
         </div>
