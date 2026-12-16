@@ -30,7 +30,7 @@ import {
   fsaConfigsByStream, healthcarePretaxByStream, buildPlannerPayrollIdentity } from "@/hooks/useProjectedIncome";
 import { toCanonicalIncomeType } from "@/lib/filingTypes";
 import { getTodayLocalDateString } from "@/lib/localDate";
-import { buildOccurrenceLedgerFields, plannerRecordNotes } from "@/lib/plannerOccurrenceLedger";
+import { conversionLedgerFields, plannerRecordNotes } from "@/lib/plannerOccurrenceLedger";
 import { createPayrollConversionSequence } from "../../supabase/functions/_shared/payrollTaxCore";
 
 interface PlannerConversionRow {
@@ -220,7 +220,8 @@ async function convertOne(args: ConvertOneArgs): Promise<"converted" | "duplicat
 
   // 4. Create the ledger row
   if (bucket === "personal") {
-    const ledgerFields = buildOccurrenceLedgerFields(paycheck);
+    // Same employer setting as manual and daily conversion (net cash only).
+    const ledgerFields = conversionLedgerFields(paycheck, args.employerRetirementReducesPaycheck);
     const { data: ie, error } = await supabase
       .from("income_entries")
       .insert({
@@ -236,7 +237,7 @@ async function convertOne(args: ConvertOneArgs): Promise<"converted" | "duplicat
         // stream defaults (a modified paycheck has its own withholding).
         ...ledgerFields,
         // Preserve the user's saved-for-taxes amount as "Saved" (distinct from
-        // payroll withholding, which counts as "Paid"). buildOccurrenceLedgerFields
+        // payroll withholding, which counts as "Paid"). The ledger mapping
         // already maps this from the occurrence's additionalTaxReserve; the
         // explicit assignment below ensures the mapping is never silently dropped.
         additional_tax_reserve: ledgerFields.additional_tax_reserve,
@@ -313,10 +314,7 @@ async function convertOne(args: ConvertOneArgs): Promise<"converted" | "duplicat
   const txId = (tx as { id: string }).id;
   // Same linked income-entry mirror as manual conversion: carries employee /
   // employer retirement and other owner deductions exactly once per event.
-  const ledgerFields = buildOccurrenceLedgerFields({
-    ...paycheck,
-    employerRetirementReducesPaycheck: args.employerRetirementReducesPaycheck,
-  });
+  const ledgerFields = conversionLedgerFields(paycheck, args.employerRetirementReducesPaycheck);
   const { error: ieErr } = await upsertBusinessIncomeMirror({
     txId,
     userId,

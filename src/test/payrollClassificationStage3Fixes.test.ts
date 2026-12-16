@@ -1,4 +1,6 @@
 import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { generateYearScopedProjectedPaychecks } from "@/hooks/useProjectedIncome";
 import { planFromPreviousPaycheck } from "@/lib/paycheckPlanMethods";
 import { buildPlannerClassified, plannerClassifiedSource, previousPaycheckPlanSource } from "@/lib/plannerPaycheckDetail";
@@ -151,5 +153,12 @@ describe("in-app automatic conversion uses the employer-retirement-reduces-paych
     expect(dailyRecordNotes({ ...resolveOccurrence(s, undefined, s.start_date), type: "paycheck" } as any)).toBe(notes);
     // Only the $250 defined-contribution amount moves net pay: 8,873.06 − 8,623.06.
     expect(Math.round((conversionLedgerFields(entry, false).deposited_amount - conversionLedgerFields(entry, true).deposited_amount) * 100) / 100).toBe(250);
+  });
+
+  it("the in-app conversion passes the setting for personal paychecks and business income alike", () => {
+    const source = readFileSync(resolve(process.cwd(), "src/lib/plannerConversion.ts"), "utf8");
+    expect(source.match(/conversionLedgerFields\(paycheck, args\.employerRetirementReducesPaycheck\)/g)).toHaveLength(2);
+    expect(source).not.toContain("buildOccurrenceLedgerFields(");
+    expect(source).toContain("employerRetirementReducesPaycheck: !!employerReduces[stream.id]");
   });
 });
