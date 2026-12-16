@@ -1,0 +1,127 @@
+/**
+ * Classified payroll money in the Income Planner editors (recurring schedule,
+ * single-paycheck edit and Copy Paycheck).
+ *
+ * The Planner saves the same shape as a recorded paycheck: `retirement_401k`
+ * is the whole employee elective amount (traditional + Roth) and the Roth
+ * part, the mandatory after-tax pension, employer defined-benefit funding and
+ * other after-tax deductions live in the notes detail tag. Projection, net pay
+ * and both conversions already read that tag, so this module only turns the
+ * editor fields into it (through the Personal Income rule) and back.
+ *
+ * Rules:
+ *   • the editor holds every amount whatever the employer's Settings show, so
+ *     a hidden amount is saved back unchanged;
+ *   • an edit that clears every amount writes an explicit empty tag when the
+ *     paycheck or its schedule had one (a cleared amount must not fall back);
+ *   • an FSA amount entered while Other Pre-Tax is hidden becomes part of the
+ *     saved pre-tax total; the unrelated remainder is kept, never added twice.
+ * Pure.
+ */
+import { fsaTotal, type FsaKind } from "./fsaDeductions";
+import {
+  hasPayrollDetail, mandatoryPensionTotal, normalizePayrollDetail, otherAfterTaxTotal, postTaxTotal, readPayrollDetail,
+  splitEmployeeDeferral, withPayrollDetail, type PayrollDetail,
+} from "./payrollDetail";
+import { hydratePaycheckClassified, paycheckDetail } from "./personalPaycheckPayload";
+
+const pos = (v: unknown) => {
+  const n = typeof v === "number" ? v : parseFloat(String(v ?? ""));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
+const cents = (v: number) => Math.round(v * 100) / 100;
+const text = (v: unknown) => (pos(v) > 0 ? String(cents(pos(v))) : "");
+
+export interface PlannerClassifiedForm {
+  /** Traditional (or unclassified legacy) employee amount; never includes the Roth part. */
+  retirement_401k: string;
+  retirement_roth: string;
+  mandatory_pension: string;
+  employer_db_pension: string;
+  after_tax_deductions: string;
+}
+
+export const EMPTY_PLANNER_CLASSIFIED: PlannerClassifiedForm = {
+  retirement_401k: "", retirement_roth: "", mandatory_pension: "", employer_db_pension: "", after_tax_deductions: "",
+};
+
+/** What the editor opened with: the paycheck's effective employee amount and labelled detail. */
+export interface PlannerClassifiedSource {
+  /** Whole employee elective amount (traditional + Roth). */
+  retirement401k: number;
+  detail: PayrollDetail;
+  /** The paycheck or its schedule carries a detail tag (so clearing must be explicit). */
+  hadTag: boolean;
+}
+
+export function plannerClassifiedSource(row: { retirement_401k?: unknown; notes?: string | null } | null | undefined): PlannerClassifiedSource | null {
+  if (!row) return null;
+  return { retirement401k: pos(row.retirement_401k), detail: readPayrollDetail(row.notes), hadTag: hasPayrollDetail(row.notes) };
+}
+
+const sourceNotes = (s: PlannerClassifiedSource | null | undefined) => (s ? withPayrollDetail("", s.detail, s.hadTag) : "");
+
+/** Editor values for a saved schedule, a copied paycheck or one occurrence. */
+export function hydratePlannerClassified(source: PlannerClassifiedSource | null | undefined): PlannerClassifiedForm {
+  if (!source) return { ...EMPTY_PLANNER_CLASSIFIED };
+  const h = hydratePaycheckClassified({ retirement_401k: source.retirement401k, notes: sourceNotes(source) });
+  return {
+    retirement_401k: text(h.retirement_pretax), retirement_roth: text(h.retirement_roth),
+    mandatory_pension: text(h.mandatory_pension), employer_db_pension: text(h.employer_db_pension),
+    after_tax_deductions: text(h.after_tax_deductions),
+  };
+}
+
+export interface PlannerClassifiedResult {
+  /** Saved `retirement_401k`: traditional + Roth. */
+  retirement401k: number;
+  detail: PayrollDetail;
+  /** After-tax money that only lowers the deposit (pension + other after-tax). */
+  postTax: number;
+  /** Put the detail tag on the notes being saved. */
+  withNotes: (notes: string | null | undefined) => string;
+}
+
+/** Saved amounts for the editor's classified fields. */
+export function buildPlannerClassified(form: PlannerClassifiedForm, source?: PlannerClassifiedSource | null): PlannerClassifiedResult {
+  const detail = normalizePayrollDetail(paycheckDetail(
+    {
+      retirement_pretax: form.retirement_401k, retirement_roth: form.retirement_roth, mandatory_pension: form.mandatory_pension,
+      employer_db_pension: form.employer_db_pension, after_tax_deductions: form.after_tax_deductions,
+    },
+    { savedNotes: sourceNotes(source), savedRetirement: source?.retirement401k ?? 0 },
+  ));
+  return {
+    retirement401k: cents(pos(form.retirement_401k) + pos(form.retirement_roth)),
+    detail,
+    postTax: postTaxTotal(detail),
+    withNotes: (notes) => withPayrollDetail(notes, detail, !!source?.hadTag),
+  };
+}
+
+/**
+ * Other Pre-Tax total to save while its field is hidden: the unrelated part of
+ * the loaded total is kept and the included FSA amounts follow the editor.
+ * (A blank FSA field is not "included": the employer default is added later.)
+ */
+export function preTaxWithIncludedFsa(
+  loadedPreTax: unknown,
+  loadedIncluded: Partial<Record<FsaKind, number>>,
+  nextIncluded: Partial<Record<FsaKind, number>>,
+): number {
+  const unrelated = Math.max(0, pos(loadedPreTax) - fsaTotal(loadedIncluded));
+  return cents(unrelated + fsaTotal(nextIncluded));
+}
+
+/** Detail-card lines for the classified money of one projected paycheck. */
+export function plannerClassifiedLines(retirement401k: unknown, detail: PayrollDetail | null | undefined) {
+  const split = splitEmployeeDeferral(retirement401k, detail);
+  const roth = cents(split.sharedRoth + split.gov457Roth);
+  return {
+    traditional: cents(Math.max(0, pos(retirement401k) - roth)),
+    roth,
+    pension: mandatoryPensionTotal(detail),
+    otherAfterTax: otherAfterTaxTotal(detail),
+    employerDb: pos(detail?.employerDb),
+  };
+}

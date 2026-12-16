@@ -25,7 +25,8 @@ export const PAYCHECK_DEDUCTION_FIELDS: ToggleKey[] = [
 
 /** The deduction / retirement fields the Planner editors offer. */
 export const PLANNER_DEDUCTION_FIELDS: ToggleKey[] = [
-  "retirement_401k", "employer_retirement_contribution", "healthcare_deduction", "hsa_contribution", "pre_tax_deductions",
+  "retirement_401k", "roth_retirement", "mandatory_pension", "employer_retirement_contribution", "employer_db_pension",
+  "healthcare_deduction", "hsa_contribution", "pre_tax_deductions", "after_tax_deductions",
 ];
 
 export interface PaycheckFieldVisibility {

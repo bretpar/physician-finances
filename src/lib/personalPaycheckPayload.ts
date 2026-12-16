@@ -147,7 +147,10 @@ export function paycheckRetirementTotal(form: PaycheckMoneyForm, _ctx?: Paycheck
 }
 
 /** The detail tag content the form saves. */
-export function paycheckDetail(form: PaycheckMoneyForm, ctx: PaycheckMoneyContext): PayrollDetail {
+export function paycheckDetail(
+  form: Pick<PaycheckMoneyForm, "retirement_pretax" | "retirement_roth" | "mandatory_pension" | "employer_db_pension" | "after_tax_deductions">,
+  ctx: Pick<PaycheckMoneyContext, "savedNotes" | "savedRetirement">,
+): PayrollDetail {
   const base = readPayrollDetail(ctx.savedNotes);
   const next: PayrollDetail = { ...base, pension: pos(form.mandatory_pension), employerDb: pos(form.employer_db_pension), postTax: pos(form.after_tax_deductions) };
   // Independent of which fields the employer's Settings show.
