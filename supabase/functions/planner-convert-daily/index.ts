@@ -273,6 +273,23 @@ Deno.serve(async (req) => {
     const today = todayInTimezone(userTimezone);
     const userStats = { user_id: userId, attempted: 0, converted: 0, duplicate_skipped: 0, exists: 0, errors: 0, awaiting_match_review: 0, waiting_on_earlier: 0 };
 
+    // The service role bypasses RLS, so enforce the same feature entitlement
+    // explicitly before performing any automatic ledger writes for this user.
+    const { data: automationAllowed, error: entitlementError } = await admin.rpc("has_feature_access", {
+      _user_id: userId,
+      _feature_key: "forecastingAutomation",
+    });
+    if (entitlementError) {
+      console.error("planner-convert-daily entitlement check failed", { userId, entitlementError });
+      userStats.errors++;
+      summary.push(userStats);
+      continue;
+    }
+    if (!automationAllowed) {
+      summary.push({ ...userStats, entitlement_skipped: 1 });
+      continue;
+    }
+
     const [streamsRes, bonusesRes, overridesRes] = await Promise.all([
       admin.from("projected_income_streams").select("*").eq("user_id", userId),
       admin.from("projected_bonus_events").select("*").eq("user_id", userId),

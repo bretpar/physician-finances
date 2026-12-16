@@ -46,6 +46,7 @@ import { resolveInputReadiness } from "@/lib/inputReadiness";
 import TaxDataUnavailable from "@/components/tax/TaxDataUnavailable";
 import { exportTaxPrepPdf, pct, FILING_STATUS_LABEL, type TransactionRow } from "@/lib/taxPrepPdf";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
+import { escapeCsvCell } from "@/lib/csv";
 
 const fmt = (n: number) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(n);
@@ -484,11 +485,11 @@ export default function Reports() {
   function exportPLCSV() {
     if (!plExportReady) return;
     const companyLabel = plCompany === "all" ? "All Companies" : plCompany;
-    let csv = `Profit & Loss Report\nCompany,${companyLabel}\nDate Range,${dateRange.from} to ${dateRange.to}\n\n`;
+    let csv = `Profit & Loss Report\nCompany,${escapeCsvCell(companyLabel)}\nDate Range,${dateRange.from} to ${dateRange.to}\n\n`;
     csv += `Gross Income,${plData.grossIncome}\nTotal Expenses,${plData.totalExpenses}\nNet Profit/Loss,${plData.netProfit}\n\n`;
     csv += `Category,Amount\n`;
     for (const [cat, amt] of Object.entries(plData.byCategory).sort((a, b) => a[0].localeCompare(b[0]))) {
-      if (amt !== 0) csv += `"${cat}",${amt}\n`;
+      if (amt !== 0) csv += `${escapeCsvCell(cat)},${amt}\n`;
     }
     if (plData.expenseCredits > 0) csv += `\nRefunds and corrections netted against expenses,${plData.expenseCredits}\n`;
     if (plData.pendingReview.count > 0) csv += `Automatically converted Planner records awaiting review (not included),${plData.pendingReview.amount}\n`;
@@ -501,7 +502,7 @@ export default function Reports() {
     logExportPayload("csv");
     const { companyLabel, income, business, k1Business, deductions: ded, retirement: ret, tax, quarters, investments: inv, reportNotes, businessWorksheets } = exportPayload;
     const na = (n: number | null | undefined) => (n === null || n === undefined ? "Not available" : n);
-    const q = (t: string) => `"${String(t).replace(/"/g, '""')}"`;
+    const q = (t: string) => escapeCsvCell(t);
     const categoryBlock = (g: (typeof businessWorksheets)[number] | typeof business) => {
       let out = `Category,Recorded,Supported Deductible,Not Deductible (adjustment),Needs Review\n`;
       for (const c of g.categories) {

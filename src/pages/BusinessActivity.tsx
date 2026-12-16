@@ -88,6 +88,7 @@ import { resolveNetReceived } from "@/lib/netReceivedPrecedence";
 import { buildReminderComparison, resolveEventPayrollFunding } from "@/lib/incomeRecommendationSurface";
 import { useW4Calculation } from "@/hooks/useW4Calculation";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
+import { toCsv } from "@/lib/csv";
 
 
 const fmt = (n: number) =>
@@ -1378,7 +1379,7 @@ export default function Transactions() {
 
       return [t.transaction_date, t.vendor, displayAmt, netReceivedCol, typeLabel, t.category];
     });
-    const csv = [headers, ...rows].map((r) => r.map((v) => `"${v}"`).join(",")).join("\n");
+    const csv = toCsv([headers, ...rows]);
     const blob = new Blob([csv], { type: "text/csv" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a"); a.href = url; a.download = "transactions.csv"; a.click();

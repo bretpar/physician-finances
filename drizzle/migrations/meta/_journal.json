@@ -85,6 +85,13 @@
       "when": 1797112813343,
       "tag": "0011_security_hardening_roles_closure",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797401515673,
+      "tag": "0012_enforce_selected_feature_and_ownership_checks",
+      "breakpoints": true
     }
   ]
 }

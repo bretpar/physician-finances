@@ -11,6 +11,7 @@ const corsHeaders = {
 };
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { importJWK, jwtVerify, decodeProtectedHeader, type JWK } from "npm:jose@5";
+import { z } from "npm:zod@3";
 
 const PLAID_CLIENT_ID = Deno.env.get("PLAID_CLIENT_ID");
 const SANDBOX_QA = (Deno.env.get("ENABLE_PLAID_SANDBOX_QA") || "").toLowerCase() === "true";
@@ -27,6 +28,8 @@ const PLAID_HOST = PLAID_ENV_RESOLVED === "production"
 const jwkCache = new Map<string, JWK>();
 
 async function fetchJwk(kid: string): Promise<JWK | null> {
+  // Plaid key IDs are compact identifiers, not arbitrary request payloads.
+  if (!/^[A-Za-z0-9._:-]{1,200}$/.test(kid)) return null;
   const cached = jwkCache.get(kid);
   if (cached) return cached;
   if (!PLAID_CLIENT_ID || !PLAID_SECRET) return null;
@@ -75,6 +78,28 @@ async function verifyPlaidJwt(token: string, rawBody: string): Promise<boolean> 
   }
 }
 
+const webhookEnvelopeSchema = z.object({
+  webhook_type: z.string().trim().min(1).max(64),
+  webhook_code: z.string().trim().min(1).max(64),
+  item_id: z.string().trim().min(1).max(200),
+  error: z.object({
+    error_message: z.string().max(1000).optional(),
+    error_code: z.string().max(200).optional(),
+  }).passthrough().optional(),
+}).passthrough();
+
+const SUPPORTED_WEBHOOKS = new Set([
+  "ITEM:ERROR",
+  "ITEM:PENDING_EXPIRATION",
+  "ITEM:USER_PERMISSION_REVOKED",
+  "ITEM:LOGIN_REPAIRED",
+  "TRANSACTIONS:SYNC_UPDATES_AVAILABLE",
+  "TRANSACTIONS:INITIAL_UPDATE",
+  "TRANSACTIONS:HISTORICAL_UPDATE",
+  "TRANSACTIONS:DEFAULT_UPDATE",
+  "TRANSACTIONS:TRANSACTIONS_REMOVED",
+]);
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -85,6 +110,56 @@ Deno.serve(async (req) => {
   const CRON_SECRET = Deno.env.get("CRON_SECRET")!;
 
   const rawBody = await req.text();
+  let json: unknown;
+  try {
+    json = JSON.parse(rawBody);
+  } catch {
+    return new Response(JSON.stringify({ error: "Invalid JSON payload" }), {
+      status: 400,
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
+  }
+
+  const parsed = webhookEnvelopeSchema.safeParse(json);
+  if (!parsed.success) {
+    return new Response(JSON.stringify({
+      error: "Invalid webhook payload",
+      fields: parsed.error.flatten().fieldErrors,
+    }), {
+      status: 400,
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
+  }
+
+  const body = parsed.data;
+  const webhookType = body.webhook_type.toUpperCase();
+  const webhookCode = body.webhook_code.toUpperCase();
+  const plaidItemId = body.item_id;
+
+  if (!SUPPORTED_WEBHOOKS.has(`${webhookType}:${webhookCode}`)) {
+    return new Response(JSON.stringify({ ok: true, ignored: `${webhookType}/${webhookCode}` }), {
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
+  }
+
+  const admin = createClient(SUPABASE_URL, SERVICE_ROLE);
+
+  // A key lookup is an outbound use of the app's Plaid credentials. Only a
+  // supported event for an item already connected to this app may trigger it.
+  // This rejects arbitrary key lookups before decoding the unverified JWT.
+  const { data: item, error: itemErr } = await admin
+    .from("plaid_items")
+    .select("id, user_id, status")
+    .eq("item_id", plaidItemId)
+    .maybeSingle();
+
+  if (itemErr || !item) {
+    console.error("[plaid-webhook] item not found", { plaidItemId, itemErr });
+    // Always 200 to Plaid; don't make them retry forever for unknown items.
+    return new Response(JSON.stringify({ ok: true, ignored: "unknown item" }), {
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
+  }
 
   // Verify Plaid's request signature in every environment: an unsigned
   // request is never trusted.
@@ -106,37 +181,7 @@ Deno.serve(async (req) => {
     });
   }
 
-  let body: any = {};
-  try { body = JSON.parse(rawBody); } catch { /* no body */ }
-
-  const webhookType: string = String(body?.webhook_type || "").toUpperCase();
-  const webhookCode: string = String(body?.webhook_code || "").toUpperCase();
-  const plaidItemId: string | undefined = body?.item_id;
-
   console.log("[plaid-webhook] received", { webhookType, webhookCode, plaidItemId });
-
-  if (!plaidItemId) {
-    return new Response(JSON.stringify({ ok: true, ignored: "missing item_id" }), {
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
-  }
-
-  const admin = createClient(SUPABASE_URL, SERVICE_ROLE);
-
-  // Look up our internal plaid_items row by Plaid's item_id
-  const { data: item, error: itemErr } = await admin
-    .from("plaid_items")
-    .select("id, user_id, status")
-    .eq("item_id", plaidItemId)
-    .maybeSingle();
-
-  if (itemErr || !item) {
-    console.error("[plaid-webhook] item not found", { plaidItemId, itemErr });
-    // Always 200 to Plaid; don't make them retry forever for unknown items.
-    return new Response(JSON.stringify({ ok: true, ignored: "unknown item" }), {
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
-  }
 
   // Handle item-level errors -> mark needs_reauth
   if (webhookType === "ITEM") {

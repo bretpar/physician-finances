@@ -2730,6 +2730,10 @@ export type Database = {
       get_my_account_role: { Args: Record<PropertyKey, never>; Returns: string }
       get_plaid_access_token: { Args: { _item_id: string }; Returns: string }
       get_user_org_ids: { Args: { _user_id: string }; Returns: string[] }
+      has_feature_access: {
+        Args: { _feature_key: string; _user_id: string }
+        Returns: boolean
+      }
       has_org_role: {
         Args: {
           _org_id: string

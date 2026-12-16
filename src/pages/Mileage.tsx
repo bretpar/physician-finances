@@ -71,6 +71,7 @@ import { readPartnershipPlanTerms } from "@/lib/partnershipPlanTerms";
 import { RetirementPlanner } from "@/components/retirement/RetirementPlanner";
 import { buildPlannerHistory } from "@/lib/retirementPlannerView";
 import { cn } from "@/lib/utils";
+import { toCsv } from "@/lib/csv";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const fmt = (n: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(n);
@@ -672,7 +673,7 @@ export default function Mileage() {
   function exportCSV() {
     const headers = ["Month", "Year", "Company", "Miles", "Deduction"];
     const rows = ytdEntries.map((e) => [MONTHS[e.month - 1], e.year, e.company_name, e.miles, getMileageEntryDeduction(e).toFixed(2)]);
-    const csv = [headers, ...rows].map((r) => r.map((v) => `"${v}"`).join(",")).join("\n");
+    const csv = toCsv([headers, ...rows]);
     const blob = new Blob([csv], { type: "text/csv" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a"); a.href = url; a.download = `mileage_${selectedYear}.csv`; a.click();
