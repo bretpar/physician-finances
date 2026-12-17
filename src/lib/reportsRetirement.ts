@@ -20,7 +20,7 @@ import { normalizeFilingType } from "@/lib/filingTypes";
 import { inReportPeriod, isAwaitingActualReview } from "@/lib/reportsEligibility";
 import type { ClosurePeriod } from "@/lib/companyClosure";
 import { mandatoryPensionTotal, readPayrollDetail } from "@/lib/payrollDetail";
-import { ledgerRetirementAmounts, type ReconciledYtdRetirement } from "@/lib/ytdClassifiedPayroll";
+import { isReconciledYtdLedgerCopy, ledgerRetirementAmounts, type ReconciledYtdRetirement } from "@/lib/ytdClassifiedPayroll";
 
 type Row = Record<string, any>;
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -116,7 +116,12 @@ export function buildReportsRetirement(args: ReportsRetirementArgs): ReportsReti
   const pension = { employee: 0, employer: 0, employeeInSummaries: 0, employerInSummaries: 0 };
   const paychecks = (args.paychecks as Row[]).flatMap((e) => {
     if (!e?.id || seen.has(String(e.id))) return [];
-    if (e.status === "merged" || e.is_actual === false || e.include_in_tax_estimate === false) return [];
+    if (e.status === "merged" || e.is_actual === false) return [];
+    // A year-to-date summary's ledger copy is saved outside the tax estimate so its
+    // income is not taxed twice, but it is the only ledger row carrying the summary's
+    // retirement money: it qualifies when the estimate counts its summary, and then
+    // only at the reconciled remainder. Every other excluded row stays out.
+    if (e.include_in_tax_estimate === false && !isReconciledYtdLedgerCopy(e, args.ytdSummaries)) return [];
     if (isAwaitingActualReview(e) || !inReportPeriod(e.income_date, taxYear, cutoff)) return [];
     seen.add(String(e.id));
     const company = (e.source_id && byId.get(String(e.source_id))) || byName.get(String(e.company || ""));
@@ -134,7 +139,8 @@ export function buildReportsRetirement(args: ReportsRetirementArgs): ReportsReti
       companyId: company ? String(company.id) : null,
       employee: amounts.employee,
       employer: num(e.employer_retirement_contribution),
-      wages: num(e.paycheck_amount),
+      // A summary's ledger copy never adds wages: its income is counted from the summary itself.
+      wages: e.include_in_tax_estimate === false ? 0 : num(e.paycheck_amount),
       date: e.income_date as string,
     }];
   });

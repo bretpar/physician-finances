@@ -19,6 +19,7 @@ import {
   mandatoryPensionTotal, normalizePayrollDetail, readPayrollDetail, splitEmployeeDeferral, withPayrollDetail,
   type DeferralSplit, type PayrollDetail,
 } from "./payrollDetail";
+import { isInTaxYear } from "./taxYearScope";
 import { buildPlannerClassified, hydratePlannerClassified, plannerClassifiedSource } from "./plannerPaycheckDetail";
 
 const pos = (v: unknown) => {
@@ -126,4 +127,22 @@ export function ledgerRetirementAmounts(
   if (summary) return { employee: cents(pos(summary.retirement) + pos(summary.rothRetirement)), pretax: cents(pos(summary.retirement)) };
   const split = splitEmployeeDeferral(entry.retirement_401k, readPayrollDetail(entry.notes));
   return { employee: pos(entry.retirement_401k), pretax: cents(split.sharedTraditional + split.gov457Traditional) };
+}
+
+/** A year-to-date summary's ledger copy whose summary the tax estimate counts (so its reconciled remainder is known). */
+export function isReconciledYtdLedgerCopy(
+  entry: { linked_ytd_catchup_id?: unknown },
+  summaries: ReadonlyArray<ReconciledYtdRetirement> = [],
+): boolean {
+  return !!entry.linked_ytd_catchup_id && summaries.some((s) => String(s.id) === String(entry.linked_ytd_catchup_id));
+}
+
+/** Ledger rows carrying retirement money dated in one financial year (Tax Savings retirement deduction). */
+export function retirementLedgerEntriesForYear<T extends { income_date?: string | null; retirement_401k?: unknown; employer_retirement_contribution?: unknown }>(
+  entries: ReadonlyArray<T> | null | undefined,
+  taxYear: number,
+): T[] {
+  return (entries ?? []).filter(
+    (e) => isInTaxYear(e.income_date, taxYear) && (pos(e.retirement_401k) > 0 || pos(e.employer_retirement_contribution) > 0),
+  );
 }
