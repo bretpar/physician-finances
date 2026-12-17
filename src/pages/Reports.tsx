@@ -233,8 +233,9 @@ export default function Reports() {
         paychecks: [...personalEntries, ...dataset.enrichmentEntries],
         contributions: retirementContribs,
         closurePeriods: closureLookup.periods,
+        ytdSummaries: reconciledYtdSummaries,
       }),
-    [taxYearNum, cutoff, taxCompany, companies, personalEntries, dataset.enrichmentEntries, retirementContribs, closureLookup.periods],
+    [taxYearNum, cutoff, taxCompany, companies, personalEntries, dataset.enrichmentEntries, retirementContribs, closureLookup.periods, reconciledYtdSummaries],
   );
 
   // ──── Annual Tax Summary — business figures come only from the dataset ────
@@ -533,7 +534,7 @@ export default function Reports() {
     else {
       csv += `Owner,Contribution,Tax Treatment,Amount\n`;
       for (const l of ret.lines) csv += `${q(l.earnerLabel)},${q(l.label)},${q(l.treatment)},${l.amount}\n`;
-      csv += `Employee Contributions Total,,,${ret.employeeTotal}\nEmployer Contributions Total,,,${ret.employerTotal}\nIRA Contributions Total,,,${ret.iraTotal}\n`;
+      csv += `Employee Contributions Total,,,${ret.employeeTotal}\nOf Which Pre-Tax (traditional),,,${ret.employeePretaxTotal}\nOf Which Roth (not deducted),,,${ret.employeeRothTotal}\nEmployer Contributions Total,,,${ret.employerTotal}\nIRA Contributions Total,,,${ret.iraTotal}\n`;
       if (ret.reviewTotal > 0) csv += `Needs Review (not in totals),,,${ret.reviewTotal}\n`;
     }
     for (const n of ret.notes) csv += `${q(n)}\n`;
@@ -1199,6 +1200,7 @@ export default function Reports() {
                   </div>
                 ))}
                 <KVRow label="Employee contributions" value={fmt(retirement.employeeTotal)} bold />
+                {retirement.employeeRothTotal > 0 && <KVRow label="Of which Roth (not deducted)" value={fmt(retirement.employeeRothTotal)} accent="muted" />}
                 <KVRow label="Employer contributions" value={fmt(retirement.employerTotal)} bold />
                 <KVRow label="IRA contributions" value={fmt(retirement.iraTotal)} bold />
                 {retirement.reviewTotal > 0 && <KVRow label="Needs review (not in totals)" value={fmt(retirement.reviewTotal)} accent="muted" />}

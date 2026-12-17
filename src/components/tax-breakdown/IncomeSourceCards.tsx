@@ -169,7 +169,8 @@ function W2Card({ data, mode }: { data: W2Breakdown; mode: TaxBreakdownMode }) {
           </p>
           {data.stateWithheld > 0 && <Row label="State tax withheld" value={`−${fmt(data.stateWithheld)}`} muted />}
           {data.preTaxDeductions > 0 && <Row label="Pre-tax deductions" value={`−${fmt(data.preTaxDeductions)}`} muted />}
-          {data.retirement401k > 0 && <Row label="401(k) contribution" value={`−${fmt(data.retirement401k)}`} muted />}
+          {data.retirement401k - (data.rothRetirement401k || 0) > 0 && <Row label={(data.rothRetirement401k || 0) > 0 ? "Pre-tax retirement contribution" : "401(k) contribution"} value={`−${fmt(data.retirement401k - (data.rothRetirement401k || 0))}`} muted />}
+          {(data.rothRetirement401k || 0) > 0 && <Row label="Roth retirement contribution (after tax, not subtracted)" value={fmt(data.rothRetirement401k || 0)} muted />}
           <div className="border-t border-border pt-1.5">
             <Row label="Taxable wages" value={fmt(data.taxableWages)} bold />
           </div>

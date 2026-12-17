@@ -7,8 +7,11 @@
  *   • payroll/standalone twins → `dedupeRetirementSources`
  *   • employee / employer / IRA sorting, SEP review → `buildPlannerHistory`
  *   • report period and unreviewed conversions → `reportsEligibility`
+ *   • traditional / Roth split and year-to-date summaries → `ledgerRetirementAmounts`
  * Planner occurrences and formula estimates are never passed in, so projected
  * contributions and unconfirmed employer-match estimates cannot appear.
+ * Mandatory after-tax pension and employer pension funding are reported apart
+ * and are never part of the employee, employer or grand totals.
  */
 import { annualizeContributionAmount, getAccountTypeLabel } from "@/hooks/useRetirementContributions";
 import { dedupeRetirementSources } from "@/lib/retirementCanonicalInput";
@@ -16,6 +19,8 @@ import { buildPlannerHistory } from "@/lib/retirementPlannerView";
 import { normalizeFilingType } from "@/lib/filingTypes";
 import { inReportPeriod, isAwaitingActualReview } from "@/lib/reportsEligibility";
 import type { ClosurePeriod } from "@/lib/companyClosure";
+import { mandatoryPensionTotal, readPayrollDetail } from "@/lib/payrollDetail";
+import { ledgerRetirementAmounts, type ReconciledYtdRetirement } from "@/lib/ytdClassifiedPayroll";
 
 type Row = Record<string, any>;
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -40,9 +45,21 @@ export interface ReportRetirementLine {
 
 export interface ReportsRetirement {
   lines: ReportRetirementLine[];
+  /** Every employee plan contribution (traditional + Roth): what counts toward the elective limit. */
   employeeTotal: number;
+  /** Roth part of `employeeTotal` recorded on paychecks and year-to-date summaries: never a deduction. */
+  employeeRothTotal: number;
+  /** `employeeTotal` less the Roth part. */
+  employeePretaxTotal: number;
   employerTotal: number;
   iraTotal: number;
+  /**
+   * Pension money recorded on paychecks, kept out of every total above:
+   * mandatory after-tax employee contributions and employer pension funding.
+   * `inSummaries` is what year-to-date summaries record for their whole
+   * period and may repeat paychecks already in `recorded`.
+   */
+  pension: { employee: number; employer: number; employeeInSummaries: number; employerInSummaries: number };
   /** Recorded but not classified (e.g. SEP IRA employee money). Not in the totals above. */
   reviewTotal: number;
   total: number;
@@ -76,9 +93,16 @@ export interface ReportsRetirementArgs {
   /** retirement_contributions rows. Read only. */
   contributions: readonly Row[];
   closurePeriods?: ClosurePeriod[];
+  /**
+   * Reconciled year-to-date summaries (`useTaxEstimate().reconciledYtdSummaries`)
+   * so a summary's ledger copy counts only what its paychecks did not replace.
+   */
+  ytdSummaries?: ReadonlyArray<ReconciledYtdRetirement>;
 }
 
-const PRE_TAX = "Pre-tax as recorded (Roth deferrals are not recorded separately)";
+const PRE_TAX = "Pre-tax (traditional) — reduces federal taxable wages; counts toward the elective deferral limit";
+const ROTH = "Roth (after-tax) — counts toward the elective deferral limit; does not reduce taxable wages";
+const STANDALONE_PRE_TAX = "Pre-tax as recorded (standalone records do not record a Roth split)";
 
 export function buildReportsRetirement(args: ReportsRetirementArgs): ReportsRetirement {
   const { taxYear, cutoff, companyFilter = "all" } = args;
@@ -88,16 +112,27 @@ export function buildReportsRetirement(args: ReportsRetirementArgs): ReportsReti
 
   // Recorded paychecks: in the period, counted, confirmed as actual, once each.
   const seen = new Set<string>();
+  const rothOf = new Map<string, number>();
+  const pension = { employee: 0, employer: 0, employeeInSummaries: 0, employerInSummaries: 0 };
   const paychecks = (args.paychecks as Row[]).flatMap((e) => {
     if (!e?.id || seen.has(String(e.id))) return [];
     if (e.status === "merged" || e.is_actual === false || e.include_in_tax_estimate === false) return [];
     if (isAwaitingActualReview(e) || !inReportPeriod(e.income_date, taxYear, cutoff)) return [];
     seen.add(String(e.id));
     const company = (e.source_id && byId.get(String(e.source_id))) || byName.get(String(e.company || ""));
+    // Traditional + Roth, a year-to-date ledger copy at its reconciled remainder.
+    const amounts = ledgerRetirementAmounts(e, args.ytdSummaries);
+    rothOf.set(String(e.id), Math.max(0, r2(amounts.employee - amounts.pretax)));
+    if (companyFilter === "all" || company?.name === companyFilter) {
+      const detail = readPayrollDetail(e.notes);
+      const summary = !!e.linked_ytd_catchup_id;
+      pension[summary ? "employeeInSummaries" : "employee"] += mandatoryPensionTotal(detail);
+      pension[summary ? "employerInSummaries" : "employer"] += num(detail.employerDb);
+    }
     return [{
       incomeEntryId: String(e.id),
       companyId: company ? String(company.id) : null,
-      employee: num(e.retirement_401k),
+      employee: amounts.employee,
       employer: num(e.employer_retirement_contribution),
       wages: num(e.paycheck_amount),
       date: e.income_date as string,
@@ -158,6 +193,7 @@ export function buildReportsRetirement(args: ReportsRetirementArgs): ReportsReti
   let possibleDuplicateAmount = 0;
   const standaloneEmployee = { recorded: 0, scheduleDerived: 0, possibleDuplicate: 0 };
   let scheduleDerivedTotal = 0;
+  let employeeRoth = 0;
   for (const r of history) {
     // IRA rows carry no company in the history view; use the saved record's company for the filter.
     const original = args.contributions.find((c) => String(c.id) === r.recordId) as Row | undefined;
@@ -179,7 +215,7 @@ export function buildReportsRetirement(args: ReportsRetirementArgs): ReportsReti
       side = "employer"; treatment = "Employer-funded";
       label = r.source === "Paycheck" ? `${seg} employer contributions (recorded with pay)` : `${seg} employer contributions — standalone ${r.accountLabel ?? ""}`.trim();
     } else {
-      side = "employee"; treatment = PRE_TAX;
+      side = "employee"; treatment = r.source === "Paycheck" ? PRE_TAX : STANDALONE_PRE_TAX;
       label = r.source === "Paycheck"
         ? (seg === "W-2" ? "W-2 paycheck deferrals (employee)" : `${seg} employee contributions (recorded with income)`)
         : `${seg} standalone employee contributions — ${r.accountLabel ?? ""}`.trim();
@@ -196,10 +232,18 @@ export function buildReportsRetirement(args: ReportsRetirementArgs): ReportsReti
       else if (fromSchedule) standaloneEmployee.scheduleDerived += r.amount;
       else standaloneEmployee.recorded += r.amount;
     }
-    const key = `${earner}|${side}|${label}`;
-    const line = lines.get(key) ?? { earner, earnerLabel: EARNER_LABEL[earner], side, label, treatment, amount: 0 };
-    line.amount += r.amount;
-    lines.set(key, line);
+    const add = (lineLabel: string, lineTreatment: string, amount: number) => {
+      if (!(amount > 0)) return;
+      const key = `${earner}|${side}|${lineLabel}`;
+      const line = lines.get(key) ?? { earner, earnerLabel: EARNER_LABEL[earner], side, label: lineLabel, treatment: lineTreatment, amount: 0 };
+      line.amount += amount;
+      lines.set(key, line);
+    };
+    // A paycheck's Roth part is its own line: same limit, no deduction.
+    const roth = side === "employee" && r.source === "Paycheck" ? Math.min(r.amount, rothOf.get(r.recordId) ?? 0) : 0;
+    employeeRoth += roth;
+    add(label, treatment, r.amount - roth);
+    add(seg === "W-2" ? "W-2 paycheck Roth deferrals (employee)" : `${seg} Roth employee contributions (recorded with income)`, ROTH, roth);
   }
 
   const order: ReportEarner[] = ["taxpayer", "spouse", "not_recorded"];
@@ -212,8 +256,11 @@ export function buildReportsRetirement(args: ReportsRetirementArgs): ReportsReti
 
   const notes: string[] = [
     `Recorded retirement contributions dated ${taxYear}-01-01 through ${cutoff}. Planned paychecks, future scheduled contributions and employer-match estimates that were not accepted on a saved paycheck are not included.`,
-    "Roth 401(k)/403(b) deferrals are not recorded separately from pre-tax deferrals; confirm the split against pay statements.",
+    "Roth deferrals are listed separately where a paycheck or year-to-date summary records them; deferrals with no Roth amount recorded are shown as pre-tax. Both count toward the elective deferral limit; only pre-tax deferrals reduce federal taxable wages. Confirm the split against pay statements.",
   ];
+  const money = (n: number) => `$${r2(n).toLocaleString("en-US", { minimumFractionDigits: 2 })}`;
+  if (pension.employee > 0 || pension.employer > 0) notes.push(`Pension, not included in any total above: ${money(pension.employee)} of mandatory after-tax employee pension contributions and ${money(pension.employer)} of employer pension funding recorded on paychecks. Neither is an elective deferral or an employer plan contribution here.`);
+  if (pension.employeeInSummaries > 0 || pension.employerInSummaries > 0) notes.push(`Year-to-date summaries record ${money(pension.employeeInSummaries)} of mandatory employee pension contributions and ${money(pension.employerInSummaries)} of employer pension funding for their whole periods; these may repeat paychecks recorded in the same period and are not included in any total.`);
   if (out.some((l) => l.earner === "not_recorded")) notes.push("Contributions with no company (such as IRAs) do not record whether they belong to the taxpayer or the spouse.");
   if (sources.droppedDuplicateIds.length > 0) notes.push(`${sources.droppedDuplicateIds.length} standalone ${sources.droppedDuplicateIds.length === 1 ? "record is" : "records are"} linked to a paycheck and counted once, on the paycheck.`);
   if (possibleDuplicateAmount > 0) notes.push(`$${r2(possibleDuplicateAmount).toLocaleString("en-US", { minimumFractionDigits: 2 })} of standalone contributions matches a paycheck amount and may be the same money; both are shown until confirmed.`);
@@ -221,7 +268,8 @@ export function buildReportsRetirement(args: ReportsRetirementArgs): ReportsReti
   if (reviewTotal > 0) notes.push("SEP IRA employee contributions are listed for review and are not included in the employee or employer totals.");
 
   return {
-    lines: out, employeeTotal, employerTotal, iraTotal, reviewTotal,
+    lines: out, employeeTotal, employeeRothTotal: r2(employeeRoth), employeePretaxTotal: r2(employeeTotal - employeeRoth), employerTotal, iraTotal, reviewTotal,
+    pension: { employee: r2(pension.employee), employer: r2(pension.employer), employeeInSummaries: r2(pension.employeeInSummaries), employerInSummaries: r2(pension.employerInSummaries) },
     total: r2(employeeTotal + employerTotal + iraTotal),
     byEarner: order
       .map((earner) => ({ earner, earnerLabel: EARNER_LABEL[earner], employee: sum("employee", earner), employer: sum("employer", earner), ira: sum("ira", earner) }))

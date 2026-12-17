@@ -102,7 +102,10 @@ export interface W2Breakdown {
   federalWithheld: number;
   stateWithheld: number;
   preTaxDeductions: number;
+  /** Every employee retirement contribution (traditional + Roth). */
   retirement401k: number;
+  /** Roth part of `retirement401k`: shown, never subtracted from taxable wages. */
+  rothRetirement401k?: number;
   taxableWages: number;
   /** Employee payroll HSA (Section 125 — excluded from FICA wages). */
   payrollHsa: number;
@@ -689,6 +692,7 @@ export function useTaxBreakdown(
           stateWithheld: agg.stateWithheld,
           preTaxDeductions: agg.preTax,
           retirement401k: agg.retirement,
+          rothRetirement401k: agg.rothRetirement,
           taxableWages,
           payrollHsa: agg.payrollHsa,
           section125Deductions: agg.section125,
@@ -806,6 +810,7 @@ export function useTaxBreakdown(
           stateWithheld: prev.stateWithheld + s.stateWithheld,
           preTaxDeductions: prev.preTaxDeductions + s.preTaxDeductions,
           retirement401k: prev.retirement401k + s.retirement401k,
+          rothRetirement401k: (prev.rothRetirement401k || 0) + (s.rothRetirement401k || 0),
           taxableWages: prev.taxableWages + s.taxableWages,
         };
       }
