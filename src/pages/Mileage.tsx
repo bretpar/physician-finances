@@ -422,8 +422,11 @@ export default function Mileage() {
     const todayISO = new Date().toISOString().split("T")[0];
 
     // Recorded paychecks through today are ACTUAL; future-dated ones are scheduled.
+    // Money on a merged payment record that is not confirmed uses no room,
+    // exactly as in the tax estimate; the note above the planner names it.
+    const uncountedIds = new Set(uncountedRetirementRecords.map((r) => r.incomeEntryId));
     const recordedPaychecks = (incomeEntries || [])
-      .filter((e) => String(e.income_date || "").slice(0, 4) === String(currentYear))
+      .filter((e) => String(e.income_date || "").slice(0, 4) === String(currentYear) && !uncountedIds.has(String(e.id)))
       .map((e: any) => ({
         incomeEntryId: e.id,
         companyId: e.source_id || null,
@@ -574,6 +577,7 @@ export default function Mileage() {
     });
   }, [
     incomeEntries,
+    uncountedRetirementRecords,
     reconciledYtd,
     contributions,
     currentYear,
@@ -598,7 +602,13 @@ export default function Mileage() {
   const retirementHistory = useMemo(() => {
     const todayISO = new Date().toISOString().split("T")[0];
     const byId = new Map((contributions || []).map((c) => [c.id, c]));
-    return buildPlannerHistory({
+    const uncountedIds = new Set(uncountedRetirementRecords.map((r) => r.incomeEntryId));
+    // The original record stays in the history, marked as not counted.
+    const markUncounted = (rows: ReturnType<typeof buildPlannerHistory>) => rows.map((r) =>
+      r.source === "Paycheck" && uncountedIds.has(r.recordId)
+        ? { ...r, reviewNote: "Not counted: this payment record was merged into bank deposits and the match is not confirmed." }
+        : r);
+    return markUncounted(buildPlannerHistory({
       taxYear: currentYear,
       todayISO,
       companies: companies.map((c) => ({ id: c.id, companyType: c.companyType })),
@@ -621,8 +631,8 @@ export default function Mileage() {
         };
       }),
       ambiguousIds: retirementRoom.ambiguousDuplicates.flatMap((d) => [d.standaloneId, d.incomeEntryId]),
-    });
-  }, [contributions, currentYear, companies, incomeEntries, hasPlannerAccess, plannerOccurrences, retirementStandaloneSources, retirementRoom]);
+    }));
+  }, [contributions, currentYear, companies, incomeEntries, hasPlannerAccess, plannerOccurrences, retirementStandaloneSources, retirementRoom, uncountedRetirementRecords]);
 
   const homeOfficePreview = useMemo(() => calculateHomeOfficeAmounts({
     method: homeOfficeForm.method,
