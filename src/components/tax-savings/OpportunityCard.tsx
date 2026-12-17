@@ -104,11 +104,11 @@ export function ActiveStrategyRow({
       ref={itemRef}
       className="scroll-mt-4 border-b border-border px-3 last:border-b-0 data-[state=open]:bg-muted/20 sm:px-4"
     >
-      <AccordionTrigger className="min-h-[52px] gap-3 py-2.5 hover:no-underline [&>svg]:hidden">
+      <AccordionTrigger className="min-h-[52px] min-w-0 gap-3 py-2.5 hover:no-underline [&>svg]:hidden">
         <div className="flex min-w-0 flex-1 items-center gap-3 text-left">
           <Icon className="h-4 w-4 shrink-0 self-start text-muted-foreground mt-0.5" />
           <div className="min-w-0 flex-1 space-y-1.5">
-            <span className="block truncate text-sm font-semibold text-card-foreground">{label}</span>
+            <span className="block break-words text-sm font-semibold text-card-foreground">{label}</span>
             <span className="grid grid-cols-2 gap-3">
               <SavingsAmount label="Deductible amount" amount={deductionAmount} state={figureState} testId={`strategy-deductible-${value}`} />
               <SavingsAmount label="Estimated tax savings" amount={taxSavings} state={figureState} emphasis="savings" testId={`strategy-savings-${value}`} />

@@ -76,7 +76,7 @@ import { ytdDeferralResidual, type YtdDeferralResidual } from "@/lib/ytdClassifi
 import type { ProjectedIncomeStream, ProjectedBonusEvent } from "@/hooks/useProjectedIncome";
 import { computeEmployeeDeferralExclusion, employeeDeferralExclusionLimits, emptyDeferrals, type EmployeeDeferralExclusion } from "@/lib/employeeDeferralExclusion";
 import { validateIncomeLinks, type LinkIssue } from "@/lib/incomeLinkValidation";
-import { type MergeLineageFinding } from "@/lib/taxRecordSelection";
+import { findUncountedRetirementRecords, type MergeLineageFinding, type UncountedRetirementRecord } from "@/lib/taxRecordSelection";
 import { paymentAppliesToTaxYear } from "@/lib/taxPaymentYear";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
 import { excludeIncomeTransactionFromTaxContext, excludeIncomeEntriesLinkedToTransaction, projectWithReplacementScope } from "@/lib/taxRecommendationContext";
@@ -265,6 +265,10 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   employeeDeferralExclusion: { actual: EmployeeDeferralExclusion; forecast: EmployeeDeferralExclusion } | null;
   /** Display only: self-employed employer retirement money already inside each scope's deduction. */
   selfEmployedEmployerRetirement: { actual: SelfEmployedEmployerRetirementRow[]; forecast: SelfEmployedEmployerRetirementRow[] };
+  /** Display only: employee retirement money recorded outside paychecks, by company. */
+  standaloneEmployeeRetirement: { actual: SelfEmployedEmployerRetirementRow[]; forecast: SelfEmployedEmployerRetirementRow[] };
+  /** Display only: recorded retirement money the merge selection leaves out (never added anywhere). */
+  uncountedRetirementRecords: UncountedRetirementRecord[];
   /** Tax year, local as-of date and whether that year's federal rules are published. */
   taxYearContext: TaxYearContext;
 } {
@@ -564,6 +568,10 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         selfEmployedEmployerRows: opportunity.plans
           .filter((p) => SELF_EMPLOYED_ENTITIES.includes(p.entityKind) && p.employerContribution > 0)
           .map((p) => ({ companyId: p.companyId, companyName: p.companyName, amount: p.employerContribution })),
+        // Display only: the plans behind employeePreTaxDeduction.
+        standaloneEmployeeRows: opportunity.plans
+          .filter((p) => p.employeeDeferralCounted > 0)
+          .map((p) => ({ companyId: p.companyId, companyName: p.companyName, amount: p.employeeDeferralCounted })),
         // Employee deferrals recorded outside paychecks, per person: they
         // share that person's annual limit with the paycheck deferrals.
         standaloneEmployee402g: {
@@ -996,6 +1004,14 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     return {
       mergeLineageFindings: lineage.findings,
       confirmedGrossByTransactionId: confirmedGrossByTransactionId(lineage.transactions),
+      // Display only: retirement money the selection above leaves out.
+      uncountedRetirementRecords: findUncountedRetirementRecords({
+        allIncomeEntries: (incomeEntries || []) as any[],
+        transactionHistory: (transactionHistory ?? []) as any[],
+        countedIncomeEntries: lineage.incomeEntries as any[],
+        countedTransactions: lineage.transactions,
+        taxYear: currentYear,
+      }),
       unresolvedIncomeImports: {
         count: unresolvedImports.length,
         amount: unresolvedImports.reduce((sum, t) => sum + Math.abs(Number(t.amount) || 0), 0),
@@ -1288,7 +1304,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     const buildInput = (
       scope: typeof scopedTaxData.actualOnlyTaxInputs,
       incomeScope: "actualOnly" | "actualPlusPlanned",
-    ): Omit<UnifiedTaxInput, "includeProjectedIncome"> & { nonOperatingBusinessIncome: number; onboardingForecast: OnboardingForecastRow[]; payrollTaxReconciliation: AnnualPayrollTaxReconciliation; employeeDeferralExclusion: EmployeeDeferralExclusion; governmental457Exclusion: EmployeeDeferralExclusion; forecastIncomeAddOn: ReturnType<typeof remainingForecastIncome>; selfEmployedEmployerRetirementRows: SelfEmployedEmployerRetirementRow[]; taxSavingsComponents: TaxSavingsComponents } => {
+    ): Omit<UnifiedTaxInput, "includeProjectedIncome"> & { nonOperatingBusinessIncome: number; onboardingForecast: OnboardingForecastRow[]; payrollTaxReconciliation: AnnualPayrollTaxReconciliation; employeeDeferralExclusion: EmployeeDeferralExclusion; governmental457Exclusion: EmployeeDeferralExclusion; forecastIncomeAddOn: ReturnType<typeof remainingForecastIncome>; selfEmployedEmployerRetirementRows: SelfEmployedEmployerRetirementRow[]; standaloneEmployeeRetirementRows: SelfEmployedEmployerRetirementRow[]; taxSavingsComponents: TaxSavingsComponents } => {
       const incomeEntriesClean = scope.incomeEntries;
       const { catchupBuckets, countedCatchups, catchupDeferrals, reconciledYtdSummaries: scopeYtdSummaries } = catchupsByScope[incomeScope];
       // W-2 year-to-date summaries at what is left after recorded paychecks in
@@ -1945,6 +1961,9 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           ...(canonicalBusiness.seEmployerRetirementRows ?? []),
           ...(standaloneRetirementRouting[incomeScope].selfEmployedEmployerRows ?? []),
         ],
+        // Display only: employee money recorded outside paychecks, by company,
+        // before any annual-limit excess is taken off.
+        standaloneEmployeeRetirementRows: standaloneRetirementRouting[incomeScope].standaloneEmployeeRows ?? [],
         // Display only (never read by the engine): the parts of the totals in
         // this input that belong to one Tax Savings strategy, so a liability
         // comparison can leave exactly that strategy out.
@@ -2222,6 +2241,13 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     /** Read-only: the exact records each canonical scope selected. */
     recordSelection: (scopedBaseInputs?.selection ?? null) as RecordSelectionByScope | null,
     mergeLineageFindings: scopedTaxData?.mergeLineageFindings ?? [],
+    /** Display only: recorded retirement money left out by the merge selection (never added anywhere). */
+    uncountedRetirementRecords: scopedTaxData?.uncountedRetirementRecords ?? NO_UNCOUNTED_RETIREMENT,
+    /** Display only: employee retirement money recorded outside paychecks, by company. */
+    standaloneEmployeeRetirement: {
+      actual: ((scopedBaseInputs?.actualOnlyTaxInputs as any)?.standaloneEmployeeRetirementRows ?? NO_SE_EMPLOYER_ROWS) as SelfEmployedEmployerRetirementRow[],
+      forecast: ((scopedBaseInputs?.includePlannedTaxInputs as any)?.standaloneEmployeeRetirementRows ?? NO_SE_EMPLOYER_ROWS) as SelfEmployedEmployerRetirementRow[],
+    },
     confirmedGrossByTransactionId: scopedTaxData?.confirmedGrossByTransactionId ?? NO_CONFIRMED_GROSS,
     linkIssues,
     /** Company names whose health-premium treatment is "Not sure" with
@@ -2266,6 +2292,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
 }
 
 const NO_SE_EMPLOYER_ROWS: SelfEmployedEmployerRetirementRow[] = [];
+const NO_UNCOUNTED_RETIREMENT: UncountedRetirementRecord[] = [];
 
 export interface SelfEmployedEmployerRetirementRow {
   companyId: string | null;

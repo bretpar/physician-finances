@@ -191,6 +191,8 @@ export interface TaxBreakdownResult {
   retirementDetail?: {
     selfEmployedEmployer: RetirementCompanyAmount[];
     employeeByCompany: RetirementCompanyAmount[];
+    standaloneEmployeeByCompany?: RetirementCompanyAmount[];
+    recordedNotDeducted?: RetirementCompanyAmount[];
   };
   // Planned-only totals (zero in actual mode)
   plannedBusinessRevenue: number;
@@ -311,6 +313,8 @@ export function useTaxBreakdown(
     payrollTaxReconciliation,
     payrollTaxReconciliationActual,
     selfEmployedEmployerRetirement,
+    standaloneEmployeeRetirement,
+    uncountedRetirementRecords,
     isLoading: estLoading,
   } = useTaxEstimate();
 
@@ -1072,6 +1076,15 @@ export function useTaxBreakdown(
         companyName: agg.name,
         amount: FILING_TO_KIND(agg.filingType) === "business" ? agg.retirement : agg.retirement - agg.rothRetirement,
       })),
+      standaloneEmployeeByCompany: ((mode === "forecast" ? standaloneEmployeeRetirement?.forecast : standaloneEmployeeRetirement?.actual) ?? []).map((r) => ({
+        companyName: companyForRow(r.companyId, r.companyName)?.name || r.companyName || "Unassigned",
+        amount: r.amount,
+      })),
+      // Saved on a merged payment record the estimate does not count: listed, never summed.
+      recordedNotDeducted: (uncountedRetirementRecords ?? []).map((r) => ({
+        companyName: companyForRow(r.companyId, r.companyName)?.name || r.companyName || "Unassigned",
+        amount: r.employee + r.employer,
+      })),
     };
 
     return {
@@ -1152,5 +1165,5 @@ export function useTaxBreakdown(
     };
   }, [settings, txs, incomes, companies, streams, bonuses, overrides, mileageEntries, homeOfficeDeductions, investmentPositions, filterCompanyName, mode, reconciledYtdSummaries, reconciledYtdSummariesForecast, payrollTaxReconciliation, payrollTaxReconciliationActual,
       sLoading, tLoading, iLoading, stLoading, bLoading, oLoading, estLoading, hoLoading,
-      actualDebug, currentPaceDebug, forecastDebug, actualEstimate, currentPaceEstimate, forecastEstimate, recordSelection, selfEmployedEmployerRetirement?.actual, selfEmployedEmployerRetirement?.forecast]);
+      actualDebug, currentPaceDebug, forecastDebug, actualEstimate, currentPaceEstimate, forecastEstimate, recordSelection, selfEmployedEmployerRetirement?.actual, selfEmployedEmployerRetirement?.forecast, standaloneEmployeeRetirement?.actual, standaloneEmployeeRetirement?.forecast, uncountedRetirementRecords]);
 }

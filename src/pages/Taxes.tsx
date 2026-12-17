@@ -382,7 +382,7 @@ export default function Taxes() {
   return (
     <div className="space-y-6 max-w-4xl mx-auto">
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
-        <TabsList>
+        <TabsList className="max-w-full justify-start overflow-x-auto overflow-y-hidden">
           <TabsTrigger value="overview">Tax Overview</TabsTrigger>
           {canAdvancedOverview && <TabsTrigger value="breakdown">Tax Breakdown</TabsTrigger>}
           {canW4 && <TabsTrigger value="w4-calculator">W-4 Calculator</TabsTrigger>}

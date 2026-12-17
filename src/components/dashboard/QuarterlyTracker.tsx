@@ -408,7 +408,7 @@ export default function QuarterlyTracker({
         <div className="flex items-center justify-between gap-2">
           <CardTitle className="text-base font-semibold flex items-center gap-2 min-w-0">
             <Icon className={cn("h-5 w-5 shrink-0", toneStyles.accent)} />
-            <span className="truncate">{q.label} {q.year} Tax Progress</span>
+            <span className="min-w-0 break-words">{q.label} {q.year} Tax Progress</span>
           </CardTitle>
           {linkDeadlineToTaxOverview ? (
             <button
@@ -537,7 +537,7 @@ export default function QuarterlyTracker({
         {showPaceStatus && (
         <div className={cn("flex items-center gap-2 text-sm", toneStyles.text)}>
           <Icon className={cn("h-4 w-4 shrink-0", toneStyles.accent)} />
-          <span className="truncate">
+          <span className="min-w-0 break-words">
             {showRecommendedPayment && quarterTarget > 0 && progressAmount >= quarterTarget
               ? `${q.label} complete`
               : showRecommendedPayment && quarterTarget > 0 && progressAmount >= expectedByNow

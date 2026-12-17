@@ -3,7 +3,7 @@ import { employerMatchFormulaByStream } from "@/lib/employerMatchPaycheck";
 import { readBusinessRelationship } from "@/lib/businessRelationships";
 import { readEmployerContributionFormula } from "@/lib/employerContributionFormula";
 import { useState, useMemo, useEffect, useRef, type ReactNode } from "react";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import {
   ActiveStrategyRow,
@@ -71,6 +71,7 @@ import {
   generateYearScopedProjectedPaychecks, healthcarePretaxByStream } from "@/hooks/useProjectedIncome";
 import { computeRetirementRoomView } from "@/lib/retirementRoomView";
 import { ledgerRetirementAmounts, retirementLedgerEntriesForYear } from "@/lib/ytdClassifiedPayroll";
+import { describeUncountedRetirement } from "@/lib/taxRecordSelection";
 import { aggregatePlannedBusinessExpenses } from "@/lib/plannedBusinessExpenses";
 import { readPartnershipPlanTerms } from "@/lib/partnershipPlanTerms";
 import { RetirementPlanner } from "@/components/retirement/RetirementPlanner";
@@ -149,7 +150,7 @@ export default function Mileage() {
 
   const updateTaxSettings = useUpdateTaxSettings();
   const hsaEnabled = !!taxSettings?.hsaEnabled;
-  const { estimate, taxMode, actualDebug, forecastDebug, taxYearContext, reconciledYtdSummariesForecast: reconciledYtd, canonicalInputs, inputsFailed: estimateInputsFailed } = useTaxEstimate();
+  const { estimate, taxMode, actualDebug, forecastDebug, taxYearContext, reconciledYtdSummariesForecast: reconciledYtd, canonicalInputs, inputsFailed: estimateInputsFailed, uncountedRetirementRecords } = useTaxEstimate();
   // Savings are liability comparisons on the estimate's own inputs for the
   // selected year and income scope; null until those inputs have loaded.
   const savingsAnalysis = useMemo(() => {
@@ -271,14 +272,18 @@ export default function Mileage() {
     if (!incomeEntries) return { entries: [], total: 0, employeeTotal: 0, pretaxTotal: 0, employerTotal: 0 };
     const emp = (e: any) => Number(e.employer_retirement_contribution) || 0;
     // Only the selected financial year: another year's paychecks are never this year's deduction.
-    const entries = retirementLedgerEntriesForYear(incomeEntries, currentYear);
+    // Same selection as the tax estimate and Reports: money saved on a merged
+    // payment record that is not confirmed is listed apart, never totalled.
+    const uncounted = new Set(uncountedRetirementRecords.map((r) => r.incomeEntryId));
+    const entries = retirementLedgerEntriesForYear(incomeEntries, currentYear).filter((e: any) => !uncounted.has(String(e.id)));
     // A year-to-date summary's ledger copy counts only what recorded paychecks did not replace; Roth is never a deduction.
     const amounts = entries.map((e) => ledgerRetirementAmounts(e as any, reconciledYtd));
     const employeeTotal = amounts.reduce((s, a) => s + a.employee, 0);
     const pretaxTotal = amounts.reduce((s, a) => s + a.pretax, 0);
     const employerTotal = entries.reduce((s, e) => s + emp(e), 0);
     return { entries, total: employeeTotal + employerTotal, employeeTotal, pretaxTotal, employerTotal };
-  }, [incomeEntries, reconciledYtd, currentYear]);
+  }, [incomeEntries, reconciledYtd, currentYear, uncountedRetirementRecords]);
+  const uncountedRetirementNote = describeUncountedRetirement(uncountedRetirementRecords);
 
   const [contribForm, setContribForm] = useState<ContribForm>(emptyContribForm);
   const [contribEditId, setContribEditId] = useState<string | null>(null);
@@ -1083,6 +1088,12 @@ export default function Mileage() {
         <Plus className="h-4 w-4" /> Add Contribution
       </Button>
 
+      {uncountedRetirementNote && (
+        <p role="note" data-testid="uncounted-retirement-note" className="rounded-md border border-border bg-muted/40 p-3 text-xs text-muted-foreground break-words">
+          {uncountedRetirementNote} <Link to="/link-review" className="font-medium text-primary underline-offset-2 hover:underline">Review linked records</Link>
+        </p>
+      )}
+
       <RetirementPlanner
         room={retirementRoom}
         history={retirementHistory}
@@ -1654,7 +1665,7 @@ export default function Mileage() {
                 const row = (
                   <div className="flex min-h-[52px] w-full items-center gap-3 px-3 py-2.5 text-left sm:px-4">
                     <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1 truncate text-sm font-medium text-card-foreground">{item.label}</span>
+                    <span className="min-w-0 flex-1 break-words text-sm font-medium text-card-foreground">{item.label}</span>
                     <span className="shrink-0 text-xs text-muted-foreground">{item.comingSoon ? "Coming soon" : "Not set up"}</span>
                     <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
                   </div>

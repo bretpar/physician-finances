@@ -127,6 +127,8 @@ export interface TaxSummaryRows {
   withheld: number | null;
   federalWithheld?: number | null;
   stateWithheld?: number | null;
+  /** Excess Social Security withheld across several employers: a federal credit, already subtracted in `remaining`. */
+  excessSocialSecurityCredit?: number | null;
   /** Money set aside for taxes — not a payment. */
   reserveSaved: number;
   /** Actual estimated tax payments applied to the tax year. */
@@ -376,6 +378,9 @@ function renderSummaryCards(doc: jsPDF, data: TaxPrepPdfInput) {
       emphasis: true,
     },
     { label: "Actual Withholding", value: fmtOrNA(data.tax.withheld) },
+    ...((data.tax.excessSocialSecurityCredit ?? 0) > 0
+      ? [{ label: "Excess Social Security Credit", value: fmt(data.tax.excessSocialSecurityCredit ?? 0) }]
+      : []),
     { label: "Estimated Payments Made (federal + state + not classified)", value: fmt(data.tax.paymentsMade) },
     {
       label: "Remaining Balance After Payments",
@@ -406,7 +411,10 @@ function renderSummaryCards(doc: jsPDF, data: TaxPrepPdfInput) {
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8);
     doc.setTextColor(110);
-    doc.text(c.label.toUpperCase(), x + 12, y + 18);
+    // Long labels wrap inside the card instead of running past its edge.
+    const labelText = c.label.toUpperCase();
+    const labelLines = doc.splitTextToSize ? (doc.splitTextToSize(labelText, cardW - 24) as string[]) : [labelText];
+    doc.text(labelLines.slice(0, 3), x + 12, y + 18);
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(c.value.length > 14 ? 14 : 18);
@@ -756,6 +764,9 @@ function renderQuarterly(doc: jsPDF, data: TaxPrepPdfInput) {
     ["State tax estimate (before withholding)", fmtOrNA(data.tax.state)],
     [bold("Estimated tax liability (before withholding and payments)"), boldR(fmtOrNA(data.tax.totalLiability))],
     ["Actual federal withholding", fmtOrNA(data.tax.federalWithheld ?? data.tax.withheld)],
+    ...((data.tax.excessSocialSecurityCredit ?? 0) > 0
+      ? [["Excess Social Security credit (several employers)", fmt(data.tax.excessSocialSecurityCredit ?? 0)]]
+      : []),
     ...(data.tax.federalWithheld !== undefined ? [["Actual state withholding", fmtOrNA(data.tax.stateWithheld)]] : []),
     ["Actual estimated tax payments (federal + state + not classified)", fmt(data.tax.paymentsMade)],
     ...(data.tax.paymentsFederal !== undefined

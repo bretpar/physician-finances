@@ -46,16 +46,16 @@ function SummaryRow({
 }) {
   const sign = op === "subtract" ? "−" : op === "equals" ? "=" : op === "add" ? "+" : "";
   return (
-    <div className="flex items-center justify-between py-1.5 text-sm">
+    <div className="flex items-center justify-between gap-3 py-1.5 text-sm">
       <div className="flex min-w-0 items-center gap-2">
         <span className="w-4 shrink-0 text-center font-mono text-xs text-muted-foreground">{sign}</span>
-        <span className={cn(bold ? "font-semibold text-foreground" : muted ? "text-muted-foreground" : "text-foreground")}>
+        <span className={cn("min-w-0 break-words", bold ? "font-semibold text-foreground" : muted ? "text-muted-foreground" : "text-foreground")}>
           {label}
         </span>
       </div>
       <span
         className={cn(
-          "shrink-0 tabular-nums",
+          "shrink-0 whitespace-nowrap tabular-nums",
           bold ? "font-bold" : "font-medium",
           highlight && "text-destructive",
         )}

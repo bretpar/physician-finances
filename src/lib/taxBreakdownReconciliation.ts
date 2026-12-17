@@ -43,6 +43,10 @@ export interface ReconciliationInput {
   retirementDetail?: {
     selfEmployedEmployer: RetirementCompanyAmount[];
     employeeByCompany: RetirementCompanyAmount[];
+    /** Employee money recorded outside paychecks (standalone records), by company. */
+    standaloneEmployeeByCompany?: RetirementCompanyAmount[];
+    /** Recorded on a merged payment record and counted nowhere: shown, never summed. */
+    recordedNotDeducted?: RetirementCompanyAmount[];
   };
 }
 
@@ -66,10 +70,20 @@ export function splitRetirementDeduction(d: Pick<ReconciliationInput, "retiremen
   const selfEmployedEmployer = Math.min(total, employerCompanies.reduce((s, r) => s + r.amount, 0));
   const employee = total - selfEmployedEmployer;
   const employeeCompanies = mergeByCompany(d.retirementDetail?.employeeByCompany);
-  // Money recorded outside a company's paychecks and any amount above an
-  // annual limit, so the company lines still add up to the employee total.
-  const employeeOther = employee - employeeCompanies.reduce((s, r) => s + r.amount, 0);
-  return { total, employee, selfEmployedEmployer, employeeCompanies, employeeOther, employerCompanies };
+  // Standalone records keep their own company line, at the recorded amount.
+  const standaloneCompanies = mergeByCompany(d.retirementDetail?.standaloneEmployeeByCompany);
+  // What the company lines do not explain, so they still add up to the
+  // employee total: below zero it is money over an annual limit, above zero it
+  // is deductible money no company record carries.
+  const employeeOther =
+    employee - employeeCompanies.reduce((s, r) => s + r.amount, 0) - standaloneCompanies.reduce((s, r) => s + r.amount, 0);
+  const limitAdjustment = employeeOther < -CENT ? employeeOther : 0;
+  const unattributed = employeeOther > CENT ? employeeOther : 0;
+  const recordedNotDeducted = mergeByCompany(d.retirementDetail?.recordedNotDeducted);
+  return {
+    total, employee, selfEmployedEmployer, employeeCompanies, standaloneCompanies, employeeOther,
+    limitAdjustment, unattributed, recordedNotDeducted, employerCompanies,
+  };
 }
 
 export function buildTaxBreakdownReconciliation(d: ReconciliationInput) {

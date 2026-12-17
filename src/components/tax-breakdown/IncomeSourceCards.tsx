@@ -32,11 +32,11 @@ function Row({
   planned?: boolean;
 }) {
   return (
-    <div className="flex justify-between text-sm">
-      <span className={cn(muted ? "text-muted-foreground" : "text-foreground", planned && "italic")}>{label}</span>
+    <div className="flex justify-between gap-3 text-sm">
+      <span className={cn("min-w-0 break-words", muted ? "text-muted-foreground" : "text-foreground", planned && "italic")}>{label}</span>
       <span
         className={cn(
-          "tabular-nums",
+          "shrink-0 whitespace-nowrap tabular-nums",
           bold ? "font-semibold" : "font-medium",
           planned && "text-primary",
         )}
@@ -49,7 +49,7 @@ function Row({
 
 function PlannedBadge() {
   return (
-    <Badge variant="outline" className="ml-1.5 h-4 px-1.5 text-[9px] font-medium border-primary/30 text-primary">
+    <Badge variant="outline" className="ml-1.5 h-4 whitespace-nowrap px-1.5 align-middle text-[9px] font-medium border-primary/30 text-primary">
       Planned
     </Badge>
   );
@@ -68,7 +68,7 @@ function BusinessCard({ data, mode }: { data: BusinessBreakdown; mode: TaxBreakd
               <Briefcase className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <p className="text-sm font-semibold truncate">{data.companyName}</p>
+              <p className="text-sm font-semibold break-words">{data.companyName}</p>
               <Badge variant="secondary" className="mt-0.5 text-[10px] font-normal">
                 {meta.label}
               </Badge>
@@ -144,7 +144,7 @@ function W2Card({ data, mode }: { data: W2Breakdown; mode: TaxBreakdownMode }) {
               <Wallet className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <p className="text-sm font-semibold truncate">
+              <p className="text-sm font-semibold break-words">
                 {data.companyName}
                 {showPlanned && <PlannedBadge />}
               </p>
@@ -190,7 +190,7 @@ function CapGainsCard({ data }: { data: CapGainsBreakdown }) {
               <TrendingUp className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <p className="text-sm font-semibold truncate">{data.source}</p>
+              <p className="text-sm font-semibold break-words">{data.source}</p>
               <Badge variant="secondary" className="mt-0.5 text-[10px] font-normal">Investments</Badge>
             </div>
           </div>
@@ -228,7 +228,7 @@ function OtherCard({ data, mode }: { data: OtherIncomeBreakdown; mode: TaxBreakd
               <Receipt className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <p className="text-sm font-semibold truncate">
+              <p className="text-sm font-semibold break-words">
                 {data.companyName}
                 {showPlanned && <PlannedBadge />}
               </p>

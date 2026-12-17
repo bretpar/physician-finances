@@ -25,13 +25,13 @@ function Row({
   planned?: boolean;
 }) {
   return (
-    <div className="flex justify-between text-sm py-1">
-      <span className={cn(muted ? "text-muted-foreground" : "text-foreground", bold && "font-semibold", planned && "italic")}>
+    <div className="flex justify-between gap-3 text-sm py-1">
+      <span className={cn("min-w-0 break-words", muted ? "text-muted-foreground" : "text-foreground", bold && "font-semibold", planned && "italic")}>
         {label}
       </span>
       <span
         className={cn(
-          "tabular-nums",
+          "shrink-0 whitespace-nowrap tabular-nums",
           bold ? "font-bold" : "font-medium",
           negative && "text-muted-foreground",
           highlight && "text-destructive",

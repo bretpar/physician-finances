@@ -130,7 +130,7 @@ export default function Reports() {
   const hoQ = useHomeOfficeDeductions(taxYearNum);
   const { data: homeOfficeDeductions = [] } = hoQ;
   // Recorded-actuals estimate for the SELECTED year, from that year's rules.
-  const { actualEstimate: yearActualEstimate, actualDebug, isLoading: taxEstimateLoading, taxYearContext, reconciledYtdSummaries, ytdMirrorAmounts, inputsFailed: estimateInputsFailed, retryInputs: retryEstimateInputs } = useTaxEstimate({ taxYear: taxYearNum });
+  const { actualEstimate: yearActualEstimate, actualDebug, isLoading: taxEstimateLoading, taxYearContext, reconciledYtdSummaries, ytdMirrorAmounts, uncountedRetirementRecords, inputsFailed: estimateInputsFailed, retryInputs: retryEstimateInputs } = useTaxEstimate({ taxYear: taxYearNum });
   // No estimate is shown for a year whose federal rules are not in the app.
   const actualEstimate = taxYearContext.rulesSupported ? yearActualEstimate : null;
   const settingsQ = useTaxSettings();
@@ -234,8 +234,9 @@ export default function Reports() {
         contributions: retirementContribs,
         closurePeriods: closureLookup.periods,
         ytdSummaries: reconciledYtdSummaries,
+        uncountedRecords: uncountedRetirementRecords,
       }),
-    [taxYearNum, cutoff, taxCompany, companies, personalEntries, dataset.enrichmentEntries, retirementContribs, closureLookup.periods, reconciledYtdSummaries],
+    [taxYearNum, cutoff, taxCompany, companies, personalEntries, dataset.enrichmentEntries, retirementContribs, closureLookup.periods, reconciledYtdSummaries, uncountedRetirementRecords],
   );
 
   // ──── Annual Tax Summary — business figures come only from the dataset ────
@@ -741,7 +742,7 @@ export default function Reports() {
       <h1 className="text-xl font-semibold text-foreground">Reports</h1>
 
       <Tabs defaultValue="pnl" className="space-y-4">
-        <TabsList>
+        <TabsList className="max-w-full justify-start overflow-x-auto overflow-y-hidden">
           <TabsTrigger value="pnl" className="gap-1.5">
             <FileText className="h-3.5 w-3.5" /> Profit & Loss
           </TabsTrigger>

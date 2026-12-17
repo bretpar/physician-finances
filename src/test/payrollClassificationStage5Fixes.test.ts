@@ -100,6 +100,6 @@ describe("Tax Savings: retirement deductions belong to the selected financial ye
   it("the Tax Savings page scopes its paycheck retirement money to the selected year", () => {
     const page = readFileSync("src/pages/Mileage.tsx", "utf8");
     expect(page).toContain("retirementLedgerEntriesForYear(incomeEntries, currentYear)");
-    expect(page).toContain("}, [incomeEntries, reconciledYtd, currentYear]);");
+    expect(page).toContain("}, [incomeEntries, reconciledYtd, currentYear, uncountedRetirementRecords]);");
   });
 });

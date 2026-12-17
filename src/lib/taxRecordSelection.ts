@@ -228,3 +228,60 @@ export function applyMergeLineageGross<T extends Record<string, any>, E extends 
     findings,
   };
 }
+
+/** Retirement money saved on an income entry that the canonical selection does not count. */
+export interface UncountedRetirementRecord {
+  incomeEntryId: string;
+  companyId: string | null;
+  companyName: string;
+  date: string | null;
+  employee: number;
+  employer: number;
+  /** The entry's payment record was merged into another record and the merge lineage is not proven or confirmed. */
+  reason: "merged_payment_unconfirmed";
+}
+
+/**
+ * Income entries carrying retirement money whose payment record was merged
+ * away, and which the merge lineage (`applyMergeLineageGross`) did not bring
+ * back. READ ONLY and display only: it explains why recorded money is in no
+ * total; it never adds the money anywhere. `counted*` are the lineage-applied
+ * sets the estimate itself uses, so this cannot disagree with it.
+ */
+export function findUncountedRetirementRecords(args: {
+  allIncomeEntries: ReadonlyArray<Record<string, any>>;
+  transactionHistory: ReadonlyArray<Record<string, any>>;
+  countedIncomeEntries: ReadonlyArray<Record<string, any>>;
+  countedTransactions: ReadonlyArray<Record<string, any>>;
+  taxYear: number;
+}): UncountedRetirementRecord[] {
+  const counted = new Set(
+    selectLinkedEnrichmentEntries(args.countedIncomeEntries as any[], args.countedTransactions as any[]).map((e: any) => String(e.id)),
+  );
+  const history = new Map(args.transactionHistory.map((t) => [String(t.id), t]));
+  const out: UncountedRetirementRecord[] = [];
+  for (const e of args.allIncomeEntries) {
+    const employee = Math.max(0, Number(e.retirement_401k) || 0);
+    const employer = Math.max(0, Number(e.employer_retirement_contribution) || 0);
+    if (!(employee > 0 || employer > 0) || !e.linked_transaction_id || counted.has(String(e.id))) continue;
+    if (e.status === "merged" || e.is_actual === false || e.include_in_tax_estimate === false) continue;
+    if (String(e.income_date || "").slice(0, 4) !== String(args.taxYear)) continue;
+    if (history.get(String(e.linked_transaction_id))?.status !== "merged") continue;
+    out.push({
+      incomeEntryId: String(e.id), companyId: e.source_id ? String(e.source_id) : null, companyName: String(e.company || ""),
+      date: e.income_date || null, employee, employer, reason: "merged_payment_unconfirmed",
+    });
+  }
+  return out.sort((a, b) => String(a.date).localeCompare(String(b.date)));
+}
+
+/** One sentence describing uncounted retirement records, shared by every surface. */
+export function describeUncountedRetirement(records: ReadonlyArray<UncountedRetirementRecord>): string | null {
+  if (!records.length) return null;
+  const money = (n: number) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const parts = records.map((r) => {
+    const amounts = [r.employee > 0 ? `${money(r.employee)} employee` : "", r.employer > 0 ? `${money(r.employer)} employer` : ""].filter(Boolean).join(" and ");
+    return `${amounts}${r.companyName ? ` for ${r.companyName}` : ""}${r.date ? ` dated ${r.date}` : ""}`;
+  });
+  return `Recorded but not counted: ${parts.join("; ")}. ${records.length === 1 ? "It is" : "They are"} saved on a payment record that was merged into bank deposits, and that match is not confirmed, so ${records.length === 1 ? "it is" : "they are"} in no contribution total or deduction.`;
+}

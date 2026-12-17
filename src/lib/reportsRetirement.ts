@@ -19,6 +19,7 @@ import { buildPlannerHistory } from "@/lib/retirementPlannerView";
 import { normalizeFilingType } from "@/lib/filingTypes";
 import { inReportPeriod, isAwaitingActualReview } from "@/lib/reportsEligibility";
 import type { ClosurePeriod } from "@/lib/companyClosure";
+import { describeUncountedRetirement, type UncountedRetirementRecord } from "@/lib/taxRecordSelection";
 import { mandatoryPensionTotal, readPayrollDetail } from "@/lib/payrollDetail";
 import { isReconciledYtdLedgerCopy, ledgerRetirementAmounts, type ReconciledYtdRetirement } from "@/lib/ytdClassifiedPayroll";
 
@@ -98,6 +99,11 @@ export interface ReportsRetirementArgs {
    * so a summary's ledger copy counts only what its paychecks did not replace.
    */
   ytdSummaries?: ReadonlyArray<ReconciledYtdRetirement>;
+  /**
+   * `useTaxEstimate().uncountedRetirementRecords`: recorded on a merged payment
+   * record the canonical selection does not count. Disclosed in a note only.
+   */
+  uncountedRecords?: ReadonlyArray<UncountedRetirementRecord>;
 }
 
 const PRE_TAX = "Pre-tax (traditional) — reduces federal taxable wages; counts toward the elective deferral limit";
@@ -271,6 +277,10 @@ export function buildReportsRetirement(args: ReportsRetirementArgs): ReportsReti
   if (sources.droppedDuplicateIds.length > 0) notes.push(`${sources.droppedDuplicateIds.length} standalone ${sources.droppedDuplicateIds.length === 1 ? "record is" : "records are"} linked to a paycheck and counted once, on the paycheck.`);
   if (possibleDuplicateAmount > 0) notes.push(`$${r2(possibleDuplicateAmount).toLocaleString("en-US", { minimumFractionDigits: 2 })} of standalone contributions matches a paycheck amount and may be the same money; both are shown until confirmed.`);
   if (scheduleDerivedTotal > 0) notes.push(`$${r2(scheduleDerivedTotal).toLocaleString("en-US", { minimumFractionDigits: 2 })} comes from recurring contribution schedules up to the cutoff. These are scheduled amounts, not verified payments; confirm against account statements.`);
+  const uncountedNote = describeUncountedRetirement(
+    (args.uncountedRecords ?? []).filter((r) => inReportPeriod(r.date, taxYear, cutoff) && (companyFilter === "all" || r.companyName === companyFilter)),
+  );
+  if (uncountedNote) notes.push(uncountedNote);
   if (reviewTotal > 0) notes.push("SEP IRA employee contributions are listed for review and are not included in the employee or employer totals.");
 
   return {

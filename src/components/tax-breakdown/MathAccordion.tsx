@@ -62,17 +62,17 @@ function Step({
   hint?: string;
 }) {
   return (
-    <div className="flex items-center justify-between text-sm py-1.5">
-      <div className="flex items-center gap-2">
+    <div className="flex items-center justify-between gap-3 text-sm py-1.5">
+      <div className="flex min-w-0 items-center gap-2">
         {op && (
-          <span className="w-4 text-center text-muted-foreground font-mono text-xs">
+          <span className="w-4 shrink-0 text-center text-muted-foreground font-mono text-xs">
             {op === "add" ? "+" : op === "subtract" ? "−" : "="}
           </span>
         )}
-        <span className={cn(bold ? "font-semibold" : "text-muted-foreground", planned && "italic")}>{label}</span>
+        <span className={cn("min-w-0 break-words", bold ? "font-semibold" : "text-muted-foreground", planned && "italic")}>{label}</span>
         {hint && <InfoHint text={hint} />}
       </div>
-      <span className={cn("tabular-nums", bold ? "font-bold" : "font-medium", planned && "text-primary")}>{value}</span>
+      <span className={cn("shrink-0 whitespace-nowrap tabular-nums", bold ? "font-bold" : "font-medium", planned && "text-primary")}>{value}</span>
     </div>
   );
 }

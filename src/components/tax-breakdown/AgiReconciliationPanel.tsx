@@ -30,22 +30,22 @@ function DrillRow({ row }: { row: ReconciliationRow }) {
           <div className="flex items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2">
               <span className="w-4 shrink-0 text-center font-mono text-xs text-muted-foreground">{sign}</span>
-              <span className={cn("text-sm", row.op === "equals" ? "font-semibold text-foreground" : "text-muted-foreground")}>{row.label}</span>
+              <span className={cn("min-w-0 break-words text-sm", row.op === "equals" ? "font-semibold text-foreground" : "text-muted-foreground")}>{row.label}</span>
               {row.details.length > 0 && <ChevronDown className={cn("h-4 w-4 text-muted-foreground transition-transform", open && "rotate-180")} />}
             </div>
-            <span className={cn("shrink-0 tabular-nums text-sm", row.op === "equals" ? "font-bold text-foreground" : "font-medium text-foreground")}>
+            <span className={cn("shrink-0 whitespace-nowrap tabular-nums text-sm", row.op === "equals" ? "font-bold text-foreground" : "font-medium text-foreground")}>
               {fmt(row.amount)}
             </span>
           </div>
         </button>
       </CollapsibleTrigger>
       {row.details.length > 0 && (
-        <CollapsibleContent className="px-9 pb-2">
+        <CollapsibleContent className="pb-2 pl-5 pr-1 sm:px-9">
           <div className="rounded-md border border-border bg-muted/30 p-3 space-y-1.5">
             {row.details.map((detail, i) => (
-              <div key={`${detail.label}-${i}`} className={cn("flex items-center justify-between gap-3 text-xs", detail.indent && "pl-4")}>
-                <span className={cn(detail.strong ? "font-medium text-foreground" : "text-muted-foreground")}>{detail.label}</span>
-                <span className="text-right font-medium tabular-nums text-foreground">
+              <div key={`${detail.label}-${i}`} className={cn("flex items-start justify-between gap-3 text-xs", detail.indent && "pl-4")}>
+                <span className={cn("min-w-0 break-words", detail.strong ? "font-medium text-foreground" : "text-muted-foreground")}>{detail.label}</span>
+                <span className={cn("text-right font-medium tabular-nums text-foreground", typeof detail.value === "number" ? "shrink-0 whitespace-nowrap" : "min-w-0 break-words")}>
                   {typeof detail.value === "number" ? fmt(detail.value) : detail.value}
                 </span>
               </div>
@@ -63,12 +63,20 @@ export default function AgiReconciliationPanel({ data }: { data: TaxBreakdownRes
   const retirementDetails: ReconciliationRow["details"] = [
     { label: "Deductible employee retirement contributions", value: ret.employee, strong: true },
     ...ret.employeeCompanies.map((c) => ({ label: c.companyName, value: c.amount, indent: true })),
-    ...(ret.employeeCompanies.length > 0 && Math.abs(ret.employeeOther) > 0.005
-      ? [{ label: "Other contributions and annual-limit adjustments", value: ret.employeeOther, indent: true }]
+    ...ret.standaloneCompanies.map((c) => ({ label: `${c.companyName} — contributed outside payroll`, value: c.amount, indent: true })),
+    ...(ret.unattributed > 0 && (ret.employeeCompanies.length > 0 || ret.standaloneCompanies.length > 0)
+      ? [{ label: "Other contributions not tied to a company", value: ret.unattributed, indent: true }]
+      : []),
+    ...(ret.limitAdjustment < 0
+      ? [{ label: "Annual-limit adjustment (recorded above the limit, not deducted)", value: ret.limitAdjustment, indent: true }]
       : []),
     { label: "Deductible self-employed employer contributions", value: ret.selfEmployedEmployer, strong: true },
     ...ret.employerCompanies.map((c) => ({ label: c.companyName, value: c.amount, indent: true })),
     { label: "Total retirement deduction", value: ret.total, strong: true },
+    ...ret.recordedNotDeducted.map((c) => ({
+      label: `Recorded but not deducted — ${c.companyName} (on a merged payment that is not confirmed; in no total)`,
+      value: c.amount,
+    })),
     { label: "Planned portion of employee contributions (before Roth and limits)", value: data.plannedRetirement },
   ];
   const incomeRows: ReconciliationRow[] = recon.hasEngineIncome
@@ -212,7 +220,7 @@ export default function AgiReconciliationPanel({ data }: { data: TaxBreakdownRes
       <CardContent className="space-y-1">
         {rows.map((row) => <DrillRow key={row.id} row={row} />)}
         <div className="pt-2">
-          <Button variant="ghost" size="sm" className="h-auto px-0 text-xs text-muted-foreground hover:bg-transparent">
+          <Button variant="ghost" size="sm" className="h-auto justify-start whitespace-normal px-0 text-left text-xs text-muted-foreground hover:bg-transparent">
             AGI then flows into taxable income after the standard or itemized deduction and any qualified business income deduction.
           </Button>
         </div>
