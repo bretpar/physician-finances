@@ -88,9 +88,9 @@ export function ActiveStrategyRow({
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent className="max-w-[280px] space-y-1.5 text-xs leading-relaxed">
-                  <p>Estimated tax savings is based on this deduction and your current marginal tax rate.</p>
+                  <p>An approximation: this deduction multiplied by your marginal tax rate on ordinary income.</p>
                   <p className="font-semibold tabular-nums">
-                    {formatWholeDollars(deductionAmount)} × {marginalRatePct.toFixed(0)}% = {formatWholeDollars(taxSavings)}
+                    {formatWholeDollars(deductionAmount)} × {marginalRatePct.toFixed(0)}% ≈ {formatWholeDollars(taxSavings)}
                   </p>
                 </TooltipContent>
               </Tooltip>

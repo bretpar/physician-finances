@@ -51,3 +51,28 @@ export function computeRetirementSavingsSummary(
     personalDeduction: standaloneTotal + (input.paycheckEmployeePretaxTotal == null ? employeeTotal : nonNeg(Number(input.paycheckEmployeePretaxTotal))),
   };
 }
+
+/**
+ * Retirement deduction the tax estimate itself applies for the active income
+ * scope: traditional employee deferrals within the annual limit, deductible
+ * standalone and IRA contributions, and self-employed employer contributions.
+ * Roth, W-2 employer matches, pension deductions and excess amounts never enter
+ * that figure. Null while no estimate is available.
+ */
+export function engineRetirementDeduction(
+  debug: { retirementContributions?: number } | null | undefined,
+): number | null {
+  if (!debug) return null;
+  const n = Number(debug.retirementContributions);
+  return Number.isFinite(n) ? Math.max(0, n) : null;
+}
+
+/** Name of the income scope a Tax Savings figure is based on. */
+export function taxSavingsScopeLabel(
+  taxMode: "actual" | "forecast",
+  yearPosition: "past" | "current" | "future" = "current",
+): string {
+  if (yearPosition === "past") return "Recorded actuals";
+  if (yearPosition === "future") return "Full-year projection";
+  return taxMode === "forecast" ? "Planned Income" : "Actual Only";
+}

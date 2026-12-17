@@ -59,7 +59,8 @@ import { getDeductionToolVisibility } from "@/lib/householdIncomeProfile";
 import { computeStudentLoanInterestDeduction, STUDENT_LOAN_INTEREST_MAX } from "@/lib/studentLoanInterestDeduction";
 import { isCategoryStillVisible } from "@/lib/taxSavingsCategories";
 import { computeHsaContributionSummary } from "@/lib/hsaComputation";
-import { computeRetirementSavingsSummary } from "@/lib/taxSavingsDeductions";
+import { computeRetirementSavingsSummary, engineRetirementDeduction, taxSavingsScopeLabel } from "@/lib/taxSavingsDeductions";
+import IncomeModeToggle from "@/components/dashboard/IncomeModeToggle";
 import { useTaxEstimate } from "@/hooks/useTaxEstimate";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
 import {
@@ -145,7 +146,7 @@ export default function Mileage() {
 
   const updateTaxSettings = useUpdateTaxSettings();
   const hsaEnabled = !!taxSettings?.hsaEnabled;
-  const { estimate, reconciledYtdSummariesForecast: reconciledYtd } = useTaxEstimate();
+  const { estimate, taxMode, actualDebug, forecastDebug, taxYearContext, reconciledYtdSummariesForecast: reconciledYtd } = useTaxEstimate();
   const [studentLoanInterestInput, setStudentLoanInterestInput] = useState("");
   // Keeps the expanded category's title + primary action in view after expanding.
   const itemRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -1333,7 +1334,13 @@ export default function Mileage() {
     paycheckEmployerTotal: paycheckLinked.employerTotal + annualized.employerTotal,
   });
   const retirementContributionTotal = retirementSummary.contributionTotal;
-  const retirementPersonalDeduction = retirementSummary.personalDeduction;
+  // The deduction shown is the one the tax estimate applies for the active
+  // income scope, so this page and the estimate cannot disagree; the recorded
+  // total is only a stand-in until the estimate has loaded.
+  const engineRetirement = engineRetirementDeduction(taxMode === "forecast" ? forecastDebug : actualDebug);
+  const retirementPersonalDeduction = engineRetirement ?? retirementSummary.personalDeduction;
+  const retirementCardEmpty = retirementIsEmpty && !(retirementPersonalDeduction > 0);
+  const incomeScopeLabel = taxSavingsScopeLabel(taxMode, taxYearContext?.position);
   const retirementSummaryText = retirementSummary.employerTotal > 0
     ? `${fmt(retirementContributionTotal)} contributed · ${fmt(retirementSummary.employerTotal)} employer-funded`
     : "From contributions tracked this year";
@@ -1374,11 +1381,11 @@ export default function Mileage() {
     ...(!showPersonalSection && showRetirement ? [{
       value: "retirement", label: "Business Retirement", icon: PiggyBank,
       description: "Solo 401(k), SEP and similar contributions lower your taxable income.",
-      status: (retirementIsEmpty ? "not_configured" : "configured") as OpportunityStatus,
-      actionLabel: (retirementIsEmpty ? "Add" : "Edit") as OpportunityActionLabel,
-      amount: retirementIsEmpty ? undefined : fmt(retirementPersonalDeduction),
-      deductionValue: retirementIsEmpty ? 0 : retirementPersonalDeduction,
-      summary: retirementIsEmpty ? "No contributions yet" : retirementSummaryText,
+      status: (retirementCardEmpty ? "not_configured" : "configured") as OpportunityStatus,
+      actionLabel: (retirementCardEmpty ? "Add" : "Edit") as OpportunityActionLabel,
+      amount: retirementCardEmpty ? undefined : fmt(retirementPersonalDeduction),
+      deductionValue: retirementCardEmpty ? 0 : retirementPersonalDeduction,
+      summary: retirementCardEmpty ? "No contributions yet" : retirementSummaryText,
       content: retirementContent,
     }] : []),
     ...(!showPersonalSection && showHsa ? [{
@@ -1404,11 +1411,11 @@ export default function Mileage() {
         ...(showRetirement ? [{
           value: "retirement", label: "Retirement", icon: PiggyBank,
           description: "Pre-tax retirement contributions reduce your taxable income.",
-          status: (retirementIsEmpty ? "not_configured" : "configured") as OpportunityStatus,
-          actionLabel: (retirementIsEmpty ? "Add" : "Edit") as OpportunityActionLabel,
-          amount: retirementIsEmpty ? undefined : fmt(retirementPersonalDeduction),
-          deductionValue: retirementIsEmpty ? 0 : retirementPersonalDeduction,
-          summary: retirementIsEmpty ? "No contributions yet" : retirementSummaryText,
+          status: (retirementCardEmpty ? "not_configured" : "configured") as OpportunityStatus,
+          actionLabel: (retirementCardEmpty ? "Add" : "Edit") as OpportunityActionLabel,
+          amount: retirementCardEmpty ? undefined : fmt(retirementPersonalDeduction),
+          deductionValue: retirementCardEmpty ? 0 : retirementPersonalDeduction,
+          summary: retirementCardEmpty ? "No contributions yet" : retirementSummaryText,
           content: retirementContent,
         }] : []),
         ...(showHsa ? [{
@@ -1561,9 +1568,12 @@ export default function Mileage() {
 
   return (
     <div className="space-y-5 max-w-6xl mx-auto">
-      <div>
-        <h1 className="text-2xl font-bold text-foreground">Tax Savings</h1>
-        <p className="text-sm text-muted-foreground">Review active strategies and find more ways to save.</p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-foreground">Tax Savings</h1>
+          <p className="text-sm text-muted-foreground">Review active strategies and find more ways to save.</p>
+        </div>
+        <IncomeModeToggle alwaysShow />
       </div>
 
       <Card>
@@ -1571,7 +1581,10 @@ export default function Mileage() {
           <div className="space-y-1">
             <p className="text-[11px] uppercase text-muted-foreground">Estimated Annual Tax Savings</p>
             <p className="text-3xl font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">{fmtWhole(estimatedTaxSavings)}</p>
-            <p className="text-xs text-muted-foreground">At your {marginalRatePct.toFixed(0)}% marginal rate</p>
+            <p className="text-xs text-muted-foreground" data-testid="tax-savings-method">
+              Approximation: {fmtWhole(totalEstimatedDeductions)} of deductions × your {marginalRatePct.toFixed(0)}% marginal rate on ordinary income
+            </p>
+            <p className="text-xs text-muted-foreground" data-testid="tax-savings-scope">Income scope: {incomeScopeLabel}</p>
             {activeStrategyCount > 0 && (
               <p className="flex items-center gap-1.5 pt-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
                 <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> Active strategies are reflected in this estimate.

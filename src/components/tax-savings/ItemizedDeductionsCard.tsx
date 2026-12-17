@@ -9,6 +9,7 @@ import { ChevronDown } from "lucide-react";
 import { useTaxSettings, useUpdateTaxSettings } from "@/hooks/useTaxSettings";
 import { useTaxEstimate } from "@/hooks/useTaxEstimate";
 import { computeItemizedDeductions, selectDeduction } from "@/lib/saltDeduction";
+import { taxSavingsScopeLabel } from "@/lib/taxSavingsDeductions";
 import type { FilingStatus } from "@/lib/taxBrackets";
 
 const fmt = (n: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(n);
@@ -55,7 +56,7 @@ interface FormState {
 export function ItemizedDeductionsCard() {
   const { data: taxSettings } = useTaxSettings();
   const updateTaxSettings = useUpdateTaxSettings();
-  const { estimate } = useTaxEstimate();
+  const { estimate, taxMode, taxYearContext } = useTaxEstimate();
 
   const [form, setForm] = useState<FormState>({
     propertyTax: "",
@@ -273,6 +274,7 @@ export function ItemizedDeductionsCard() {
       </Collapsible>
 
       <div className="rounded-lg border border-border bg-muted/40 p-3 space-y-1.5" data-testid="itemized-summary">
+        <Row label={`Income used for the SALT limit (MAGI) · ${taxSavingsScopeLabel(taxMode, taxYearContext?.position)}`} value={fmt(magi)} />
         <Row label="State tax elected" value={`${fmt(preview.electedStateTaxAmount)} (${preview.electedStateTaxType === "sales" ? "sales tax" : "income tax"})`} />
         <Row label="SALT before cap" value={fmt(preview.saltBeforeCap)} />
         <Row label="SALT cap applied" value={fmt(preview.effectiveCap)} />

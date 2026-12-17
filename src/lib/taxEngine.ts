@@ -385,6 +385,7 @@ export interface TaxEstimate {
   effectiveRate: number;
   /** Federal income tax only as % of total income (excludes SE) */
   federalEffectiveRate: number;
+  /** Marginal rate (%) on ordinary taxable income, excluding preferential long-term gains. */
   marginalRate: number;
   // Safe harbor (legacy)
   safeHarborTarget: number;
@@ -808,7 +809,9 @@ export function calculateFullEstimate(params: {
   // Rates
   const effectiveRate = calculateEffectiveRate(totalTaxLiability, totalReturnIncomeBeforeAdjustments);
   const federalEffectiveRate = calculateEffectiveRate(federalTax, totalReturnIncomeBeforeAdjustments);
-  const marginalRate = getMarginalRate(taxableIncome, brackets);
+  // Ordinary-income marginal rate: preferential long-term gains are stacked on
+  // top at their own rates, so they never push ordinary income into a higher bracket.
+  const marginalRate = getMarginalRate(ordinaryTaxable, brackets);
 
   // Safe harbor (legacy compat)
   const safeHarborTarget = computeSafeHarbor({
