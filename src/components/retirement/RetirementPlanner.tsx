@@ -10,7 +10,10 @@ import type { PlanOpportunity } from "@/lib/retirementOpportunityEngine";
 import { retirementReasonMessage } from "@/lib/retirementReasonMessages";
 import { settingsLink } from "@/lib/settingsDeepLink";
 import { partnershipTermsComplete, partnershipTermsSummary, type PartnershipPlanTerms } from "@/lib/partnershipPlanTerms";
-import { businessPlannerOpportunity, groupRowsByCompany, sumRows, type PlannerCategory, type PlannerHistoryRow } from "@/lib/retirementPlannerView";
+import { businessPlannerOpportunity, groupRowsByCompany, sumAwaiting, sumRows, type PlannerCategory, type PlannerHistoryRow } from "@/lib/retirementPlannerView";
+
+import { describeReservedCapacity, splitReservedContribution, unresolvedReserve } from "@/lib/retirementUnresolved";
+import type { UncountedRetirementRecord } from "@/lib/taxRecordSelection";
 
 const fmt = (n: number) => n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 
@@ -23,6 +26,8 @@ const SELF_EMPLOYED = new Set(["schedule_c", "partnership_k1"]);
 export interface RetirementPlannerProps {
   room: RetirementRoomView;
   history: PlannerHistoryRow[];
+  /** Recorded money on unconfirmed merged payments; already inside `room`, shown apart from counted money. */
+  unresolved?: ReadonlyArray<UncountedRetirementRecord>;
   companyName: (companyId: string | null) => string | null;
   hasPlannerAccess: boolean;
   hasEmployerOpportunityAccess?: boolean;
@@ -44,20 +49,27 @@ function Details({ children, label = "Details & history" }: { children: ReactNod
   </Collapsible>;
 }
 
-function Meter({ actual, scheduled = 0, available, label, limit, unknownLabel = "Plan-dependent", estimated = false, hideRemaining = false }: {
-  actual: number; scheduled?: number; available: number | null; label: string; limit?: number | null; unknownLabel?: string; estimated?: boolean; hideRemaining?: boolean;
+function Meter({ actual, awaiting = 0, scheduled = 0, available, label, limit, unknownLabel = "Plan-dependent", estimated = false, hideRemaining = false }: {
+  actual: number; awaiting?: number; scheduled?: number; available: number | null; label: string; limit?: number | null; unknownLabel?: string; estimated?: boolean; hideRemaining?: boolean;
 }) {
-  const values = [Math.max(0, actual), Math.max(0, scheduled), Math.max(0, available ?? 0)];
+  const remainingLabel = estimated ? "Estimated remaining" : "Remaining";
+  const all = [
+    { text: "Contributed", value: Math.max(0, actual), color: "bg-primary" },
+    { text: "Awaiting verification", value: Math.max(0, awaiting), color: "bg-muted-foreground", hidden: !(awaiting > 0) },
+    { text: "Scheduled", value: Math.max(0, scheduled), color: "bg-warning" },
+    { text: remainingLabel, value: Math.max(0, available ?? 0), color: "bg-success", hidden: hideRemaining, remaining: true },
+  ].filter((part) => !part.hidden);
+  const values = all.map((part) => part.value);
+  const labels = all.map((part) => part.text);
+  const colors = all.map((part) => part.color);
   const total = values.reduce((sum, n) => sum + n, 0);
-  const labels = hideRemaining ? ["Contributed", "Scheduled"] : ["Contributed", "Scheduled", estimated ? "Estimated remaining" : "Remaining"];
-  const colors = ["bg-primary", "bg-warning", "bg-success"];
   return <div className="space-y-2">
     {limit != null && <p className="text-xs text-muted-foreground">Annual limit <span className="font-medium text-foreground">{fmt(limit)}</span></p>}
-    {available != null && !hideRemaining && <div className="flex h-2.5 w-full overflow-hidden rounded-sm bg-muted" role="img" aria-label={`${label}: contributed ${fmt(actual)}, scheduled ${fmt(scheduled)}, ${estimated ? "estimated " : ""}remaining ${fmt(available)}`}>
+    {available != null && !hideRemaining && <div className="flex h-2.5 w-full overflow-hidden rounded-sm bg-muted" role="img" aria-label={`${label}: contributed ${fmt(actual)}, ${awaiting > 0 ? `awaiting verification ${fmt(awaiting)}, ` : ""}scheduled ${fmt(scheduled)}, ${estimated ? "estimated " : ""}remaining ${fmt(available)}`}>
       {total > 0 && values.map((n, i) => n > 0 && <span key={labels[i]} className={colors[i]} style={{ width: `${n / Math.max(total, limit ?? 0) * 100}%` }} />)}
     </div>}
-    <div className={`grid gap-2 ${hideRemaining ? "grid-cols-2" : "grid-cols-3"}`}>
-      {labels.map((text, i) => <div key={text} className="min-w-0"><p className="flex items-start gap-1 text-[11px] leading-tight text-muted-foreground"><span className={`mt-0.5 h-2 w-2 shrink-0 rounded-sm ${colors[i]}`} />{text}</p><p className="mt-0.5 break-words text-sm font-semibold tabular-nums">{i === 2 && available == null ? unknownLabel : fmt(values[i])}</p></div>)}
+    <div className={`grid gap-2 ${all.length === 4 ? "grid-cols-2 sm:grid-cols-4" : all.length === 2 ? "grid-cols-2" : "grid-cols-3"}`}>
+      {labels.map((text, i) => <div key={text} className="min-w-0"><p className="flex items-start gap-1 text-[11px] leading-tight text-muted-foreground"><span className={`mt-0.5 h-2 w-2 shrink-0 rounded-sm ${colors[i]}`} />{text}</p><p className="mt-0.5 break-words text-sm font-semibold tabular-nums">{all[i].remaining && available == null ? unknownLabel : fmt(values[i])}</p></div>)}
     </div>
   </div>;
 }
@@ -108,7 +120,7 @@ function JobHistory({ groups, nameOf, showScheduled, onEdit, onDelete }: {
 }) {
   return <div className="divide-y">
     {Array.from(groups.entries()).map(([cid, rows]) => <div key={cid ?? "none"} className="py-2">
-      <Line label={nameOf(cid)} value={`${fmt(sumRows(rows, false))} contributed · ${fmt(showScheduled ? sumRows(rows, true) : 0)} scheduled`} />
+      <Line label={nameOf(cid)} value={`${fmt(sumRows(rows, false))} contributed${sumAwaiting(rows) > 0 ? ` · ${fmt(sumAwaiting(rows))} awaiting verification · ${fmt(sumRows(rows, false) + sumAwaiting(rows))} total recorded` : ""} · ${fmt(showScheduled ? sumRows(rows, true) : 0)} scheduled`} />
       <Details><HistoryTable rows={rows} showScheduled={showScheduled} onEdit={onEdit} onDelete={onDelete} /></Details>
     </div>)}
   </div>;
@@ -116,7 +128,7 @@ function JobHistory({ groups, nameOf, showScheduled, onEdit, onDelete }: {
 
 export function RetirementPlanner({
   room, history, companyName, hasPlannerAccess, hasEmployerOpportunityAccess = true, hasCapacityAccess = true,
-  onEditContribution, onDeleteContribution, companySettings,
+  onEditContribution, onDeleteContribution, companySettings, unresolved = [],
 }: RetirementPlannerProps) {
   const { engine, engineProjected } = room;
   const projected = hasPlannerAccess ? engineProjected : null;
@@ -134,7 +146,14 @@ export function RetirementPlanner({
   const employerRows = visibleHistory.filter((r) => r.category === "w2_employer" || r.category === "self_employed_employer");
   const employerPlans = engine.plans.filter((p) => p.deferralBucket !== "governmental_457b");
   const companyIds = Array.from(new Set([...employerPlans.map((p) => p.companyId), ...employerRows.map((r) => r.companyId)]));
-  const actualTotal = engine.plans.reduce((sum, p) => sum + p.totalAdditions, 0) + engine.ira.combinedContributed;
+  // `room` already holds unresolved money against every limit once; split it back out for display.
+  const planCompanies = (plans: PlanOpportunity[]) => new Set<string | null>(plans.map((p) => p.companyId));
+  const primaryShare = splitReservedContribution(engine.employee402g.contributed, unresolvedReserve(unresolved, planCompanies(primaryPlans)).employee);
+  const spouseShare = splitReservedContribution(engine.spouseEmployee402g?.contributed ?? 0, unresolvedReserve(unresolved, planCompanies(spousePlans)).employee);
+  const additionsTotal = engine.plans.reduce((sum, p) => sum + p.totalAdditions, 0);
+  const allReserve = unresolvedReserve(unresolved, planCompanies(engine.plans));
+  const awaitingTotal = splitReservedContribution(additionsTotal, allReserve.employee + allReserve.employer).awaiting;
+  const actualTotal = additionsTotal - awaitingTotal + engine.ira.combinedContributed;
   const scheduledTotal = hasPlannerAccess ? room.scheduledEmployeeTotal + room.scheduledEmployerTotal + room.scheduledIraTotal : 0;
   const reviewNotes: string[] = [];
   const reviewActions: { label: string; to: string }[] = [];
@@ -153,12 +172,13 @@ export function RetirementPlanner({
   return <div className="space-y-3" data-testid="retirement-planner">
     <header className="space-y-1" data-testid="retirement-planner-summary">
       <div className="flex items-center gap-2"><PiggyBank className="h-4 w-4 text-primary" /><h3 className="text-base font-semibold">{engine.taxYear} Retirement</h3></div>
-      <p className="text-xs text-muted-foreground">{fmt(actualTotal)} contributed · {fmt(scheduledTotal)} scheduled through Dec 31</p>
+      <p className="text-xs text-muted-foreground">{fmt(actualTotal)} contributed{awaitingTotal > 0 ? ` · ${fmt(awaitingTotal)} awaiting verification` : ""} · {fmt(scheduledTotal)} scheduled through Dec 31</p>
     </header>
 
     {(primaryPlans.length > 0 || employeeGroups.size > 0) && <section className="space-y-2 border-b pb-1" data-testid="planner-employee">
       <div className="flex items-center gap-1"><h4 className="font-semibold">Employee 401(k) — All Jobs</h4><InfoTooltip className="h-8 w-8 shrink-0" label="Shared employee limit">401(k), 403(b), TSP and Solo 401(k) employee deferrals share this limit across applicable jobs. {engine.employee402g.catchUp ? `Includes ${fmt(engine.employee402g.catchUp)} age-based catch-up. ` : ""}Remaining is after scheduled contributions through December 31; it is not a tax-saving amount.</InfoTooltip></div>
-      {primaryPlans.length > 0 && <Meter actual={engine.employee402g.contributed} scheduled={Math.max(0, (projected?.employee402g.contributed ?? engine.employee402g.contributed) - engine.employee402g.contributed)} available={projected?.employee402g.remaining ?? engine.employee402g.remaining} limit={engine.employee402g.limit} label="Employee 401(k) — All Jobs" />}
+      {primaryPlans.length > 0 && <Meter actual={primaryShare.counted} awaiting={primaryShare.awaiting} scheduled={Math.max(0, (projected?.employee402g.contributed ?? engine.employee402g.contributed) - engine.employee402g.contributed)} available={projected?.employee402g.remaining ?? engine.employee402g.remaining} limit={engine.employee402g.limit} label="Employee 401(k) — All Jobs" />}
+      {primaryShare.awaiting > 0 && <p className="text-xs text-muted-foreground" data-testid="retirement-awaiting-note">{describeReservedCapacity(primaryShare.awaiting, fmt)}</p>}
       <Details label="Contributions by job"><JobHistory groups={employeeGroups} nameOf={nameOf} {...historyProps} /></Details>
     </section>}
 
@@ -174,6 +194,7 @@ export function RetirementPlanner({
         const actual = plans.length ? plans.reduce((sum, p) => sum + p.employerContribution, 0) : sumRows(rows, false);
         const future = views.reduce((sum, p) => sum + p.employerContribution, 0);
         const scheduled = hasPlannerAccess ? (plans.length ? Math.max(0, future - actual) : sumRows(rows, true)) : 0;
+        const employerShare = plans.length ? splitReservedContribution(actual, unresolvedReserve(unresolved, new Set([cid])).employer) : { counted: actual, awaiting: sumAwaiting(rows) };
         const estimate = views.reduce((sum, p) => sum + p.estimatedEmployerContribution, 0);
         const w2Known = views.length > 0 && views.every((p) => p.employerCapacityRemaining != null && !p.capacityUnverified);
         const allowed = hasCapacityAccess && hasEmployerOpportunityAccess;
@@ -198,7 +219,8 @@ export function RetirementPlanner({
             <p className="text-xs">{partnership && conditional != null ? "Conditional employer estimate" : selfEmployed ? "Additional employer contribution room" : "Employer-funded room"}: <strong className="tabular-nums">{capacity != null ? fmt(capacity) : conditional != null ? fmt(conditional) : "Plan-dependent"}</strong></p>
             <InfoTooltip className="h-8 w-8 shrink-0" label={`${nameOf(cid)} employer contribution details`}>{partnership ? "This earnings-based estimate is not personally available contribution room. Partnership sponsorship and permission for additional contributions must be confirmed; a reduced partnership payout does not change the employer funding classification." : selfEmployed ? "Room uses canonical eligible earnings and employer limits after scheduled contributions. Shared employee room is reserved first; do not add independent employee and employer maxima." : "Employer match and profit-sharing are employer-funded, not extra money you can personally deposit. Saved formulas are estimates, not recorded contributions."}</InfoTooltip>
           </div>}
-          <Meter actual={actual} scheduled={scheduled} available={capacity} estimated={status === "Estimated"} hideRemaining={w2Simple} unknownLabel={conditional != null ? "Plan-dependent" : allowed ? "Plan-dependent" : "—"} label={`${nameOf(cid)} employer contributions`} />
+          <Meter actual={employerShare.counted} awaiting={employerShare.awaiting} scheduled={scheduled} available={capacity} estimated={status === "Estimated"} hideRemaining={w2Simple} unknownLabel={conditional != null ? "Plan-dependent" : allowed ? "Plan-dependent" : "—"} label={`${nameOf(cid)} employer contributions`} />
+          {employerShare.awaiting > 0 && <p className="mt-2 text-xs text-muted-foreground" data-testid="retirement-awaiting-note">{describeReservedCapacity(employerShare.awaiting, fmt)}</p>}
           <Details>
             {opportunity && <>
               <Line label="Projected net profit" value={opportunity.projectedProfit == null ? "Unknown" : fmt(opportunity.projectedProfit)} />
@@ -226,7 +248,7 @@ export function RetirementPlanner({
 
     {engine.spouseEmployee402g && <section className="space-y-2 border-t pt-3" data-testid="planner-spouse">
       <h4 className="text-sm font-semibold">Spouse — Employee 401(k)</h4>
-      <Meter actual={engine.spouseEmployee402g.contributed} scheduled={Math.max(0, (projected?.spouseEmployee402g?.contributed ?? engine.spouseEmployee402g.contributed) - engine.spouseEmployee402g.contributed)} available={projected?.spouseEmployee402g?.remaining ?? engine.spouseEmployee402g.remaining} limit={engine.spouseEmployee402g.limit} label="Spouse — separate employee limit" />
+      <Meter actual={spouseShare.counted} awaiting={spouseShare.awaiting} scheduled={Math.max(0, (projected?.spouseEmployee402g?.contributed ?? engine.spouseEmployee402g.contributed) - engine.spouseEmployee402g.contributed)} available={projected?.spouseEmployee402g?.remaining ?? engine.spouseEmployee402g.remaining} limit={engine.spouseEmployee402g.limit} label="Spouse — separate employee limit" />
       <Details label="Contributions by job"><JobHistory groups={spouseGroups} nameOf={nameOf} {...historyProps} /></Details>
     </section>}
     {otherBuckets.map(({ title, bucket, future }) => <section key={title} className="space-y-2 border-t pt-3">

@@ -211,7 +211,10 @@ const TooltipContent = React.forwardRef<
     const ctx = React.useContext(TooltipContext);
     const isMobile = ctx?.isMobile ?? false;
     const shouldShowClose = showClose ?? isMobile;
+    // Portaled to <body>: rendered in place, a transformed or scrolling
+    // ancestor re-anchors the fixed-position content and pushes it off screen.
     return (
+      <TooltipPrimitive.Portal>
       <TooltipPrimitive.Content
         ref={ref}
         sideOffset={sideOffset}
@@ -223,7 +226,7 @@ const TooltipContent = React.forwardRef<
           onPointerDown?.(e);
         }}
         className={cn(
-          "z-50 max-w-[calc(100vw-1rem)] overflow-hidden rounded-md border bg-popover px-3 py-1.5 text-sm text-popover-foreground shadow-md animate-in fade-in-0 zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2",
+          "pointer-events-auto z-50 max-w-[calc(100vw-1rem)] max-[340px]:!max-w-[calc(100vw-1rem)] break-words overflow-hidden rounded-md border bg-popover px-3 py-1.5 text-sm text-popover-foreground shadow-md animate-in fade-in-0 zoom-in-95 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2",
           shouldShowClose && "pr-8",
           className,
         )}
@@ -251,6 +254,7 @@ const TooltipContent = React.forwardRef<
           </button>
         )}
       </TooltipPrimitive.Content>
+      </TooltipPrimitive.Portal>
     );
   },
 );
@@ -287,7 +291,7 @@ const InfoTooltip = ({
           <Info className="h-3.5 w-3.5" />
         </button>
       </TooltipTrigger>
-      <TooltipContent side={side} className={cn("max-w-[16rem] text-xs leading-relaxed", contentClassName)}>
+      <TooltipContent side={side} className={cn("max-w-[min(16rem,calc(100vw-1rem))] break-words text-xs leading-relaxed", contentClassName)}>
         {children}
       </TooltipContent>
     </Tooltip>

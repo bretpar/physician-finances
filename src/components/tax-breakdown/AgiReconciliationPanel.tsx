@@ -40,12 +40,12 @@ function DrillRow({ row }: { row: ReconciliationRow }) {
         </button>
       </CollapsibleTrigger>
       {row.details.length > 0 && (
-        <CollapsibleContent className="pb-2 pl-5 pr-1 sm:px-9">
-          <div className="rounded-md border border-border bg-muted/30 p-3 space-y-1.5">
+        <CollapsibleContent className="pb-2 pl-1 pr-0 min-[375px]:pl-5 min-[375px]:pr-1 sm:px-9">
+          <div className="rounded-md border border-border bg-muted/30 p-2 min-[375px]:p-3 space-y-1.5">
             {row.details.map((detail, i) => (
-              <div key={`${detail.label}-${i}`} className={cn("flex items-start justify-between gap-3 text-xs", detail.indent && "pl-4")}>
-                <span className={cn("min-w-0 break-words", detail.strong ? "font-medium text-foreground" : "text-muted-foreground")}>{detail.label}</span>
-                <span className={cn("text-right font-medium tabular-nums text-foreground", typeof detail.value === "number" ? "shrink-0 whitespace-nowrap" : "min-w-0 break-words")}>
+              <div key={`${detail.label}-${i}`} className={cn("flex flex-wrap items-start justify-between gap-x-3 gap-y-0.5 text-xs", detail.indent && "pl-2 min-[375px]:pl-4")}>
+                <span className={cn("min-w-[8.5rem] flex-1 break-words [hyphens:none]", detail.strong ? "font-medium text-foreground" : "text-muted-foreground")}>{detail.label}</span>
+                <span className={cn("text-right font-medium tabular-nums text-foreground", typeof detail.value === "number" ? "ml-auto shrink-0 whitespace-nowrap" : "min-w-0 break-words")}>
                   {typeof detail.value === "number" ? fmt(detail.value) : detail.value}
                 </span>
               </div>
@@ -74,7 +74,7 @@ export default function AgiReconciliationPanel({ data }: { data: TaxBreakdownRes
     ...ret.employerCompanies.map((c) => ({ label: c.companyName, value: c.amount, indent: true })),
     { label: "Total retirement deduction", value: ret.total, strong: true },
     ...ret.recordedNotDeducted.map((c) => ({
-      label: `Recorded but not deducted — ${c.companyName} (on a merged payment that is not confirmed; in no total)`,
+      label: `Recorded but not deducted — ${c.companyName} (awaiting verification of a merged payment; held against contribution limits only)`,
       value: c.amount,
     })),
     { label: "Planned portion of employee contributions (before Roth and limits)", value: data.plannedRetirement },

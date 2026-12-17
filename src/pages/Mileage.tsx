@@ -76,6 +76,7 @@ import { aggregatePlannedBusinessExpenses } from "@/lib/plannedBusinessExpenses"
 import { readPartnershipPlanTerms } from "@/lib/partnershipPlanTerms";
 import { RetirementPlanner } from "@/components/retirement/RetirementPlanner";
 import { buildPlannerHistory } from "@/lib/retirementPlannerView";
+import { reserveUnresolvedForCapacity } from "@/lib/retirementUnresolved";
 import { cn } from "@/lib/utils";
 import { toCsv } from "@/lib/csv";
 
@@ -422,11 +423,10 @@ export default function Mileage() {
     const todayISO = new Date().toISOString().split("T")[0];
 
     // Recorded paychecks through today are ACTUAL; future-dated ones are scheduled.
-    // Money on a merged payment record that is not confirmed uses no room,
-    // exactly as in the tax estimate; the note above the planner names it.
-    const uncountedIds = new Set(uncountedRetirementRecords.map((r) => r.incomeEntryId));
-    const recordedPaychecks = (incomeEntries || [])
-      .filter((e) => String(e.income_date || "").slice(0, 4) === String(currentYear) && !uncountedIds.has(String(e.id)))
+    // Money on a merged payment record that is not confirmed is held against
+    // the limits (it may have reached the plan) but stays out of deductions.
+    const recordedPaychecks = reserveUnresolvedForCapacity((incomeEntries || [])
+      .filter((e) => String(e.income_date || "").slice(0, 4) === String(currentYear))
       .map((e: any) => ({
         incomeEntryId: e.id,
         companyId: e.source_id || null,
@@ -435,7 +435,7 @@ export default function Mileage() {
         wages: Number(e.paycheck_amount || 0),
         date: e.income_date || null,
         scheduled: String(e.income_date || "") > todayISO,
-      }));
+      })), uncountedRetirementRecords);
     // Future retirement deductions from ACTIVE Planner occurrences only —
     // converted / skipped / matched occurrences are excluded, so a converted
     // paycheck is counted once (as the recorded entry above).
@@ -602,13 +602,8 @@ export default function Mileage() {
   const retirementHistory = useMemo(() => {
     const todayISO = new Date().toISOString().split("T")[0];
     const byId = new Map((contributions || []).map((c) => [c.id, c]));
-    const uncountedIds = new Set(uncountedRetirementRecords.map((r) => r.incomeEntryId));
-    // The original record stays in the history, marked as not counted.
-    const markUncounted = (rows: ReturnType<typeof buildPlannerHistory>) => rows.map((r) =>
-      r.source === "Paycheck" && uncountedIds.has(r.recordId)
-        ? { ...r, reviewNote: "Not counted: this payment record was merged into bank deposits and the match is not confirmed." }
-        : r);
-    return markUncounted(buildPlannerHistory({
+    return (buildPlannerHistory({
+      awaitingVerificationIds: uncountedRetirementRecords.map((r) => r.incomeEntryId),
       taxYear: currentYear,
       todayISO,
       companies: companies.map((c) => ({ id: c.id, companyType: c.companyType })),
@@ -1100,13 +1095,14 @@ export default function Mileage() {
 
       {uncountedRetirementNote && (
         <p role="note" data-testid="uncounted-retirement-note" className="rounded-md border border-border bg-muted/40 p-3 text-xs text-muted-foreground break-words">
-          {uncountedRetirementNote} <Link to="/link-review" className="font-medium text-primary underline-offset-2 hover:underline">Review linked records</Link>
+          {uncountedRetirementNote} Until then it is held against your contribution limits below, so remaining room is not overstated. <Link to="/link-review" className="font-medium text-primary underline-offset-2 hover:underline">Review linked records</Link>
         </p>
       )}
 
       <RetirementPlanner
         room={retirementRoom}
         history={retirementHistory}
+        unresolved={uncountedRetirementRecords}
         companyName={(companyId) => companyId ? companies.find((company) => company.id === companyId)?.name || null : null}
         hasPlannerAccess={hasPlannerAccess && canFeature("projectedContributionCapacity")}
         hasEmployerOpportunityAccess={canFeature("employerContributionOpportunity")}

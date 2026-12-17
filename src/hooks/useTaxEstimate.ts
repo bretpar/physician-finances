@@ -2242,7 +2242,9 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     recordSelection: (scopedBaseInputs?.selection ?? null) as RecordSelectionByScope | null,
     mergeLineageFindings: scopedTaxData?.mergeLineageFindings ?? [],
     /** Display only: recorded retirement money left out by the merge selection (never added anywhere). */
-    uncountedRetirementRecords: scopedTaxData?.uncountedRetirementRecords ?? NO_UNCOUNTED_RETIREMENT,
+    // Only once every input has loaded: before merge confirmations arrive,
+    // confirmed payments would briefly look unverified.
+    uncountedRetirementRecords: isLoading || inputsFailed ? NO_UNCOUNTED_RETIREMENT : scopedTaxData?.uncountedRetirementRecords ?? NO_UNCOUNTED_RETIREMENT,
     /** Display only: employee retirement money recorded outside paychecks, by company. */
     standaloneEmployeeRetirement: {
       actual: ((scopedBaseInputs?.actualOnlyTaxInputs as any)?.standaloneEmployeeRetirementRows ?? NO_SE_EMPLOYER_ROWS) as SelfEmployedEmployerRetirementRow[],

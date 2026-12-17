@@ -10,6 +10,7 @@
  */
 import { normalizeFilingType } from "@/lib/filingTypes";
 import { computeRetirementHeadline, type RetirementRoomView } from "@/lib/retirementRoomView";
+import { AWAITING_VERIFICATION_NOTE } from "@/lib/retirementUnresolved";
 
 export type PlannerCategory = "employee" | "w2_employer" | "self_employed_employer" | "ira";
 
@@ -35,6 +36,8 @@ export interface PlannerHistoryRow {
   editableId?: string;
   /** Display-only review note; never reclassifies the saved record. */
   reviewNote?: string;
+  /** Recorded, but on a payment whose merge is not confirmed: kept out of "contributed". */
+  awaitingVerification?: boolean;
 }
 
 export interface PlannerPaycheckRecord {
@@ -88,10 +91,13 @@ export function buildPlannerHistory(args: {
   scheduledPaychecks: PlannerScheduledPaycheck[];
   standalone: PlannerStandaloneRecord[];
   ambiguousIds?: Iterable<string>;
+  /** Paycheck record ids from `findUncountedRetirementRecords`. */
+  awaitingVerificationIds?: Iterable<string>;
 }): PlannerHistoryRow[] {
   const typeOf = new Map(args.companies.map((c) => [c.id, c.companyType ?? null]));
   const selfEmployed = (cid: string | null) => !!cid && isSelfEmployedCompanyType(typeOf.get(cid));
   const ambiguous = new Set(args.ambiguousIds ?? []);
+  const awaiting = new Set(args.awaitingVerificationIds ?? []);
   const year = String(args.taxYear);
   const rows: PlannerHistoryRow[] = [];
   const employerCategory = (cid: string | null): PlannerCategory =>
@@ -101,8 +107,9 @@ export function buildPlannerHistory(args: {
     if (String(p.date || "").slice(0, 4) !== year) continue;
     const scheduled = String(p.date || "") > args.todayISO;
     const dup = ambiguous.has(p.id);
-    if (p.employee > 0) rows.push({ key: `${p.id}:employee`, recordId: p.id, category: "employee", companyId: p.companyId, date: p.date, funding: "Employee", source: "Paycheck", amount: p.employee, scheduled, possibleDuplicate: dup });
-    if (p.employer > 0) rows.push({ key: `${p.id}:employer`, recordId: p.id, category: employerCategory(p.companyId), companyId: p.companyId, date: p.date, funding: "Employer", source: "Paycheck", amount: p.employer, scheduled, possibleDuplicate: dup });
+    const pending = awaiting.has(p.id) ? { awaitingVerification: true, reviewNote: AWAITING_VERIFICATION_NOTE } : {};
+    if (p.employee > 0) rows.push({ key: `${p.id}:employee`, recordId: p.id, category: "employee", companyId: p.companyId, date: p.date, funding: "Employee", source: "Paycheck", amount: p.employee, scheduled, possibleDuplicate: dup, ...pending });
+    if (p.employer > 0) rows.push({ key: `${p.id}:employer`, recordId: p.id, category: employerCategory(p.companyId), companyId: p.companyId, date: p.date, funding: "Employer", source: "Paycheck", amount: p.employer, scheduled, possibleDuplicate: dup, ...pending });
   }
   for (const p of args.scheduledPaychecks) {
     if (p.employee > 0) rows.push({ key: `${p.key}:employee`, recordId: p.key, category: "employee", companyId: p.companyId, date: p.date, funding: "Employee", source: "Planner", amount: p.employee, scheduled: true, possibleDuplicate: false });
@@ -130,8 +137,14 @@ export function buildPlannerHistory(args: {
   return rows.sort((a, b) => String(a.date ?? "9999").localeCompare(String(b.date ?? "9999")));
 }
 
+/** Counted money only: rows awaiting verification are reported by `sumAwaiting`. */
 export function sumRows(rows: PlannerHistoryRow[], scheduled: boolean): number {
-  return rows.filter((r) => r.scheduled === scheduled).reduce((s, r) => s + r.amount, 0);
+  return rows.filter((r) => r.scheduled === scheduled && !r.awaitingVerification).reduce((s, r) => s + r.amount, 0);
+}
+
+/** Recorded rows on an unconfirmed merged payment. */
+export function sumAwaiting(rows: PlannerHistoryRow[]): number {
+  return rows.filter((r) => r.awaitingVerification).reduce((s, r) => s + r.amount, 0);
 }
 
 /** Group by company id (null = unassigned), preserving first-seen order. */
