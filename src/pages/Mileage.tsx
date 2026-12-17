@@ -75,6 +75,9 @@ import { describeUncountedRetirement } from "@/lib/taxRecordSelection";
 import { aggregatePlannedBusinessExpenses } from "@/lib/plannedBusinessExpenses";
 import { readPartnershipPlanTerms } from "@/lib/partnershipPlanTerms";
 import { RetirementPlanner } from "@/components/retirement/RetirementPlanner";
+import { RetirementPlannerStatus } from "@/components/retirement/RetirementPlannerStatus";
+import { createRetirementDisplayGate, resolveRetirementReadiness, retirementDisplayKey, retirementInputState, RETIREMENT_LOADING_MESSAGE } from "@/lib/retirementReadiness";
+import { useAuth } from "@/contexts/AuthContext";
 import { buildPlannerHistory } from "@/lib/retirementPlannerView";
 import { reserveUnresolvedForCapacity } from "@/lib/retirementUnresolved";
 import { cn } from "@/lib/utils";
@@ -135,7 +138,12 @@ const emptyContribForm: ContribForm = {
   notes: "",
 };
 
+// Settled retirement figures, kept per account, year and income scope.
+const retirementDisplayGate = createRetirementDisplayGate<{ room: any; history: any; unresolved: any; note: string | null }>();
+const retirementCardGate = createRetirementDisplayGate<{ empty: boolean; amount: string; summary: string }>();
+
 export default function Mileage() {
+  const { user } = useAuth();
   const now = new Date();
   const { data: taxSettings } = useTaxSettings();
   const isW2Only = deriveUserTypeFromIncomeStreams(taxSettings?.householdIncomeStreams) === "W2_ONLY";
@@ -151,7 +159,7 @@ export default function Mileage() {
 
   const updateTaxSettings = useUpdateTaxSettings();
   const hsaEnabled = !!taxSettings?.hsaEnabled;
-  const { estimate, taxMode, actualDebug, forecastDebug, taxYearContext, reconciledYtdSummariesForecast: reconciledYtd, canonicalInputs, inputsFailed: estimateInputsFailed, uncountedRetirementRecords } = useTaxEstimate();
+  const { estimate, taxMode, actualDebug, forecastDebug, taxYearContext, reconciledYtdSummariesForecast: reconciledYtd, canonicalInputs, inputsFailed: estimateInputsFailed, isLoading: estimateInputsLoading, inputsRefreshing: estimateInputsRefreshing, retryInputs: retryEstimateInputs, uncountedRetirementRecords } = useTaxEstimate();
   // Savings are liability comparisons on the estimate's own inputs for the
   // selected year and income scope; null until those inputs have loaded.
   const savingsAnalysis = useMemo(() => {
@@ -243,7 +251,8 @@ export default function Mileage() {
   };
 
   // ─── Retirement state ─────────────────────────
-  const { data: contributions, isLoading: contribLoading } = useRetirementContributions();
+  const contributionsQuery = useRetirementContributions();
+  const { data: contributions, isLoading: contribLoading } = contributionsQuery;
   const addContrib = useAddRetirementContribution();
   const updateContrib = useUpdateRetirementContribution();
   const deleteContrib = useDeleteRetirementContribution();
@@ -262,7 +271,8 @@ export default function Mileage() {
   const { data: hsaContributions = [] } = useHsaContributions(selectedYear);
 
   // ─── Income-linked retirement data ────────────
-  const { data: incomeEntries } = useIncomeEntries();
+  const incomeEntriesQuery = useIncomeEntries();
+  const { data: incomeEntries } = incomeEntriesQuery;
   const { data: transactions = [] } = useTransactions();
   // Retirement, HSA and home office all describe the selected financial year.
   const currentYear = selectedYear;
@@ -354,10 +364,14 @@ export default function Mileage() {
   // capacity is calculated per company because eligible compensation differs.
   const { can: canFeature } = useFeatureAccess();
   const hasPlannerAccess = canFeature("scenarioPlanner");
-  const { data: plannerStreams } = useProjectedStreams();
-  const { data: plannerBonuses } = useProjectedBonuses();
-  const { data: plannerOverrides } = useStreamOverrides();
-  const { data: plannerConversions } = usePlannerConversionsFull();
+  const plannerStreamsQuery = useProjectedStreams();
+  const plannerBonusesQuery = useProjectedBonuses();
+  const plannerOverridesQuery = useStreamOverrides();
+  const plannerConversionsQuery = usePlannerConversionsFull();
+  const { data: plannerStreams } = plannerStreamsQuery;
+  const { data: plannerBonuses } = plannerBonusesQuery;
+  const { data: plannerOverrides } = plannerOverridesQuery;
+  const { data: plannerConversions } = plannerConversionsQuery;
 
   const plannerOccurrences = useMemo(() => {
     if (!hasPlannerAccess || !plannerStreams) return [];
@@ -1087,22 +1101,47 @@ export default function Mileage() {
 
   const retirementIsEmpty = (contributions?.length || 0) === 0 && paycheckLinked.entries.length === 0;
 
+  // Nothing below is shown until every input it is built from has loaded:
+  // the tax estimate's inputs (verification of merged payments included),
+  // standalone contributions, recorded paychecks and the Planner schedule.
+  const retirementInputQueries = [contributionsQuery, incomeEntriesQuery, plannerStreamsQuery, plannerBonusesQuery, plannerOverridesQuery, plannerConversionsQuery];
+  const retirementReadiness = resolveRetirementReadiness([
+    { isLoading: estimateInputsLoading, isError: estimateInputsFailed, isFetching: estimateInputsRefreshing },
+    ...retirementInputQueries.map(retirementInputState),
+  ]);
+  const retryRetirementInputs = () => {
+    retryEstimateInputs();
+    for (const q of retirementInputQueries) if (q.isError) void q.refetch();
+  };
+  const retirementDisplay = retirementDisplayGate(
+    retirementDisplayKey(user?.id, currentYear, taxMode),
+    {
+      room: retirementRoom, history: retirementHistory, unresolved: uncountedRetirementRecords, note: uncountedRetirementNote,
+    },
+    retirementReadiness,
+  );
+  const retirementShown = retirementDisplay.status === "ready" ? retirementDisplay.value : null;
+
   const retirementContent = (
     <div className="space-y-3">
       <Button onClick={() => { resetContribForm(); setShowContribForm(true); }} className="gap-2 w-full sm:w-auto min-h-[44px]">
         <Plus className="h-4 w-4" /> Add Contribution
       </Button>
 
-      {uncountedRetirementNote && (
+      {retirementDisplay.status === "failed" && <RetirementPlannerStatus status="failed" onRetry={retryRetirementInputs} />}
+      {retirementDisplay.status === "loading" && <RetirementPlannerStatus status="loading" />}
+      {retirementDisplay.status === "ready" && retirementDisplay.refreshing && <RetirementPlannerStatus status="refreshing" />}
+
+      {retirementShown?.note && (
         <p role="note" data-testid="uncounted-retirement-note" className="rounded-md border border-border bg-muted/40 p-3 text-xs text-muted-foreground break-words">
-          {uncountedRetirementNote} Until then it is held against your contribution limits below, so remaining room is not overstated. <Link to="/link-review" className="font-medium text-primary underline-offset-2 hover:underline">Review linked records</Link>
+          {retirementShown.note} Until then it is held against your contribution limits below, so remaining room is not overstated. <Link to="/link-review" className="font-medium text-primary underline-offset-2 hover:underline">Review linked records</Link>
         </p>
       )}
 
-      <RetirementPlanner
-        room={retirementRoom}
-        history={retirementHistory}
-        unresolved={uncountedRetirementRecords}
+      {retirementShown && <RetirementPlanner
+        room={retirementShown.room}
+        history={retirementShown.history}
+        unresolved={retirementShown.unresolved}
         companyName={(companyId) => companyId ? companies.find((company) => company.id === companyId)?.name || null : null}
         hasPlannerAccess={hasPlannerAccess && canFeature("projectedContributionCapacity")}
         hasEmployerOpportunityAccess={canFeature("employerContributionOpportunity")}
@@ -1110,7 +1149,7 @@ export default function Mileage() {
         onEditContribution={(id) => { const c = contributions?.find((x) => x.id === id); if (c) startEditContrib(c); }}
         onDeleteContribution={setContribDeleteId}
         companySettings={(companyId) => { const c = companies.find((x) => x.id === companyId); return { formulaSaved: !!readEmployerContributionFormula(c?.advancedFieldVisibility), partnershipTerms: readPartnershipPlanTerms(c?.advancedFieldVisibility) }; }}
-      />
+      />}
 
 
 
@@ -1369,6 +1408,19 @@ export default function Mileage() {
   const retirementSummaryText = retirementSummary.employerTotal > 0
     ? `${fmt(retirementContributionTotal)} contributed · ${fmt(retirementSummary.employerTotal)} employer-funded`
     : "From contributions tracked this year";
+  // The collapsed card shows no amount until the planner's inputs have loaded.
+  const retirementCardState = retirementCardGate(
+    retirementDisplayKey(user?.id, currentYear, taxMode),
+    { empty: retirementCardEmpty, amount: fmt(retirementPersonalDeduction), summary: retirementSummaryText },
+    retirementReadiness,
+  );
+  const retirementCard = retirementCardState.status === "ready"
+    ? {
+        empty: retirementCardState.value.empty,
+        amount: retirementCardState.value.empty ? undefined : retirementCardState.value.amount,
+        summary: retirementCardState.value.empty ? "No contributions yet" : retirementCardState.value.summary,
+      }
+    : { empty: false, amount: undefined, summary: retirementCardState.status === "failed" ? "Unavailable — some records could not be loaded" : RETIREMENT_LOADING_MESSAGE };
   const hsaSummaryText = hsaSummary.employer > 0
     ? `${fmt(hsaContributionTotal)} contributed · ${fmt(hsaSummary.employer)} employer-funded`
     : "From contributions tracked this year";
@@ -1395,10 +1447,10 @@ export default function Mileage() {
     ...(!showPersonalSection && showRetirement ? [{
       value: "retirement", label: "Business Retirement", icon: PiggyBank,
       description: "Solo 401(k), SEP and similar contributions lower your taxable income.",
-      status: (retirementCardEmpty ? "not_configured" : "configured") as OpportunityStatus,
-      actionLabel: (retirementCardEmpty ? "Add" : "Edit") as OpportunityActionLabel,
-      amount: retirementCardEmpty ? undefined : fmt(retirementPersonalDeduction),
-      summary: retirementCardEmpty ? "No contributions yet" : retirementSummaryText,
+      status: (retirementCard.empty ? "not_configured" : "configured") as OpportunityStatus,
+      actionLabel: (retirementCard.empty ? "Add" : "Edit") as OpportunityActionLabel,
+      amount: retirementCard.amount,
+      summary: retirementCard.summary,
       content: retirementContent,
     }] : []),
     ...(!showPersonalSection && showHsa ? [{
@@ -1447,10 +1499,10 @@ export default function Mileage() {
         ...(showRetirement ? [{
           value: "retirement", label: "Retirement", icon: PiggyBank,
           description: "Pre-tax retirement contributions reduce your taxable income.",
-          status: (retirementCardEmpty ? "not_configured" : "configured") as OpportunityStatus,
-          actionLabel: (retirementCardEmpty ? "Add" : "Edit") as OpportunityActionLabel,
-          amount: retirementCardEmpty ? undefined : fmt(retirementPersonalDeduction),
-          summary: retirementCardEmpty ? "No contributions yet" : retirementSummaryText,
+          status: (retirementCard.empty ? "not_configured" : "configured") as OpportunityStatus,
+          actionLabel: (retirementCard.empty ? "Add" : "Edit") as OpportunityActionLabel,
+          amount: retirementCard.amount,
+          summary: retirementCard.summary,
           content: retirementContent,
         }] : []),
         ...(showHsa ? [{
