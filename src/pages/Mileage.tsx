@@ -7,10 +7,13 @@ import { useLocation } from "react-router-dom";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import {
   ActiveStrategyRow,
+  SavingsAmount,
   type OpportunityActionLabel,
   type OpportunityStatus,
 } from "@/components/tax-savings/OpportunityCard";
 import { ItemizedDeductionsCard } from "@/components/tax-savings/ItemizedDeductionsCard";
+import { DeductionComparison } from "@/components/tax-savings/DeductionComparison";
+import { analyzeTaxSavings, resolveTaxSavingsInput, type SavingsFigure } from "@/lib/taxSavingsLiability";
 import {
   DEDUCTION_INSIGHTS,
   DeductionInsightPanel,
@@ -146,7 +149,14 @@ export default function Mileage() {
 
   const updateTaxSettings = useUpdateTaxSettings();
   const hsaEnabled = !!taxSettings?.hsaEnabled;
-  const { estimate, taxMode, actualDebug, forecastDebug, taxYearContext, reconciledYtdSummariesForecast: reconciledYtd } = useTaxEstimate();
+  const { estimate, taxMode, actualDebug, forecastDebug, taxYearContext, reconciledYtdSummariesForecast: reconciledYtd, canonicalInputs, inputsFailed: estimateInputsFailed } = useTaxEstimate();
+  // Savings are liability comparisons on the estimate's own inputs for the
+  // selected year and income scope; null until those inputs have loaded.
+  const savingsAnalysis = useMemo(() => {
+    const input = resolveTaxSavingsInput(canonicalInputs, taxMode, taxYearContext?.position);
+    return input ? analyzeTaxSavings(input) : null;
+  }, [canonicalInputs, taxMode, taxYearContext?.position]);
+  const savingsState = savingsAnalysis ? "ready" as const : estimateInputsFailed ? "unavailable" as const : "loading" as const;
   const [studentLoanInterestInput, setStudentLoanInterestInput] = useState("");
   // Keeps the expanded category's title + primary action in view after expanding.
   const itemRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -822,8 +832,6 @@ export default function Mileage() {
     comingSoon?: boolean;
     /** Pre-formatted deduction amount retained for strategy-specific content. */
     amount?: string;
-    /** Raw amount used only for the display-only summary card totals. */
-    deductionValue?: number;
   }
 
 
@@ -1348,15 +1356,6 @@ export default function Mileage() {
     ? `${fmt(hsaContributionTotal)} contributed · ${fmt(hsaSummary.employer)} employer-funded`
     : "From contributions tracked this year";
 
-  // ─── Itemized deductions / SALT (developer MVP) ───
-  // The engine already resolves standard vs itemized; the extra deduction
-  // gained by itemizing is what belongs in the Tax Savings totals.
-  const itemizedEnabled = !!(taxSettings as any)?.itemizedDeductionsEnabled;
-  const itemizedDeductionBenefit = itemizedEnabled && estimate?.deductionType === "itemized"
-    ? Math.max(0, Number(estimate.deductionApplied || 0) - Number(estimate.standardDeduction || 0))
-    : 0;
-
-
   const businessItems: CategoryItem[] = [
     ...(showMileage ? [{
       value: "mileage", label: "Mileage", icon: Car,
@@ -1364,7 +1363,6 @@ export default function Mileage() {
       status: (ytdTotalMiles > 0 ? "configured" : "not_configured") as OpportunityStatus,
       actionLabel: (ytdTotalMiles > 0 ? "Edit" : "Add") as OpportunityActionLabel,
       amount: ytdTotalMiles > 0 ? fmt(ytdDeduction) : undefined,
-      deductionValue: ytdTotalMiles > 0 ? ytdDeduction : 0,
       summary: `${ytdTotalMiles.toLocaleString()} miles year to date`,
       content: mileageContent,
     }] : []),
@@ -1374,7 +1372,6 @@ export default function Mileage() {
       status: (homeOfficeIsEmpty ? "not_configured" : "configured") as OpportunityStatus,
       actionLabel: (homeOfficeIsEmpty ? "Set Up" : "Edit") as OpportunityActionLabel,
       amount: homeOfficeIsEmpty ? undefined : fmt(homeOfficeAllowedTotal),
-      deductionValue: homeOfficeIsEmpty ? 0 : homeOfficeAllowedTotal,
       summary: homeOfficeIsEmpty ? "Not set up yet" : undefined,
       content: homeOfficeContent,
     }] : []),
@@ -1384,7 +1381,6 @@ export default function Mileage() {
       status: (retirementCardEmpty ? "not_configured" : "configured") as OpportunityStatus,
       actionLabel: (retirementCardEmpty ? "Add" : "Edit") as OpportunityActionLabel,
       amount: retirementCardEmpty ? undefined : fmt(retirementPersonalDeduction),
-      deductionValue: retirementCardEmpty ? 0 : retirementPersonalDeduction,
       summary: retirementCardEmpty ? "No contributions yet" : retirementSummaryText,
       content: retirementContent,
     }] : []),
@@ -1394,7 +1390,6 @@ export default function Mileage() {
       status: (hsaEnabled ? "configured" : "not_configured") as OpportunityStatus,
       actionLabel: (hsaEnabled ? "Edit" : "Enable") as OpportunityActionLabel,
       amount: hsaEnabled ? fmt(hsaPersonalDeduction) : undefined,
-      deductionValue: hsaEnabled ? hsaPersonalDeduction : 0,
       summary: hsaEnabled ? hsaSummaryText : "Tracking not enabled",
       content: hsaContent,
     }] : []),
@@ -1406,6 +1401,30 @@ export default function Mileage() {
     },
   ];
 
+  const standardItemizedItem: CategoryItem = {
+    // Always shown: the standard deduction applies to every household,
+    // whether or not itemized deductions have been entered.
+    value: "salt", label: "Standard & Itemized Deductions", icon: Info,
+    description: "Your tax estimate applies the larger of the standard deduction and your itemized deductions (state and local taxes, mortgage interest).",
+    status: "configured" as OpportunityStatus,
+    actionLabel: "Edit" as OpportunityActionLabel,
+    summary: savingsAnalysis
+      ? savingsAnalysis.deduction.type === "itemized"
+        ? "Itemized deductions are applied"
+        : "Standard deduction is applied"
+      : undefined,
+    content: (
+      <div className="space-y-5">
+        <DeductionComparison
+          deduction={savingsAnalysis?.deduction ?? null}
+          state={savingsState}
+          itemizedAvailable={canFeature("itemizedDeductions")}
+        />
+        {canFeature("itemizedDeductions") && <ItemizedDeductionsCard />}
+      </div>
+    ),
+  };
+
   const personalItems: CategoryItem[] = showPersonalSection
     ? [
         ...(showRetirement ? [{
@@ -1414,7 +1433,6 @@ export default function Mileage() {
           status: (retirementCardEmpty ? "not_configured" : "configured") as OpportunityStatus,
           actionLabel: (retirementCardEmpty ? "Add" : "Edit") as OpportunityActionLabel,
           amount: retirementCardEmpty ? undefined : fmt(retirementPersonalDeduction),
-          deductionValue: retirementCardEmpty ? 0 : retirementPersonalDeduction,
           summary: retirementCardEmpty ? "No contributions yet" : retirementSummaryText,
           content: retirementContent,
         }] : []),
@@ -1424,7 +1442,6 @@ export default function Mileage() {
           status: (hsaEnabled ? "configured" : "not_configured") as OpportunityStatus,
           actionLabel: (hsaEnabled ? "Edit" : "Enable") as OpportunityActionLabel,
           amount: hsaEnabled ? fmt(hsaPersonalDeduction) : undefined,
-          deductionValue: hsaEnabled ? hsaPersonalDeduction : 0,
           summary: hsaEnabled ? hsaSummaryText : "Tracking not enabled",
           content: hsaContent,
         }] : []),
@@ -1434,7 +1451,6 @@ export default function Mileage() {
           status: (savedStudentLoanInterest > 0 ? "configured" : "not_configured") as OpportunityStatus,
           actionLabel: (savedStudentLoanInterest > 0 ? "Edit" : "Add") as OpportunityActionLabel,
           amount: savedStudentLoanInterest > 0 ? fmt(studentLoanDeductionAmount) : undefined,
-          deductionValue: savedStudentLoanInterest > 0 ? studentLoanDeductionAmount : 0,
           summary: savedStudentLoanInterest > 0
             ? `${fmt(savedStudentLoanInterest)} interest entered`
             : "No interest entered",
@@ -1450,27 +1466,7 @@ export default function Mileage() {
               description: "Itemized deduction for qualified home mortgage interest.",
               status: "not_available" as OpportunityStatus, summary: "Coming soon", comingSoon: true,
             }]),
-        canFeature("itemizedDeductions")
-
-          ? {
-              value: "salt", label: "Itemized Deductions (SALT)", icon: Info,
-              description: "Property, state income or sales, and personal property taxes — capped and compared to your standard deduction.",
-              status: (itemizedEnabled ? "configured" : "not_configured") as OpportunityStatus,
-              actionLabel: (itemizedEnabled ? "Edit" : "Set Up") as OpportunityActionLabel,
-              amount: itemizedEnabled ? fmt(itemizedDeductionBenefit) : undefined,
-              deductionValue: itemizedEnabled ? itemizedDeductionBenefit : 0,
-              summary: itemizedEnabled
-                ? itemizedDeductionBenefit > 0
-                  ? "Itemizing beats your standard deduction"
-                  : "Standard deduction is currently larger"
-                : "Not set up yet",
-              content: <ItemizedDeductionsCard />,
-            }
-          : {
-              value: "salt", label: "State & Local Taxes (SALT)", icon: Info,
-              description: "Itemized deduction for state, local and property taxes paid.",
-              status: "not_available" as OpportunityStatus, summary: "Coming soon", comingSoon: true,
-            },
+        standardItemizedItem,
         {
           value: "charitable", label: "Charitable Giving", icon: HeartPulse,
           description: "Itemized deduction for donations to qualified charities.",
@@ -1482,16 +1478,22 @@ export default function Mileage() {
           status: "not_available" as OpportunityStatus, summary: "Coming soon", comingSoon: true,
         },
       ]
-    : [];
+    : [standardItemizedItem];
 
   // ─── Summary card (display only — reuses amounts already shown on cards) ───
   const configuredItems = [...businessItems, ...personalItems].filter(
     (i) => !i.comingSoon && i.status === "configured",
   );
-  const totalEstimatedDeductions = configuredItems.reduce((s, i) => s + Number(i.deductionValue || 0), 0);
-  const marginalRatePct = Number(estimate?.marginalRate || 0);
-  const estimatedTaxSavings = totalEstimatedDeductions * (marginalRatePct / 100);
-  const activeStrategyCount = configuredItems.length;
+  // The standard deduction is a baseline, not a strategy the household chose.
+  const activeStrategyCount = configuredItems.filter(
+    (i) => i.value !== "salt" || savingsAnalysis?.deduction.type === "itemized",
+  ).length;
+  // Deductible amount and tax saved per card, straight from the comparison.
+  const figureFor = (value: string): SavingsFigure | null => {
+    if (!savingsAnalysis) return null;
+    if (value === "salt") return savingsAnalysis.deduction.applied;
+    return (savingsAnalysis.strategies as Record<string, SavingsFigure>)[value] ?? null;
+  };
 
   const activeBusinessItems = businessItems.filter((i) => !i.comingSoon && i.status === "configured");
   const activePersonalItems = personalItems.filter((i) => !i.comingSoon && i.status === "configured");
@@ -1529,17 +1531,16 @@ export default function Mileage() {
         className="overflow-hidden rounded-lg border border-border bg-card"
       >
         {items.map((item) => {
-          const deductionAmount = Number(item.deductionValue || 0);
-          const strategyTaxSavings = deductionAmount * (marginalRatePct / 100);
+          const figure = figureFor(item.value);
           return (
             <ActiveStrategyRow
               key={item.value}
               value={item.value}
               icon={item.icon}
               label={item.label}
-              taxSavings={strategyTaxSavings}
-              deductionAmount={deductionAmount}
-              marginalRatePct={marginalRatePct}
+              taxSavings={figure?.savings ?? null}
+              deductionAmount={figure?.deductible ?? null}
+              figureState={savingsState}
               description={item.value === "retirement" ? undefined : item.description}
               summary={item.value === "retirement" ? undefined : item.summary}
               isOpen={activeTab === item.value}
@@ -1579,10 +1580,38 @@ export default function Mileage() {
       <Card>
         <CardContent className="p-4 sm:p-5">
           <div className="space-y-1">
-            <p className="text-[11px] uppercase text-muted-foreground">Estimated Annual Tax Savings</p>
-            <p className="text-3xl font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">{fmtWhole(estimatedTaxSavings)}</p>
-            <p className="text-xs text-muted-foreground" data-testid="tax-savings-method">
-              Approximation: {fmtWhole(totalEstimatedDeductions)} of deductions × your {marginalRatePct.toFixed(0)}% marginal rate on ordinary income
+            <p className="text-[11px] uppercase text-muted-foreground">Total Estimated Annual Tax Savings</p>
+            <p
+              className={savingsAnalysis
+                ? "text-3xl font-bold text-emerald-600 dark:text-emerald-400 tabular-nums"
+                : "text-xl font-medium text-muted-foreground"}
+              data-testid="tax-savings-total"
+              role={savingsAnalysis ? undefined : "status"}
+            >
+              {savingsAnalysis
+                ? fmtWhole(savingsAnalysis.headline.total)
+                : savingsState === "unavailable" ? "Unavailable" : "Calculating…"}
+            </p>
+            {savingsState === "unavailable" && (
+              <p className="text-xs text-muted-foreground">Your saved tax information could not be loaded, so no savings figure is shown.</p>
+            )}
+            <div className="grid grid-cols-1 gap-x-6 gap-y-2 pt-2 sm:grid-cols-2">
+              <SavingsAmount
+                label="Standard deduction baseline"
+                amount={savingsAnalysis?.headline.standardBaseline ?? null}
+                state={savingsState}
+                testId="tax-savings-baseline"
+              />
+              <SavingsAmount
+                label="Additional savings from active strategies"
+                amount={savingsAnalysis?.headline.activeStrategies ?? null}
+                state={savingsState}
+                emphasis="savings"
+                testId="tax-savings-active"
+              />
+            </div>
+            <p className="pt-1 text-xs text-muted-foreground" data-testid="tax-savings-method">
+              Estimated by comparing your household's federal tax with and without these deductions, before withholding, estimated payments and reserves. Individual strategy savings may not add exactly to the combined total because deductions and credits interact.
             </p>
             <p className="text-xs text-muted-foreground" data-testid="tax-savings-scope">Income scope: {incomeScopeLabel}</p>
             {activeStrategyCount > 0 && (

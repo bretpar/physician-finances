@@ -56,6 +56,7 @@ import {
 } from "@/lib/taxRecordSelection";
 
 export type RecordSelectionByScope = Partial<Record<"actualOnly" | "actualPlusPlanned", CanonicalRecordSelection>>;
+import type { TaxSavingsComponents } from "@/lib/taxSavingsLiability";
 import { getIncludedHomeOfficeByCompany, getIncludedHomeOfficeTotal } from "@/lib/homeOfficeDeduction";
 import { useYtdCatchupEntries, type YtdCatchupEntry } from "@/hooks/useYtdCatchup";
 import {
@@ -1287,7 +1288,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     const buildInput = (
       scope: typeof scopedTaxData.actualOnlyTaxInputs,
       incomeScope: "actualOnly" | "actualPlusPlanned",
-    ): Omit<UnifiedTaxInput, "includeProjectedIncome"> & { nonOperatingBusinessIncome: number; onboardingForecast: OnboardingForecastRow[]; payrollTaxReconciliation: AnnualPayrollTaxReconciliation; employeeDeferralExclusion: EmployeeDeferralExclusion; governmental457Exclusion: EmployeeDeferralExclusion; forecastIncomeAddOn: ReturnType<typeof remainingForecastIncome>; selfEmployedEmployerRetirementRows: SelfEmployedEmployerRetirementRow[] } => {
+    ): Omit<UnifiedTaxInput, "includeProjectedIncome"> & { nonOperatingBusinessIncome: number; onboardingForecast: OnboardingForecastRow[]; payrollTaxReconciliation: AnnualPayrollTaxReconciliation; employeeDeferralExclusion: EmployeeDeferralExclusion; governmental457Exclusion: EmployeeDeferralExclusion; forecastIncomeAddOn: ReturnType<typeof remainingForecastIncome>; selfEmployedEmployerRetirementRows: SelfEmployedEmployerRetirementRow[]; taxSavingsComponents: TaxSavingsComponents } => {
       const incomeEntriesClean = scope.incomeEntries;
       const { catchupBuckets, countedCatchups, catchupDeferrals, reconciledYtdSummaries: scopeYtdSummaries } = catchupsByScope[incomeScope];
       // W-2 year-to-date summaries at what is left after recorded paychecks in
@@ -1944,6 +1945,16 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           ...(canonicalBusiness.seEmployerRetirementRows ?? []),
           ...(standaloneRetirementRouting[incomeScope].selfEmployedEmployerRows ?? []),
         ],
+        // Display only (never read by the engine): the parts of the totals in
+        // this input that belong to one Tax Savings strategy, so a liability
+        // comparison can leave exactly that strategy out.
+        taxSavingsComponents: {
+          homeOffice: homeOfficeDeduction,
+          seEligibleHomeOffice: seEligibleHomeOfficeDeduction,
+          payrollHsaPersonal: personalHsaW2Pretax + cu.w2.hsa,
+          payrollHsaBusiness: canonicalBusiness.businessW2Hsa || 0,
+          payrollHsaProjected: projTotals.w2HsaContribution,
+        },
         ownerHealthcare,
         // Forecast: add active planned business receipts for state-tax-eligible
         // companies only (company toggle + application mode + filing type).

@@ -2643,6 +2643,8 @@ export function getProjectedTotals(
     section125Deductions: 0,
     healthInsuranceDeduction: 0,
     hsaContribution: 0,
+    /** Payroll HSA on W-2 paychecks: the part of hsaContribution inside preTaxDeductions. */
+    w2HsaContribution: 0,
     netIncome: 0,
     count: 0,
     w2Income: 0,
@@ -2704,6 +2706,7 @@ export function getProjectedTotals(
       acc.section125Deductions += Math.min(otherPreTax, fsa) + hsa + health;
       // Payroll HSA and designated health premiums are federal pre-tax too.
       acc.preTaxDeductions += hsa + health;
+      acc.w2HsaContribution += hsa;
     }
     // Self-employed health-insurance deduction is SE/business-only. W-2 payroll
     // premiums are never this deduction.

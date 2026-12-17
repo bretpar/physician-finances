@@ -29,6 +29,45 @@ const formatWholeDollars = (amount: number) => new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 0,
 }).format(amount);
 
+/** Why a figure is not shown: still calculating, or the saved tax data could not be loaded. */
+export type SavingsFigureState = "ready" | "loading" | "unavailable";
+
+/** A labelled dollar figure that never shows $0 in place of a figure that is not known yet. */
+export function SavingsAmount({
+  label,
+  amount,
+  state = "ready",
+  emphasis = "neutral",
+  className,
+  testId,
+}: {
+  label: string;
+  amount: number | null | undefined;
+  state?: SavingsFigureState;
+  emphasis?: "neutral" | "savings";
+  className?: string;
+  testId?: string;
+}) {
+  const known = state === "ready" && amount != null;
+  return (
+    <span className={cn("block min-w-0", className)} data-testid={testId}>
+      <span className="block text-[11px] leading-tight text-muted-foreground">{label}</span>
+      <span
+        className={cn(
+          "block text-sm font-semibold tabular-nums",
+          !known
+            ? "font-normal text-muted-foreground"
+            : emphasis === "savings"
+              ? "text-emerald-700 dark:text-emerald-400"
+              : "text-card-foreground",
+        )}
+      >
+        {known ? formatWholeDollars(amount) : state === "unavailable" ? "Unavailable" : "Calculating…"}
+      </span>
+    </span>
+  );
+}
+
 /** Shared compact row for an active Tax Savings strategy. */
 export function ActiveStrategyRow({
   value,
@@ -36,7 +75,7 @@ export function ActiveStrategyRow({
   label,
   taxSavings,
   deductionAmount,
-  marginalRatePct,
+  figureState = "ready",
   description,
   summary,
   isOpen,
@@ -47,9 +86,11 @@ export function ActiveStrategyRow({
   value: string;
   icon: LucideIcon;
   label: string;
-  taxSavings: number;
-  deductionAmount: number;
-  marginalRatePct: number;
+  /** Federal tax saved, from a with/without liability comparison. Null = not known. */
+  taxSavings: number | null;
+  /** Amount the tax estimate deducts. Null = not known. */
+  deductionAmount: number | null;
+  figureState?: SavingsFigureState;
   description?: string;
   summary?: string;
   isOpen: boolean;
@@ -63,22 +104,25 @@ export function ActiveStrategyRow({
       ref={itemRef}
       className="scroll-mt-4 border-b border-border px-3 last:border-b-0 data-[state=open]:bg-muted/20 sm:px-4"
     >
-      <AccordionTrigger className="min-h-[52px] gap-3 py-2 hover:no-underline [&>svg]:hidden">
+      <AccordionTrigger className="min-h-[52px] gap-3 py-2.5 hover:no-underline [&>svg]:hidden">
         <div className="flex min-w-0 flex-1 items-center gap-3 text-left">
-          <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1 truncate text-sm font-semibold text-card-foreground">{label}</span>
-          <span className="shrink-0 text-sm font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
-            {formatWholeDollars(taxSavings)}
-          </span>
+          <Icon className="h-4 w-4 shrink-0 self-start text-muted-foreground mt-0.5" />
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <span className="block truncate text-sm font-semibold text-card-foreground">{label}</span>
+            <span className="grid grid-cols-2 gap-3">
+              <SavingsAmount label="Deductible amount" amount={deductionAmount} state={figureState} testId={`strategy-deductible-${value}`} />
+              <SavingsAmount label="Estimated tax savings" amount={taxSavings} state={figureState} emphasis="savings" testId={`strategy-savings-${value}`} />
+            </span>
+          </div>
           <ChevronRight className={cn("h-4 w-4 shrink-0 text-muted-foreground transition-transform", isOpen && "rotate-90")} />
         </div>
       </AccordionTrigger>
       <AccordionContent className="pb-3">
         <div className="space-y-3 border-t border-border/70 pt-3">
-          <div className="flex items-end justify-between gap-3">
-            <div>
-              <p className="text-[11px] text-muted-foreground">Deduction amount</p>
-              <p className="text-lg font-bold tabular-nums text-card-foreground">{formatWholeDollars(deductionAmount)}</p>
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-1">
+              {description && <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>}
+              {summary && <p className="text-xs font-medium text-foreground/80">{summary}</p>}
             </div>
             <TooltipProvider>
               <Tooltip>
@@ -88,20 +132,12 @@ export function ActiveStrategyRow({
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent className="max-w-[280px] space-y-1.5 text-xs leading-relaxed">
-                  <p>An approximation: this deduction multiplied by your marginal tax rate on ordinary income.</p>
-                  <p className="font-semibold tabular-nums">
-                    {formatWholeDollars(deductionAmount)} × {marginalRatePct.toFixed(0)}% ≈ {formatWholeDollars(taxSavings)}
-                  </p>
+                  <p>Your household's estimated federal tax without this deduction, minus the tax with it.</p>
+                  <p>Tax brackets, the SALT limit, the business income deduction, investment and self-employment taxes and income-based credits are all recalculated, before withholding and payments.</p>
                 </TooltipContent>
               </Tooltip>
             </TooltipProvider>
           </div>
-          {(description || summary) && (
-            <div className="space-y-1">
-              {description && <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>}
-              {summary && <p className="text-xs font-medium text-foreground/80">{summary}</p>}
-            </div>
-          )}
           {supportingContent}
           <div>{children}</div>
         </div>
