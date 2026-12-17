@@ -180,6 +180,9 @@ export default function TaxBreakdown({ filterCompanyName }: Props) {
           {(data.additionalMedicareWageTax ?? 0) > 0 && (
             <SummaryRow label="Additional Medicare Tax on wages" value={fmt(data.additionalMedicareWageTax ?? 0)} />
           )}
+          {(data.niit ?? 0) > 0 && (
+            <SummaryRow label="Net investment income tax (3.8%)" value={fmt(data.niit ?? 0)} />
+          )}
           {hasState && <SummaryRow label="State tax" value={fmt(data.stateTax)} />}
           <div className="border-t border-border my-1" />
           <SummaryRow

@@ -194,6 +194,7 @@ describe("4. Tax Breakdown reads the engine's split and shows NIIT", () => {
 
   it("the summary renders the NIIT line and the hook no longer rebuilds the split", () => {
     expect(readFileSync("src/components/tax-breakdown/TaxSummary.tsx", "utf8")).toContain("Net investment income tax (3.8%)");
+    expect(readFileSync("src/components/tax-breakdown/TaxBreakdown.tsx", "utf8")).toContain("Net investment income tax (3.8%)");
     const hook = readFileSync("src/hooks/useTaxBreakdown.ts", "utf8");
     expect(hook).toContain("engineIncomeTaxSplit(estimate, ordBrackets)");
     expect(hook).not.toContain("federalTaxBeforeCredits - ordinaryBracketCalc.total");
