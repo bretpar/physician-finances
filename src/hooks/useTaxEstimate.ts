@@ -1954,6 +1954,15 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           payrollHsaPersonal: personalHsaW2Pretax + cu.w2.hsa,
           payrollHsaBusiness: canonicalBusiness.businessW2Hsa || 0,
           payrollHsaProjected: projTotals.w2HsaContribution,
+          // The same year, coverage and employer money the above-the-line cap
+          // above uses, so Tax Savings applies one eligibility rule.
+          hsaEligibility: {
+            taxYear: currentYear,
+            coverage: (rates.hsaCoverageType as "individual" | "family") || "individual",
+            catchUpEligible: !!rates.hsaAge55Catchup,
+            coveragePeriods: (rates as any).hsaCoveragePeriods ?? null,
+            employer: personalW2EmployerHsa + (canonicalBusiness.businessW2EmployerHsa || 0),
+          },
         },
         ownerHealthcare,
         // Forecast: add active planned business receipts for state-tax-eligible

@@ -125,6 +125,80 @@ describe("liability comparison per strategy", () => {
   });
 });
 
+describe("HSA eligibility and annual limit (2026 self-only limit $4,400)", () => {
+  // Single filer in the 22% bracket; payroll HSA is the part the estimate does not cap itself.
+  const rule = (extra: Record<string, unknown> = {}) => ({
+    taxYear: 2026, coverage: "individual" as const, catchUpEligible: false, coveragePeriods: null, employer: 0, ...extra,
+  });
+  const worker = (payroll: number, planned: number, eligibility: ReturnType<typeof rule> | null, more: Partial<TaxSavingsInput> = {}) => baseInput({
+    filingStatus: "single", personalIncome: 90_000, personalW2: 90_000,
+    personalPreTax: payroll, personalSection125: payroll,
+    projectedPreTax: planned, projectedSection125: planned,
+    taxSavingsComponents: {
+      homeOffice: 0, seEligibleHomeOffice: 0, payrollHsaPersonal: payroll, payrollHsaBusiness: 0,
+      payrollHsaProjected: planned, hsaEligibility: eligibility,
+    },
+    ...more,
+  });
+
+  it("$6,000 contribution against a $4,400 limit saves $968, not $1,320", () => {
+    expect(analyzeTaxSavings(worker(6_000, 0, null)).strategies.hsa.savings).toBeCloseTo(1_320, 2); // uncapped figure
+    const a = analyzeTaxSavings(worker(6_000, 0, rule()));
+    expect(a.strategies.hsa.deductible).toBe(4_400);
+    expect(a.strategies.hsa.savings).toBeCloseTo(968, 2);
+  });
+
+  it("a $1,000 contribution in a year with no eligible coverage saves $0, not $220", () => {
+    expect(analyzeTaxSavings(worker(1_000, 0, null)).strategies.hsa.savings).toBeCloseTo(220, 2);
+    const notEligible = rule({ coveragePeriods: [{ start: "2026-01-01", end: "2026-12-31", tier: "employee_only", hsaEligible: false }] });
+    const a = analyzeTaxSavings(worker(1_000, 0, notEligible));
+    expect(a.strategies.hsa).toEqual({ deductible: 0, savings: 0 });
+    expect(a.headline.activeStrategies).toBe(0);
+  });
+
+  it("$4,000 recorded + $2,000 planned against a $4,400 limit saves $968, not $1,320", () => {
+    const planned = { includeProjectedIncome: true };
+    expect(analyzeTaxSavings(worker(4_000, 2_000, null, planned)).strategies.hsa.savings).toBeCloseTo(1_320, 2);
+    const a = analyzeTaxSavings(worker(4_000, 2_000, rule(), planned));
+    expect(a.strategies.hsa.deductible).toBe(4_400);
+    expect(a.strategies.hsa.savings).toBeCloseTo(968, 2);
+    // Actual Only: the planned $2,000 is not counted, the recorded $4,000 is within the limit.
+    const actual = analyzeTaxSavings(worker(4_000, 2_000, rule()));
+    expect(actual.strategies.hsa.deductible).toBe(4_000);
+    expect(actual.strategies.hsa.savings).toBeCloseTo(880, 2);
+  });
+
+  it("the combined headline carries the same capped amount", () => {
+    expect(analyzeTaxSavings(worker(6_000, 0, rule())).headline.activeStrategies).toBeCloseTo(968, 2);
+    expect(analyzeTaxSavings(worker(4_000, 2_000, rule(), { includeProjectedIncome: true })).headline.activeStrategies).toBeCloseTo(968, 2);
+  });
+
+  it("payroll, employer and individual money share one limit, each dollar counted once", () => {
+    // $3,000 payroll + $1,000 employer leave $400 of room for a $2,000 individual contribution.
+    const a = analyzeTaxSavings(worker(3_000, 0, rule({ employer: 1_000 }), { personalNonW2HsaAboveLine: 2_000 }));
+    expect(a.strategies.hsa.deductible).toBe(3_400);
+    expect(a.strategies.hsa.savings).toBeCloseTo(3_400 * 0.22, 2);
+  });
+
+  it("contributions within the limit are unchanged", () => {
+    const a = analyzeTaxSavings(worker(3_000, 0, rule(), { personalNonW2HsaAboveLine: 1_000 }));
+    expect(a.strategies.hsa.deductible).toBe(4_000);
+    expect(a.strategies.hsa.savings).toBeCloseTo(880, 2);
+  });
+
+  it("the tax estimate itself is untouched: only the savings comparison stops at the limit", () => {
+    const input = worker(6_000, 0, rule());
+    expect(analyzeTaxSavings(input).liability).toBeCloseTo(liability(input), 2);
+    expect(liability(input)).toBeCloseTo(liability(worker(6_000, 0, null)), 2);
+  });
+
+  it("the estimate passes the eligibility rule it already uses for the above-the-line cap", () => {
+    const src = readFileSync("src/hooks/useTaxEstimate.ts", "utf8");
+    expect(src).toContain("hsaEligibility: {");
+    expect(src).toContain("employer: personalW2EmployerHsa + (canonicalBusiness.businessW2EmployerHsa || 0)");
+  });
+});
+
 describe("standard versus itemized deductions", () => {
   it("shows the standard deduction even when nothing is itemized", () => {
     const a = analyzeTaxSavings(household());

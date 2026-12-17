@@ -10,6 +10,8 @@
  */
 import { computeUnifiedTaxEstimate, type UnifiedTaxInput } from "@/lib/taxCalculationService";
 import { federalLiabilityOf } from "@/lib/investmentTaxRecommendation";
+import { computeHsaContributionSummary } from "@/lib/hsaComputation";
+import type { HsaCoverageType, HsaCoveragePeriod } from "@/lib/hsaLimits";
 
 export type TaxSavingsStrategy = "mileage" | "home-office" | "retirement" | "hsa" | "student-loan-interest";
 
@@ -24,6 +26,17 @@ export interface TaxSavingsComponents {
   payrollHsaPersonal: number;
   payrollHsaBusiness: number;
   payrollHsaProjected: number;
+  /**
+   * Year, coverage and employer HSA money that set the household's annual HSA
+   * limit. Absent = no eligibility information, amounts are taken as entered.
+   */
+  hsaEligibility?: {
+    taxYear: number;
+    coverage: HsaCoverageType;
+    catchUpEligible: boolean;
+    coveragePeriods?: HsaCoveragePeriod[] | null;
+    employer: number;
+  } | null;
 }
 
 export type TaxSavingsInput = UnifiedTaxInput & { taxSavingsComponents?: Partial<TaxSavingsComponents> | null };
@@ -79,6 +92,47 @@ export function resolveTaxSavingsInput(
     : { ...(canonicalInputs.actualOnlyTaxInputs as TaxSavingsInput), includeProjectedIncome: false };
 }
 
+/**
+ * HSA money that is a real tax benefit, by where the estimate deducts it.
+ * Recorded payroll, planned payroll (full-year view only), employer and
+ * above-the-line contributions go through the canonical HSA summary once, so
+ * the total never exceeds the household's annual limit: payroll fills the
+ * limit first, above-the-line money only the room payroll and employer leave.
+ */
+export function eligibleHsaParts(input: TaxSavingsInput): {
+  personalPayroll: number; businessPayroll: number; projectedPayroll: number; aboveLine: number; total: number;
+} {
+  const c = input.taxSavingsComponents ?? {};
+  const personal = Math.min(pos(c.payrollHsaPersonal), pos(input.personalPreTax));
+  const business = Math.min(pos(c.payrollHsaBusiness), pos(input.businessPreTax));
+  const projected = input.includeProjectedIncome ? Math.min(pos(c.payrollHsaProjected), pos(input.projectedPreTax)) : 0;
+  const aboveLine = pos(input.personalNonW2HsaAboveLine) + pos(input.businessNonW2HsaAboveLine);
+  const rule = c.hsaEligibility;
+  let payrollAllowed = personal + business + projected;
+  let aboveLineAllowed = aboveLine;
+  if (rule) {
+    const summary = computeHsaContributionSummary({
+      taxYear: rule.taxYear, coverage: rule.coverage, catchUpEligible: rule.catchUpEligible,
+      coveragePeriods: rule.coveragePeriods,
+      contributions: [
+        { amount: payrollAllowed, contribution_type: "employee_payroll" },
+        { amount: aboveLine, contribution_type: "individual" },
+        { amount: pos(rule.employer), contribution_type: "employer" },
+      ],
+    });
+    payrollAllowed = summary.deductiblePayroll;
+    aboveLineAllowed = summary.deductibleIndividual;
+  }
+  // Recorded payroll uses the limit before planned payroll does.
+  const personalPayroll = Math.min(personal, payrollAllowed);
+  const businessPayroll = Math.min(business, payrollAllowed - personalPayroll);
+  const projectedPayroll = Math.min(projected, payrollAllowed - personalPayroll - businessPayroll);
+  return {
+    personalPayroll, businessPayroll, projectedPayroll, aboveLine: aboveLineAllowed,
+    total: cents(personalPayroll + businessPayroll + projectedPayroll + aboveLineAllowed),
+  };
+}
+
 /** The same household with one strategy's deduction removed. */
 export function withoutStrategy(input: TaxSavingsInput, strategy: TaxSavingsStrategy): TaxSavingsInput {
   const c = input.taxSavingsComponents ?? {};
@@ -112,19 +166,21 @@ export function withoutStrategy(input: TaxSavingsInput, strategy: TaxSavingsStra
         projectedSeRetirement: 0,
       };
     case "hsa": {
-      const personal = Math.min(pos(c.payrollHsaPersonal), pos(input.personalPreTax));
-      const business = Math.min(pos(c.payrollHsaBusiness), pos(input.businessPreTax));
-      const projected = Math.min(pos(c.payrollHsaProjected), pos(input.projectedPreTax));
+      // Only the eligible part is removed: money over the limit, or contributed
+      // while not eligible, is not a saving and stays as the estimate has it.
+      const e = eligibleHsaParts(input);
+      const personalAboveLine = Math.min(pos(input.personalNonW2HsaAboveLine), e.aboveLine);
+      const businessAboveLine = Math.min(pos(input.businessNonW2HsaAboveLine), e.aboveLine - personalAboveLine);
       return {
         ...input,
-        personalNonW2HsaAboveLine: 0,
-        businessNonW2HsaAboveLine: 0,
-        personalPreTax: input.personalPreTax - personal,
-        personalSection125: Math.max(0, pos(input.personalSection125) - personal),
-        businessPreTax: input.businessPreTax - business,
-        businessSection125: Math.max(0, pos(input.businessSection125) - business),
-        projectedPreTax: input.projectedPreTax - projected,
-        projectedSection125: Math.max(0, pos(input.projectedSection125) - projected),
+        personalNonW2HsaAboveLine: pos(input.personalNonW2HsaAboveLine) - personalAboveLine,
+        businessNonW2HsaAboveLine: pos(input.businessNonW2HsaAboveLine) - businessAboveLine,
+        personalPreTax: input.personalPreTax - e.personalPayroll,
+        personalSection125: Math.max(0, pos(input.personalSection125) - e.personalPayroll),
+        businessPreTax: input.businessPreTax - e.businessPayroll,
+        businessSection125: Math.max(0, pos(input.businessSection125) - e.businessPayroll),
+        projectedPreTax: input.projectedPreTax - e.projectedPayroll,
+        projectedSection125: Math.max(0, pos(input.projectedSection125) - e.projectedPayroll),
       };
     }
     case "student-loan-interest":
@@ -154,14 +210,12 @@ export function analyzeTaxSavings(input: TaxSavingsInput): TaxSavingsAnalysis {
   };
   const current = run(input);
   const c = input.taxSavingsComponents ?? {};
-  const projected = input.includeProjectedIncome;
 
   const deductibleOf: Record<TaxSavingsStrategy, number> = {
     mileage: pos(input.mileageDeduction),
     "home-office": Math.min(pos(c.homeOffice), pos(input.businessExpenses)),
     retirement: pos(current.debug.retirementContributions),
-    hsa: pos(current.debug.nonW2HsaAboveLineDeduction) + pos(c.payrollHsaPersonal) + pos(c.payrollHsaBusiness)
-      + (projected ? pos(c.payrollHsaProjected) : 0),
+    hsa: eligibleHsaParts(input).total,
     "student-loan-interest": pos(current.estimate.studentLoanInterestDeduction),
   };
   const strategies = {} as Record<TaxSavingsStrategy, SavingsFigure>;
