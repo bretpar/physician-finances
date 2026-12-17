@@ -526,14 +526,16 @@ export function applyRepresentativePaycheck(
   // read by the rule the Planner's "Copy a previous paycheck" uses.
   const detail = readPayrollDetail(previousPaycheckPlanSource(paycheck as any, pos(f.retirement_401k?.amount), sameEmployerPaychecks as any).notes);
   // FSA recorded on the paycheck stays classified (it is inside the pre-tax total).
+  // Every kind is written (0 when the paycheck has none) so a paycheck copied earlier leaves nothing behind.
   const paycheckFsa: Partial<Record<FsaKind, number>> = {};
-  for (const k of FSA_KINDS) if (pos((paycheck as any)[FSA_COLUMN[k]]) > 0) paycheckFsa[k] = pos((paycheck as any)[FSA_COLUMN[k]]);
+  for (const k of FSA_KINDS) paycheckFsa[k] = pos((paycheck as any)[FSA_COLUMN[k]]);
+  const replacesFsa = source.incomeType === "w2" || source.fsa != null || fsaTotal(paycheckFsa) > 0;
   const classified = section125Detail(detail) + fsaTotal(paycheckFsa);
   return {
     notes: plan.notes,
     source: {
       ...source,
-      ...(Object.keys(paycheckFsa).length ? { fsa: paycheckFsa } : {}),
+      ...(replacesFsa ? { fsa: paycheckFsa } : {}),
       method: "previous_paycheck",
       representativeEntryId: paycheck.id,
       grossPerPaycheck: plan.grossPerPaycheck,
@@ -555,7 +557,8 @@ export function applyRepresentativePaycheck(
         employerDb: pos(detail.employerDb),
       },
       pension415: detail.pension415,
-      retirementKinds: Object.keys(detail.ret ?? {}).length ? { ...detail.ret } : source.retirementKinds,
+      // The copied paycheck's own plan labels; none means all of it is traditional.
+      retirementKinds: { ...(detail.ret ?? {}) },
     },
   };
 }

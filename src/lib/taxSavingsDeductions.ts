@@ -16,6 +16,8 @@ export interface RetirementSavingsInput {
   standaloneAnnualizedTotal: number;
   /** Employee-side (`retirement_401k`) amounts recorded on income entries. */
   paycheckEmployeeTotal: number;
+  /** The part of `paycheckEmployeeTotal` that reduces taxable income (no Roth). Absent = all of it, as before. */
+  paycheckEmployeePretaxTotal?: number;
   /** Employer-side (`employer_retirement_contribution`) amounts on income entries. */
   paycheckEmployerTotal: number;
 }
@@ -46,6 +48,6 @@ export function computeRetirementSavingsSummary(
     contributionTotal: standaloneTotal + employeeTotal + employerTotal,
     // Employer contributions are excluded — they never reduce personal
     // taxable income a second time.
-    personalDeduction: standaloneTotal + employeeTotal,
+    personalDeduction: standaloneTotal + (input.paycheckEmployeePretaxTotal == null ? employeeTotal : nonNeg(Number(input.paycheckEmployeePretaxTotal))),
   };
 }

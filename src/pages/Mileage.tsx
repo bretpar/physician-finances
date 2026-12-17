@@ -66,6 +66,7 @@ import {
   useProjectedStreams, useProjectedBonuses, useStreamOverrides, usePlannerConversionsFull,
   generateYearScopedProjectedPaychecks, healthcarePretaxByStream } from "@/hooks/useProjectedIncome";
 import { computeRetirementRoomView } from "@/lib/retirementRoomView";
+import { ledgerRetirementAmounts } from "@/lib/ytdClassifiedPayroll";
 import { aggregatePlannedBusinessExpenses } from "@/lib/plannedBusinessExpenses";
 import { readPartnershipPlanTerms } from "@/lib/partnershipPlanTerms";
 import { RetirementPlanner } from "@/components/retirement/RetirementPlanner";
@@ -144,7 +145,7 @@ export default function Mileage() {
 
   const updateTaxSettings = useUpdateTaxSettings();
   const hsaEnabled = !!taxSettings?.hsaEnabled;
-  const { estimate } = useTaxEstimate();
+  const { estimate, reconciledYtdSummariesForecast: reconciledYtd } = useTaxEstimate();
   const [studentLoanInterestInput, setStudentLoanInterestInput] = useState("");
   // Keeps the expanded category's title + primary action in view after expanding.
   const itemRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -256,15 +257,18 @@ export default function Mileage() {
   const saveHomeOffice = useSaveHomeOfficeDeduction();
   const deleteHomeOffice = useDeleteHomeOfficeDeduction();
   const paycheckLinked = useMemo(() => {
-    if (!incomeEntries) return { entries: [], total: 0, employeeTotal: 0, employerTotal: 0 };
+    if (!incomeEntries) return { entries: [], total: 0, employeeTotal: 0, pretaxTotal: 0, employerTotal: 0 };
     const emp = (e: any) => Number(e.employer_retirement_contribution) || 0;
     const entries = incomeEntries.filter(
       (e) => Number(e.retirement_401k) > 0 || emp(e) > 0,
     );
-    const employeeTotal = entries.reduce((s, e) => s + Number(e.retirement_401k || 0), 0);
+    // A year-to-date summary's ledger copy counts only what recorded paychecks did not replace; Roth is never a deduction.
+    const amounts = entries.map((e) => ledgerRetirementAmounts(e as any, reconciledYtd));
+    const employeeTotal = amounts.reduce((s, a) => s + a.employee, 0);
+    const pretaxTotal = amounts.reduce((s, a) => s + a.pretax, 0);
     const employerTotal = entries.reduce((s, e) => s + emp(e), 0);
-    return { entries, total: employeeTotal + employerTotal, employeeTotal, employerTotal };
-  }, [incomeEntries]);
+    return { entries, total: employeeTotal + employerTotal, employeeTotal, pretaxTotal, employerTotal };
+  }, [incomeEntries, reconciledYtd]);
 
   const [contribForm, setContribForm] = useState<ContribForm>(emptyContribForm);
   const [contribEditId, setContribEditId] = useState<string | null>(null);
@@ -408,7 +412,7 @@ export default function Mileage() {
       .map((e: any) => ({
         incomeEntryId: e.id,
         companyId: e.source_id || null,
-        employee: Number(e.retirement_401k || 0),
+        employee: ledgerRetirementAmounts(e, reconciledYtd).employee,
         employer: Number(e.employer_retirement_contribution || 0),
         wages: Number(e.paycheck_amount || 0),
         date: e.income_date || null,
@@ -555,6 +559,7 @@ export default function Mileage() {
     });
   }, [
     incomeEntries,
+    reconciledYtd,
     contributions,
     currentYear,
     annualized.traditionalIraTotal,
@@ -1325,6 +1330,7 @@ export default function Mileage() {
     // are tracked separately in the IRA section).
     standaloneAnnualizedTotal: annualized.employeeTotal,
     paycheckEmployeeTotal: paycheckLinked.employeeTotal,
+    paycheckEmployeePretaxTotal: paycheckLinked.pretaxTotal,
     paycheckEmployerTotal: paycheckLinked.employerTotal + annualized.employerTotal,
   });
   const retirementContributionTotal = retirementSummary.contributionTotal;

@@ -107,3 +107,23 @@ export function ytdDeferralResidual(summary: YtdRow, overlappingPaychecks: Reado
     total, traditional: cents(left + gov457Traditional),
   };
 }
+
+/** A reconciled summary as the tax estimate counts it (`useTaxEstimate().reconciledYtdSummariesForecast`). */
+export interface ReconciledYtdRetirement { id: string; retirement: number; rothRetirement?: number }
+
+/**
+ * Employee retirement money one ledger row adds, for views that read the
+ * ledger (Retirement Planner). A year-to-date summary's ledger copy counts
+ * only what the estimate still takes from its summary after the paychecks
+ * recorded inside the period, so no dollar is counted twice; every other row
+ * counts as saved. `pretax` is the part that reduces taxable income (never Roth).
+ */
+export function ledgerRetirementAmounts(
+  entry: YtdRow & { linked_ytd_catchup_id?: unknown },
+  summaries: ReadonlyArray<ReconciledYtdRetirement> = [],
+): { employee: number; pretax: number } {
+  const summary = entry.linked_ytd_catchup_id ? summaries.find((s) => String(s.id) === String(entry.linked_ytd_catchup_id)) : undefined;
+  if (summary) return { employee: cents(pos(summary.retirement) + pos(summary.rothRetirement)), pretax: cents(pos(summary.retirement)) };
+  const split = splitEmployeeDeferral(entry.retirement_401k, readPayrollDetail(entry.notes));
+  return { employee: pos(entry.retirement_401k), pretax: cents(split.sharedTraditional + split.gov457Traditional) };
+}
