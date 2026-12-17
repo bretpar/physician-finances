@@ -62,6 +62,7 @@ import { plannedOccurrences } from "@/lib/taxRecordSelection";
 import { getSelectedWithholdingProfileRate } from "@/lib/savingsRateSelection";
 import { getDisplayedEffectiveRatePct } from "@/lib/effectiveTaxRateDisplay";
 import { engineIncomeTaxSplit } from "@/lib/taxBreakdownEngineSplit";
+import { engineReconciliationFields, type RetirementCompanyAmount } from "@/lib/taxBreakdownReconciliation";
 import {
   getTaxYearConfig,
   getMarginalRate,
@@ -179,6 +180,18 @@ export interface TaxBreakdownResult {
   seDeductibleHalf: number;
   /** §221 student loan interest deduction allowed after cap + MAGI phase-out. */
   studentLoanInterestDeduction: number;
+  /** Engine income components for the gross-income → AGI rows (display only). */
+  engineW2Income?: number;
+  engineGrossBusinessIncome?: number;
+  engineNetBusinessProfit?: number;
+  engineOtherIncome?: number;
+  /** §199A deduction the engine applied between the standard/itemized deduction and taxable income. */
+  qbiDeduction?: number;
+  /** Who the retirement deduction belongs to (display only; totals come from `retirement401k`). */
+  retirementDetail?: {
+    selfEmployedEmployer: RetirementCompanyAmount[];
+    employeeByCompany: RetirementCompanyAmount[];
+  };
   // Planned-only totals (zero in actual mode)
   plannedBusinessRevenue: number;
   plannedW2Income: number;
@@ -297,6 +310,7 @@ export function useTaxBreakdown(
     reconciledYtdSummariesForecast,
     payrollTaxReconciliation,
     payrollTaxReconciliationActual,
+    selfEmployedEmployerRetirement,
     isLoading: estLoading,
   } = useTaxEstimate();
 
@@ -1043,8 +1057,27 @@ export function useTaxBreakdown(
     );
 
 
+    // Retirement deduction detail (labels only — the total is the engine's).
+    const seEmployerRows = (mode === "forecast"
+      ? selfEmployedEmployerRetirement?.forecast
+      : selfEmployedEmployerRetirement?.actual) ?? [];
+    const retirementDetail = {
+      selfEmployedEmployer: seEmployerRows.map((r) => ({
+        companyName: companyForRow(r.companyId, r.companyName)?.name || r.companyName || "Unassigned",
+        amount: r.amount,
+      })),
+      // Business-linked rows carry the full employee amount, as the estimate
+      // deducts it; payroll rows leave Roth out.
+      employeeByCompany: Array.from(companyAgg.values()).map((agg) => ({
+        companyName: agg.name,
+        amount: FILING_TO_KIND(agg.filingType) === "business" ? agg.retirement : agg.retirement - agg.rothRetirement,
+      })),
+    };
+
     return {
       mode, taxYear: currentYear, filingStatus, sources,
+      ...engineReconciliationFields(debug),
+      retirementDetail,
       totalBusinessRevenue, totalBusinessExpenses, totalBusinessProfit,
       totalW2Income, totalShortTermGains, totalLongTermGains, totalOtherIncome,
       totalGrossIncome, totalReturnIncomeBeforeAdjustments,
@@ -1119,5 +1152,5 @@ export function useTaxBreakdown(
     };
   }, [settings, txs, incomes, companies, streams, bonuses, overrides, mileageEntries, homeOfficeDeductions, investmentPositions, filterCompanyName, mode, reconciledYtdSummaries, reconciledYtdSummariesForecast, payrollTaxReconciliation, payrollTaxReconciliationActual,
       sLoading, tLoading, iLoading, stLoading, bLoading, oLoading, estLoading, hoLoading,
-      actualDebug, currentPaceDebug, forecastDebug, actualEstimate, currentPaceEstimate, forecastEstimate, recordSelection]);
+      actualDebug, currentPaceDebug, forecastDebug, actualEstimate, currentPaceEstimate, forecastEstimate, recordSelection, selfEmployedEmployerRetirement?.actual, selfEmployedEmployerRetirement?.forecast]);
 }

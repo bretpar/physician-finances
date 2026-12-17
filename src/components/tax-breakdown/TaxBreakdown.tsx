@@ -20,6 +20,7 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion";
 import { cn } from "@/lib/utils";
+import { buildTaxBreakdownReconciliation } from "@/lib/taxBreakdownReconciliation";
 
 interface Props {
   filterCompanyName?: string;
@@ -77,9 +78,9 @@ export default function TaxBreakdown({ filterCompanyName }: Props) {
     );
   }
 
-  const adjustments =
-    data.preTaxDeductions + data.retirement401k + data.healthInsuranceDeduction + data.seDeductibleHalf +
-    data.studentLoanInterestDeduction;
+  // Every row below is an engine output, so each block adds up to its total.
+  const recon = buildTaxBreakdownReconciliation(data);
+  const adjustments = recon.w2PreTax + recon.adjustments;
   const showPlanned = mode === "forecast" && data.plannedTotalIncome > 0;
   const hasSE = data.seTax.total > 0;
   const hasState = (data.personalStateTax + data.businessStateTax) > 0;
@@ -154,9 +155,9 @@ export default function TaxBreakdown({ filterCompanyName }: Props) {
           </p>
         </CardHeader>
         <CardContent className="space-y-0">
-          <SummaryRow label="Total income" value={fmt(data.totalGrossIncome)} bold />
-          {data.totalBusinessExpenses > 0 && (
-            <SummaryRow label="Business expenses" value={fmt(data.totalBusinessExpenses)} op="subtract" />
+          <SummaryRow label="Total income" value={fmt(recon.grossIncome)} bold />
+          {Math.abs(recon.businessExpenses) > 0.005 && (
+            <SummaryRow label="Business expenses" value={fmt(recon.businessExpenses)} op="subtract" />
           )}
           {adjustments > 0 && (
             <SummaryRow
@@ -169,9 +170,12 @@ export default function TaxBreakdown({ filterCompanyName }: Props) {
           <SummaryRow label="Adjusted gross income" value={fmt(data.agi)} op="equals" bold />
           <SummaryRow
             label={data.deductionType === "itemized" ? "Itemized deduction" : "Standard deduction"}
-            value={fmt(data.deductionApplied)}
+            value={fmt(recon.deductionUsed)}
             op="subtract"
           />
+          {recon.qbiUsed > 0.005 && (
+            <SummaryRow label="Qualified business income deduction" value={fmt(recon.qbiUsed)} op="subtract" />
+          )}
           <div className="border-t border-border my-1" />
           <SummaryRow label="Taxable income" value={fmt(data.totalTaxableIncome)} op="equals" bold />
           <div className="h-2" />
@@ -278,7 +282,6 @@ export default function TaxBreakdown({ filterCompanyName }: Props) {
               <AccordionContent>
                 <div className="space-y-0">
                   <SummaryRow label="Federal withholding paid" value={fmt(data.federalWithheldPaid)} />
-                  <SummaryRow label="State withholding paid" value={fmt(data.stateWithheldPaid)} />
                   <SummaryRow label="Estimated payments made" value={fmt(data.estimatedPaymentsMade)} />
                   {(data.additionalMedicareWithheld ?? 0) > 0.005 && (
                     <SummaryRow label="Additional Medicare Tax withheld by employers" value={fmt(data.additionalMedicareWithheld!)} />
@@ -293,6 +296,13 @@ export default function TaxBreakdown({ filterCompanyName }: Props) {
                     op="equals"
                     bold
                   />
+                  {data.stateWithheldPaid > 0.005 && (
+                    <SummaryRow
+                      label="State withholding paid (already taken off the state tax above)"
+                      value={fmt(data.stateWithheldPaid)}
+                      muted
+                    />
+                  )}
                   <div className="h-2" />
                   <SummaryRow label="Total estimated tax" value={fmt(data.totalEstimatedTax)} muted />
                   <SummaryRow

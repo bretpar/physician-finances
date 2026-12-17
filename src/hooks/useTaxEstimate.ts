@@ -31,7 +31,7 @@ import { buildTaxYearContext, forecastFromDate, paceAnnualizationFactor, remaini
 import { useSelectedFinancialYear } from "@/lib/financialYearStore";
 import { resolvePriorYearTaxInput } from "@/lib/safeHarbor";
 import { useRetirementContributions, useAnnualizedContributions, annualizeContributionAmount } from "@/hooks/useRetirementContributions";
-import { computeRetirementOpportunity } from "@/lib/retirementOpportunityEngine";
+import { computeRetirementOpportunity, SELF_EMPLOYED_ENTITIES } from "@/lib/retirementOpportunityEngine";
 import { buildRetirementOpportunityInput, dedupeRetirementSources } from "@/lib/retirementCanonicalInput";
 import { useTaxPayments } from "@/hooks/useTaxPayments";
 import { useTaxSavings } from "@/hooks/useTaxSavings";
@@ -262,6 +262,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   payrollTaxReconciliationActual: AnnualPayrollTaxReconciliation | null;
   /** Employee retirement deferrals: what is excluded from taxable income and what is above each person's limit (Actual Only and Full Year). */
   employeeDeferralExclusion: { actual: EmployeeDeferralExclusion; forecast: EmployeeDeferralExclusion } | null;
+  /** Display only: self-employed employer retirement money already inside each scope's deduction. */
+  selfEmployedEmployerRetirement: { actual: SelfEmployedEmployerRetirementRow[]; forecast: SelfEmployedEmployerRetirementRow[] };
   /** Tax year, local as-of date and whether that year's federal rules are published. */
   taxYearContext: TaxYearContext;
 } {
@@ -557,6 +559,10 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       const opportunity = computeRetirementOpportunity(built.input);
       return {
         ...opportunity.taxRouting,
+        // Display only: the plans behind selfEmployedEmployerDeduction.
+        selfEmployedEmployerRows: opportunity.plans
+          .filter((p) => SELF_EMPLOYED_ENTITIES.includes(p.entityKind) && p.employerContribution > 0)
+          .map((p) => ({ companyId: p.companyId, companyName: p.companyName, amount: p.employerContribution })),
         // Employee deferrals recorded outside paychecks, per person: they
         // share that person's annual limit with the paycheck deferrals.
         standaloneEmployee402g: {
@@ -879,6 +885,18 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       if (isW2Entry) return s;
       return s + Number(e.retirement_401k || 0) + Number((e as any).employer_retirement_contribution || 0);
     }, 0);
+    // Display only (Tax Breakdown): the self-employed employer part of
+    // `businessRetirement` above, by company. Same rows, same rule.
+    const seEmployerRetirementRows = linkedEntries
+      .filter((e) => {
+        const filing = normalizeFilingType((e as any).income_type);
+        return filing !== "w2" && filing !== "scorp_w2" && Number((e as any).employer_retirement_contribution || 0) > 0;
+      })
+      .map((e) => ({
+        companyId: ((e as any).source_id as string | null) || null,
+        companyName: String((e as any).company || ""),
+        amount: Number((e as any).employer_retirement_contribution || 0),
+      }));
     const ownerHealthcare = sumOwnerHealthcareDeduction(linkedEntries as any);
 
     const businessStateEligibleGross = Array.from(businessStateEligibleByTx.values()).reduce((s, v) => s + v, 0);
@@ -901,6 +919,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       businessW2EmployerHsa,
       businessRetirement,
       businessRetirementQbi,
+      seEmployerRetirementRows,
       ownerHealthcare,
       businessStateEligibleGross,
       seEligibleGross,
@@ -1268,7 +1287,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     const buildInput = (
       scope: typeof scopedTaxData.actualOnlyTaxInputs,
       incomeScope: "actualOnly" | "actualPlusPlanned",
-    ): Omit<UnifiedTaxInput, "includeProjectedIncome"> & { nonOperatingBusinessIncome: number; onboardingForecast: OnboardingForecastRow[]; payrollTaxReconciliation: AnnualPayrollTaxReconciliation; employeeDeferralExclusion: EmployeeDeferralExclusion; governmental457Exclusion: EmployeeDeferralExclusion; forecastIncomeAddOn: ReturnType<typeof remainingForecastIncome> } => {
+    ): Omit<UnifiedTaxInput, "includeProjectedIncome"> & { nonOperatingBusinessIncome: number; onboardingForecast: OnboardingForecastRow[]; payrollTaxReconciliation: AnnualPayrollTaxReconciliation; employeeDeferralExclusion: EmployeeDeferralExclusion; governmental457Exclusion: EmployeeDeferralExclusion; forecastIncomeAddOn: ReturnType<typeof remainingForecastIncome>; selfEmployedEmployerRetirementRows: SelfEmployedEmployerRetirementRow[] } => {
       const incomeEntriesClean = scope.incomeEntries;
       const { catchupBuckets, countedCatchups, catchupDeferrals, reconciledYtdSummaries: scopeYtdSummaries } = catchupsByScope[incomeScope];
       // W-2 year-to-date summaries at what is left after recorded paychecks in
@@ -1919,6 +1938,12 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         businessRetirementQbi:
           canonicalBusiness.businessRetirementQbi +
           standaloneRetirementRouting[incomeScope].selfEmployedEmployerDeduction,
+        // Display only (never read by the engine): the self-employed employer
+        // money inside businessRetirement above, by company.
+        selfEmployedEmployerRetirementRows: [
+          ...(canonicalBusiness.seEmployerRetirementRows ?? []),
+          ...(standaloneRetirementRouting[incomeScope].selfEmployedEmployerRows ?? []),
+        ],
         ownerHealthcare,
         // Forecast: add active planned business receipts for state-tax-eligible
         // companies only (company toggle + application mode + filing type).
@@ -2211,6 +2236,19 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           forecast: scopedBaseInputs.includePlannedTaxInputs.employeeDeferralExclusion,
         }
       : null,
+    /** Display only: self-employed employer retirement money already inside each scope's deduction. */
+    selfEmployedEmployerRetirement: {
+      actual: ((scopedBaseInputs?.actualOnlyTaxInputs as any)?.selfEmployedEmployerRetirementRows ?? NO_SE_EMPLOYER_ROWS) as SelfEmployedEmployerRetirementRow[],
+      forecast: ((scopedBaseInputs?.includePlannedTaxInputs as any)?.selfEmployedEmployerRetirementRows ?? NO_SE_EMPLOYER_ROWS) as SelfEmployedEmployerRetirementRow[],
+    },
     taxYearContext: taxCtx,
   };
+}
+
+const NO_SE_EMPLOYER_ROWS: SelfEmployedEmployerRetirementRow[] = [];
+
+export interface SelfEmployedEmployerRetirementRow {
+  companyId: string | null;
+  companyName: string;
+  amount: number;
 }

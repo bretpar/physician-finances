@@ -17,6 +17,7 @@ import { cn } from "@/lib/utils";
 import type { TaxBreakdownResult } from "@/hooks/useTaxBreakdown";
 import { calcW2PayrollTax } from "@/lib/w2PayrollTax";
 import { ACTIVE_TAX_YEAR } from "@/lib/taxBrackets";
+import { buildTaxBreakdownReconciliation } from "@/lib/taxBreakdownReconciliation";
 
 function InfoHint({ text }: { text: string }) {
   return (
@@ -80,6 +81,7 @@ function Step({
 
 export function TaxableIncomeMath({ data }: { data: TaxBreakdownResult }) {
   const showPlanned = data.mode === "forecast" && data.plannedTotalIncome > 0;
+  const recon = buildTaxBreakdownReconciliation(data);
   return (
     <div className="space-y-0">
       {showPlanned ? (
@@ -133,8 +135,15 @@ export function TaxableIncomeMath({ data }: { data: TaxBreakdownResult }) {
         </>
       )}
       <div className="border-t border-border my-1" />
-      <Step label="Total gross income" value={fmt(data.totalGrossIncome)} op="equals" bold />
+      {recon.hasEngineIncome ? (
+        <Step label="Total income after business expenses" value={fmt(recon.incomeAfterBusinessExpenses)} op="equals" bold />
+      ) : (
+        <Step label="Total gross income" value={fmt(data.totalGrossIncome)} op="equals" bold />
+      )}
       <div className="h-2" />
+      {recon.w2PreTax > 0.005 && (
+        <Step label="W-2 payroll pre-tax deductions" value={fmt(recon.w2PreTax)} op="subtract" />
+      )}
       {data.preTaxDeductions > 0 && (
         <Step label="Pre-tax deductions" value={fmt(data.preTaxDeductions)} op="subtract" />
       )}
@@ -144,6 +153,9 @@ export function TaxableIncomeMath({ data }: { data: TaxBreakdownResult }) {
       {data.healthInsuranceDeduction > 0 && (
         <Step label="Health insurance deduction" value={fmt(data.healthInsuranceDeduction)} op="subtract" />
       )}
+      {data.studentLoanInterestDeduction > 0 && (
+        <Step label="Student loan interest" value={fmt(data.studentLoanInterestDeduction)} op="subtract" />
+      )}
       {data.seDeductibleHalf > 0 && (
         <Step label="½ self-employment tax" value={fmt(data.seDeductibleHalf)} op="subtract" />
       )}
@@ -152,9 +164,12 @@ export function TaxableIncomeMath({ data }: { data: TaxBreakdownResult }) {
       <div className="h-2" />
       <Step
         label={data.deductionType === "itemized" ? "Itemized deduction" : "Standard deduction"}
-        value={fmt(data.deductionApplied)}
+        value={fmt(recon.deductionUsed)}
         op="subtract"
       />
+      {recon.qbiUsed > 0.005 && (
+        <Step label="Qualified business income deduction" value={fmt(recon.qbiUsed)} op="subtract" />
+      )}
       <div className="border-t border-border my-1" />
       <Step label="Taxable ordinary income" value={fmt(data.taxableOrdinaryIncome)} op="equals" />
       {data.taxableLTCG > 0 && (

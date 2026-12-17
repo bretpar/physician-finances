@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { TaxBreakdownResult } from "@/hooks/useTaxBreakdown";
+import { buildTaxBreakdownReconciliation } from "@/lib/taxBreakdownReconciliation";
 
 const fmt = (n: number) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(n);
@@ -15,7 +16,7 @@ interface ReconciliationRow {
   label: string;
   amount: number;
   op: "start" | "subtract" | "equals";
-  details: { label: string; value: number | string }[];
+  details: { label: string; value: number | string; indent?: boolean; strong?: boolean }[];
 }
 
 function DrillRow({ row }: { row: ReconciliationRow }) {
@@ -41,9 +42,9 @@ function DrillRow({ row }: { row: ReconciliationRow }) {
       {row.details.length > 0 && (
         <CollapsibleContent className="px-9 pb-2">
           <div className="rounded-md border border-border bg-muted/30 p-3 space-y-1.5">
-            {row.details.map((detail) => (
-              <div key={detail.label} className="flex items-center justify-between gap-3 text-xs">
-                <span className="text-muted-foreground">{detail.label}</span>
+            {row.details.map((detail, i) => (
+              <div key={`${detail.label}-${i}`} className={cn("flex items-center justify-between gap-3 text-xs", detail.indent && "pl-4")}>
+                <span className={cn(detail.strong ? "font-medium text-foreground" : "text-muted-foreground")}>{detail.label}</span>
                 <span className="text-right font-medium tabular-nums text-foreground">
                   {typeof detail.value === "number" ? fmt(detail.value) : detail.value}
                 </span>
@@ -57,20 +58,81 @@ function DrillRow({ row }: { row: ReconciliationRow }) {
 }
 
 export default function AgiReconciliationPanel({ data }: { data: TaxBreakdownResult }) {
+  const recon = buildTaxBreakdownReconciliation(data);
+  const ret = recon.retirement;
+  const retirementDetails: ReconciliationRow["details"] = [
+    { label: "Deductible employee retirement contributions", value: ret.employee, strong: true },
+    ...ret.employeeCompanies.map((c) => ({ label: c.companyName, value: c.amount, indent: true })),
+    ...(ret.employeeCompanies.length > 0 && Math.abs(ret.employeeOther) > 0.005
+      ? [{ label: "Other contributions and annual-limit adjustments", value: ret.employeeOther, indent: true }]
+      : []),
+    { label: "Deductible self-employed employer contributions", value: ret.selfEmployedEmployer, strong: true },
+    ...ret.employerCompanies.map((c) => ({ label: c.companyName, value: c.amount, indent: true })),
+    { label: "Total retirement deduction", value: ret.total, strong: true },
+    { label: "Planned portion of employee contributions (before Roth and limits)", value: data.plannedRetirement },
+  ];
+  const incomeRows: ReconciliationRow[] = recon.hasEngineIncome
+    ? [
+        {
+          id: "gross-income",
+          label: "Total gross income",
+          amount: recon.grossIncome,
+          op: "start",
+          details: [
+            { label: "W-2 gross income", value: data.engineW2Income ?? 0 },
+            { label: "Business gross income", value: data.engineGrossBusinessIncome ?? 0 },
+            { label: "Other income (including investments)", value: data.engineOtherIncome ?? 0 },
+          ],
+        },
+        ...(Math.abs(recon.businessExpenses) > 0.005
+          ? [{
+              id: "business-expenses",
+              label: "Business expenses",
+              amount: recon.businessExpenses,
+              op: "subtract" as const,
+              details: [
+                { label: "Expenses, mileage and home office", value: recon.businessExpenses },
+                { label: "Net business profit", value: data.engineNetBusinessProfit ?? 0 },
+              ],
+            }]
+          : []),
+        ...(recon.w2PreTax > 0.005
+          ? [{
+              id: "w2-pretax",
+              label: "W-2 payroll pre-tax deductions",
+              amount: recon.w2PreTax,
+              op: "subtract" as const,
+              details: [
+                { label: "Taken from paychecks before federal income tax", value: recon.w2PreTax },
+                { label: "W-2 taxable income after payroll deductions", value: data.w2TaxableIncomeBase },
+              ],
+            }]
+          : []),
+        {
+          id: "return-income",
+          label: "Total return income",
+          amount: recon.returnIncome,
+          op: "equals",
+          details: [],
+        },
+      ]
+    : [
+        {
+          id: "return-income",
+          label: "Total return income",
+          amount: data.totalReturnIncomeBeforeAdjustments,
+          op: "start",
+          details: [
+            { label: "Net business profit", value: data.totalBusinessProfit },
+            { label: "W-2 gross income", value: data.totalW2Income },
+            { label: "W-2 pre-tax deductions already removed", value: data.w2PreTaxDeductions },
+            { label: "W-2 taxable income after payroll deductions", value: data.w2TaxableIncomeBase },
+            { label: "Other income", value: data.totalOtherIncome + data.totalShortTermGains + data.totalLongTermGains },
+          ],
+        },
+      ];
   const rows: ReconciliationRow[] = [
-    {
-      id: "return-income",
-      label: "Total return income",
-      amount: data.totalReturnIncomeBeforeAdjustments,
-      op: "start",
-      details: [
-        { label: "Net business profit", value: data.totalBusinessProfit },
-        { label: "W-2 gross income", value: data.totalW2Income },
-        { label: "W-2 pre-tax deductions already removed", value: data.w2PreTaxDeductions },
-        { label: "W-2 taxable income after payroll deductions", value: data.w2TaxableIncomeBase },
-        { label: "Other income", value: data.totalOtherIncome + data.totalShortTermGains + data.totalLongTermGains },
-      ],
-    },
+    ...incomeRows,
     {
       id: "non-w2-pretax",
       label: "Non-W-2 pre-tax deductions",
@@ -86,10 +148,7 @@ export default function AgiReconciliationPanel({ data }: { data: TaxBreakdownRes
       label: "Retirement contributions",
       amount: data.retirement401k,
       op: "subtract",
-      details: [
-        { label: "Total retirement contributions included", value: data.retirement401k },
-        { label: "Planned retirement portion", value: data.plannedRetirement },
-      ],
+      details: retirementDetails,
     },
     {
       id: "health",
@@ -131,7 +190,7 @@ export default function AgiReconciliationPanel({ data }: { data: TaxBreakdownRes
       amount: data.agi,
       op: "equals",
       details: [
-        { label: "Formula", value: "Total return income − adjustments above" },
+        { label: "Formula", value: "Total gross income − every row above" },
       ],
     },
   ];
@@ -154,7 +213,7 @@ export default function AgiReconciliationPanel({ data }: { data: TaxBreakdownRes
         {rows.map((row) => <DrillRow key={row.id} row={row} />)}
         <div className="pt-2">
           <Button variant="ghost" size="sm" className="h-auto px-0 text-xs text-muted-foreground hover:bg-transparent">
-            AGI then flows into taxable income after standard or itemized deductions.
+            AGI then flows into taxable income after the standard or itemized deduction and any qualified business income deduction.
           </Button>
         </div>
       </CardContent>

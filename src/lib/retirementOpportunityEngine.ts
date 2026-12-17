@@ -298,7 +298,7 @@ export function getDeferralBucket(planKind: RetirementPlanKind): DeferralBucket 
 }
 
 /** Self-employed entities whose employer contribution is a personal deduction. */
-const SELF_EMPLOYED_ENTITIES: RetirementEntityKind[] = ["schedule_c", "partnership_k1"];
+export const SELF_EMPLOYED_ENTITIES: RetirementEntityKind[] = ["schedule_c", "partnership_k1"];
 
 /* ───────────────────────────────── Inputs ───────────────────────────────── */
 
