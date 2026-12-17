@@ -223,3 +223,41 @@ export function calculateIncrementalInvestmentTax(args: {
   const round = (n: number) => Math.round(n * 100) / 100;
   return { federalIncomeTax: round(federalIncomeTax), niit: round(niit), total: Math.max(0, round(federalIncomeTax + niit)) };
 }
+
+/** The federal liability fields of a canonical household estimate this module reads. */
+export interface FederalLiabilityEstimate {
+  federalTax: number;
+  niit: number;
+  seTax?: { total: number } | null;
+  additionalMedicareWageTax?: number;
+}
+
+/**
+ * Federal liability of one canonical household estimate: income tax after
+ * credits, NIIT, self-employment tax and Additional Medicare Tax on wages.
+ * Before withholding, reserves and estimated payments; state tax excluded.
+ */
+export function federalLiabilityOf(estimate: FederalLiabilityEstimate): number {
+  return (Number(estimate.federalTax) || 0) + (Number(estimate.niit) || 0)
+    + (Number(estimate.seTax?.total) || 0) + (Number(estimate.additionalMedicareWageTax) || 0);
+}
+
+/**
+ * Investment reserve recommendation: the complete household calculation run
+ * twice, without the entry and with it, for the same tax year and income
+ * scope. Every interaction the engine models (SALT, QBI, NIIT, brackets,
+ * income-dependent credits, loss netting) is therefore included once. Returns
+ * null when either side is unavailable, so no simplified figure stands in.
+ */
+export function investmentRecommendationFromEstimates(
+  before: FederalLiabilityEstimate | null | undefined,
+  after: FederalLiabilityEstimate | null | undefined,
+): { federalIncomeTax: number; niit: number; total: number } | null {
+  if (!before || !after) return null;
+  const round = (n: number) => Math.round(n * 100) / 100;
+  return {
+    federalIncomeTax: round(after.federalTax - before.federalTax),
+    niit: round(after.niit - before.niit),
+    total: Math.max(0, round(federalLiabilityOf(after) - federalLiabilityOf(before))),
+  };
+}

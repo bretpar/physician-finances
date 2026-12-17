@@ -79,8 +79,14 @@ export interface InvestmentPosition {
   preferentialInvestmentIncome: number;
   /** Amount added to total income this year. */
   taxableInvestmentIncome: number;
-  /** §1411 net investment income from these ledgers. */
+  /** §1411 net investment income from these ledgers, floored at zero (display). */
   netInvestmentIncome: number;
+  /**
+   * The same figure before the floor: negative when the deductible capital
+   * loss exceeds this ledger's other investment income, so it can offset
+   * investment income recorded elsewhere. Combine with `combineNetInvestmentIncome`.
+   */
+  netInvestmentIncomeSigned: number;
   /** Personal Income row ids this calculation owns (callers must not count them again). */
   personalIdsHandled: Set<string>;
   ambiguities: InvestmentAmbiguity[];
@@ -415,9 +421,19 @@ export function computeInvestmentPosition(args: InvestmentPositionArgs): Investm
     preferentialInvestmentIncome,
     taxableInvestmentIncome: r2(ordinaryInvestmentIncome + preferentialInvestmentIncome),
     netInvestmentIncome: Math.max(0, r2(ordinaryInvestmentIncome + preferentialInvestmentIncome)),
+    netInvestmentIncomeSigned: r2(ordinaryInvestmentIncome + preferentialInvestmentIncome),
     personalIdsHandled,
     ambiguities,
   };
+}
+
+/**
+ * §1411 net investment income: add every signed component first (the
+ * deductible capital loss is negative), then floor once. Flooring a component
+ * early would stop an allowed loss from offsetting interest or dividends.
+ */
+export function combineNetInvestmentIncome(signedComponents: number[]): number {
+  return Math.max(0, r2(signedComponents.reduce((sum, n) => sum + num(n), 0)));
 }
 
 /** Carryforward recorded in tax settings applies only to the year it was entered for. */

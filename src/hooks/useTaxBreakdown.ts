@@ -61,9 +61,9 @@ import { aggregatePlannedBusinessExpenses } from "@/lib/plannedBusinessExpenses"
 import { plannedOccurrences } from "@/lib/taxRecordSelection";
 import { getSelectedWithholdingProfileRate } from "@/lib/savingsRateSelection";
 import { getDisplayedEffectiveRatePct } from "@/lib/effectiveTaxRateDisplay";
+import { engineIncomeTaxSplit } from "@/lib/taxBreakdownEngineSplit";
 import {
   getTaxYearConfig,
-  calcBracketTax,
   getMarginalRate,
   type FilingStatus,
   type BracketCalc,
@@ -216,6 +216,8 @@ export interface TaxBreakdownResult {
     ssTaxableBase: number;
   };
   federalTaxBeforeCredits: number;
+  /** §1411 Net Investment Income Tax (inside totalEstimatedTax). */
+  niit?: number;
   dependentCredits: number;
   /** alias = dependentCredits (kept for IRS-style naming consistency) */
   taxCredits: number;
@@ -968,15 +970,10 @@ export function useTaxBreakdown(
     // ties to the engine's federalTaxBeforeCredits. We split LTCG vs ordinary
     // using local cap-gains aggregation only for VISUAL distinction; the
     // engine's federal-tax-before-credits is authoritative.
-    const taxableLTCG = Math.max(0, totalLongTermGains);
-    const taxableOrdinaryIncome = Math.max(0, taxableIncome - taxableLTCG);
     const ordBrackets = getTaxYearConfig(currentYear).ordinaryBrackets[filingStatus];
-    const ordinaryBracketCalc = calcBracketTax(taxableOrdinaryIncome, ordBrackets);
-    // LTCG line: residual = federalTaxBeforeCredits − ordinary bracket total.
-    const ltcgBracketCalc: BracketCalc = {
-      total: Math.max(0, federalTaxBeforeCredits - ordinaryBracketCalc.total),
-      lines: [],
-    };
+    // Ordinary vs preferential income and tax come straight from the engine.
+    const { taxableLTCG, taxableOrdinaryIncome, ordinaryBracketCalc, ltcgBracketCalc, niit } =
+      engineIncomeTaxSplit(estimate, ordBrackets);
 
     // ── DEV-ONLY GUARDRAIL: confirm bracket recalculation matches engine ──
     if (typeof window !== "undefined" && import.meta.env?.MODE !== "production") {
@@ -1094,6 +1091,7 @@ export function useTaxBreakdown(
       otherDependentsCount: Number(settings?.otherDependentsCount) || 0,
       totalEstimatedTax,
       additionalMedicareWageTax: Number(debug.additionalMedicareWageTax ?? 0),
+      niit,
       personalStateTax, businessStateTax, stateTax,
       federalWithheldPaid: debug.federalWithheld,
       stateWithheldPaid: debug.stateWithheld,

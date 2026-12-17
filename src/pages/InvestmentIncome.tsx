@@ -27,7 +27,7 @@ import {
 } from "@/hooks/useInvestmentIncome";
 import { useTaxSettings } from "@/hooks/useTaxSettings";
 import { useTaxEstimate } from "@/hooks/useTaxEstimate";
-import { calculateInvestmentTaxRecommendation, calculateIncrementalInvestmentTax } from "@/lib/investmentTaxRecommendation";
+import { getInvestmentTaxMethod, investmentRecommendationFromEstimates } from "@/lib/investmentTaxRecommendation";
 import { useInvestmentPosition } from "@/hooks/useInvestmentPosition";
 import { useUpdateTaxSettings } from "@/hooks/useTaxSettings";
 import type { InvestmentRecord } from "@/lib/investmentCalculation";
@@ -143,11 +143,6 @@ export default function InvestmentIncome() {
   const taxableIsCalculated = bothSaleFieldsFilled;
   const canShowTaxRecommendation = computedTaxable > 0;
 
-  // Baseline = the live household estimate WITHOUT this entry. An unsaved Add
-  // is naturally absent; an Edit is excluded exactly once by id. Nothing is
-  // subtracted here a second time.
-  const { forecastEstimate, actualEstimate } = useTaxEstimate({ excludeInvestmentEntryId: editingId });
-  const baseEstimate = forecastEstimate ?? actualEstimate;
   const isQualifiedDraft = form.is_qualified_dividend;
   const draftRecords = useMemo<InvestmentRecord[]>(() => [{
     key: "draft",
@@ -163,57 +158,40 @@ export default function InvestmentIncome() {
     gain: computedTaxable,
   }], [form.entry_date, form.investment_income_type, isQualifiedDraft, computedTaxable]);
   const position = useInvestmentPosition();
-  const basePosition = useInvestmentPosition({ excludeInvestmentEntryId: editingId }).fullYear;
-  const draftPosition = useInvestmentPosition({ excludeInvestmentEntryId: editingId, extraRecords: draftRecords }).fullYear;
   const summary = position.actual;
   const confirmDuplicate = useConfirmInvestmentDuplicate();
   const updateSettings = useUpdateTaxSettings();
 
-  // Netting-aware change this entry makes to the year's ordinary / preferential
-  // slices. Entries dated outside the current tax year are priced standalone.
-  const draftInYear = Number(String(form.entry_date).slice(0, 4)) === position.taxYear;
+  // Before-and-after through the complete household calculation, both for the
+  // ENTRY's own tax year and the same full-year scope. "Before" leaves the
+  // entry out (an unsaved Add is naturally absent; an Edit is excluded once by
+  // id); "after" adds the draft. Nothing is priced from another year's inputs.
+  const draftYearRaw = Number(String(form.entry_date).slice(0, 4));
+  const draftTaxYear = Number.isInteger(draftYearRaw) && draftYearRaw > 1900 ? draftYearRaw : position.taxYear;
+  const pricingDraft = showForm && computedTaxable > 0;
+  const before = useTaxEstimate({ excludeInvestmentEntryId: editingId, taxYear: draftTaxYear });
+  const after = useTaxEstimate({
+    excludeInvestmentEntryId: editingId,
+    taxYear: draftTaxYear,
+    extraInvestmentRecords: pricingDraft ? draftRecords : null,
+  });
+  const beforeEstimate = before.forecastEstimate ?? before.actualEstimate;
+  const afterEstimate = after.forecastEstimate ?? after.actualEstimate;
   const draftIsPreferential = form.investment_income_type === "long_term_sale" || (isDividend && isQualifiedDraft);
-  const standalone = Math.max(0, computedTaxable);
-  const deltaOrdinary = draftInYear
-    ? draftPosition.ordinaryInvestmentIncome - basePosition.ordinaryInvestmentIncome
-    : (draftIsPreferential ? 0 : standalone);
-  const deltaPreferential = draftInYear
-    ? draftPosition.preferentialInvestmentIncome - basePosition.preferentialInvestmentIncome
-    : (draftIsPreferential ? standalone : 0);
-  const deltaNetInvestmentIncome = draftInYear
-    ? draftPosition.netInvestmentIncome - basePosition.netInvestmentIncome
-    : standalone;
-  const basePreferentialTaxable = baseEstimate?.preferentialTaxableIncome ?? 0;
-  const baseOrdinaryTaxable = Math.max(0, (baseEstimate?.taxableIncome ?? 0) - basePreferentialTaxable);
-  const projectedMagi = Math.max(0, baseEstimate?.agi ?? 0);
-  const projectedNetInvestmentIncome = Math.max(0, baseEstimate?.niitComputation?.netInvestmentIncome ?? 0);
-  // Labels come from the per-entry method; the dollar amount is the true
-  // incremental federal tax + NIIT against the household baseline.
-  const projectedOrdinaryTaxableIncome = draftIsPreferential ? baseOrdinaryTaxable + basePreferentialTaxable : baseOrdinaryTaxable;
   const buildRecommendation = () => {
     if (!(computedTaxable > 0)) return null;
-    const rec = calculateInvestmentTaxRecommendation({
-      type: form.investment_income_type,
+    const incremental = investmentRecommendationFromEstimates(beforeEstimate, afterEstimate);
+    if (!incremental) return null;
+    const method = getInvestmentTaxMethod(form.investment_income_type, form.is_qualified_dividend);
+    const effectiveRate = incremental.total / computedTaxable;
+    return {
       taxableAmount: computedTaxable,
-      isQualifiedDividend: form.is_qualified_dividend,
-      filingStatus,
-      projectedOrdinaryTaxableIncome,
-      projectedMagi,
-      projectedNetInvestmentIncome,
-      taxYear: baseEstimate?.taxYear,
-    });
-    const incremental = calculateIncrementalInvestmentTax({
-      filingStatus,
-      taxYear: baseEstimate?.taxYear,
-      baseOrdinaryTaxableIncome: baseOrdinaryTaxable,
-      basePreferentialTaxableIncome: basePreferentialTaxable,
-      baseMagi: projectedMagi,
-      baseNetInvestmentIncome: projectedNetInvestmentIncome,
-      deltaOrdinary,
-      deltaPreferential,
-      deltaNetInvestmentIncome,
-    });
-    return { ...rec, estimatedTax: incremental.total, effectiveRate: rec.taxableAmount > 0 ? incremental.total / rec.taxableAmount : 0 };
+      taxMethod: method,
+      methodLabel: draftIsPreferential ? "Long-term / qualified rates" : "Ordinary income rates",
+      effectiveRate,
+      rateLabel: `${(effectiveRate * 100).toFixed(1)}% of this entry${incremental.niit > 0 ? " (includes 3.8% NIIT)" : ""}`,
+      estimatedTax: incremental.total,
+    };
   };
   const investmentRec = buildRecommendation();
 
@@ -296,9 +274,13 @@ export default function InvestmentIncome() {
       sale_proceeds: isDividend ? null : (form.sale_proceeds === "" ? null : num(form.sale_proceeds)),
       cost_basis: isDividend ? null : (form.cost_basis === "" ? null : num(form.cost_basis)),
       taxable_amount: taxableAmount,
-      tax_recommendation: rec?.estimatedTax || 0,
-      tax_rate_used: rec?.effectiveRate ?? null,
-      tax_method_used: rec?.taxMethod ?? null,
+      // An edit made before the household estimate is ready keeps the saved
+      // recommendation instead of overwriting it with zero.
+      ...(editingId && !rec && taxableAmount > 0 ? {} : {
+        tax_recommendation: rec?.estimatedTax || 0,
+        tax_rate_used: rec?.effectiveRate ?? null,
+        tax_method_used: rec?.taxMethod ?? null,
+      }),
       actual_tax_saved: form.actual_tax_saved === "" ? null : num(form.actual_tax_saved),
       is_qualified_dividend: isDividend ? form.is_qualified_dividend : true,
       notes: form.notes,
@@ -724,7 +706,7 @@ export default function InvestmentIncome() {
                       <span className="text-muted-foreground">Tax rate used</span>
                       <span className="text-right font-medium">{investmentRec.rateLabel}</span>
                     </div>
-                    <p className="text-[11px] text-muted-foreground">Long-term gains use capital gains rates. Short-term gains are taxed like ordinary income.</p>
+                    <p className="text-[11px] text-muted-foreground">Your {draftTaxYear} federal tax estimate with this entry, minus the same estimate without it — before withholding, reserves and estimated payments.</p>
                   </CollapsibleContent>
                 </Collapsible>
               </div>

@@ -305,6 +305,15 @@ function buildWindow(year: number, quarter: QuarterNum) {
   return { start, end, deadline, label: meta.label, deadlineLabel: meta.deadlineLabel };
 }
 
+/**
+ * Income-weighting amount of one Investments entry. A loss weighs zero: it
+ * already lowers the annual liability being shared out, and a negative weight
+ * would make the four quarter shares add up to more than the whole year.
+ */
+export function investmentWeightAmount(entry: { taxable_amount?: number | string | null }): number {
+  return Math.max(0, Number(entry.taxable_amount || 0) || 0);
+}
+
 export function buildQuarterRecommendation(
   input: QuarterRecommendationInput,
 ): QuarterRecommendation {
@@ -389,7 +398,7 @@ export function buildQuarterRecommendation(
       if (inWin(p.date)) qIncome += amt;
     }
     for (const e of investmentEntries) {
-      const amt = Number(e.taxable_amount || 0);
+      const amt = investmentWeightAmount(e);
       if (inYear(e.entry_date)) yearIncome += amt;
       if (inWin(e.entry_date)) qIncome += amt;
     }
@@ -751,7 +760,7 @@ export function buildQuarterRecommendation(
     for (const t of weightTransactions) if (t?.transaction_type === "income" && inY(t.transaction_date)) yInc += Math.abs(Number(t.amount) || 0);
     for (const e of weightPersonalEntries) if (inY(e.income_date)) yInc += Number(e.gross_amount || e.paycheck_amount || 0);
     for (const p of projectedPaychecks) if (inY(p.date)) yInc += Number(p.grossAmount || 0);
-    for (const e of investmentEntries) if (inY(e.entry_date)) yInc += Number(e.taxable_amount || 0);
+    for (const e of investmentEntries) if (inY(e.entry_date)) yInc += investmentWeightAmount(e);
     ordinaryRate = yInc > 0 ? Math.max(0, annualTaxLiability) / yInc : 0;
   }
   const expectedOrdinaryCoverage = expectedOrdinaryCoverageForEvents(

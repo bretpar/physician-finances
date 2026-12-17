@@ -130,6 +130,9 @@ export default function TaxSummary({ data }: { data: TaxBreakdownResult }) {
             />
           )}
           <Row label="Self-employment tax" value={fmt(data.seTax.total)} muted />
+          {(data.niit ?? 0) > 0 && (
+            <Row label="Net investment income tax (3.8%)" value={fmt(data.niit ?? 0)} muted />
+          )}
           {(data.additionalMedicareWageTax ?? 0) > 0 && (
             <Row label="Additional Medicare Tax on wages" value={fmt(data.additionalMedicareWageTax ?? 0)} muted />
           )}

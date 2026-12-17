@@ -25,7 +25,7 @@ import { useStockTransactions } from "@/hooks/useStocks";
 import { sumInvestmentActualTaxSaved, useInvestmentIncomeEntries, useInvestmentDuplicateConfirmationsQuery } from "@/hooks/useInvestmentIncome";
 import { buildIncomeClassifier } from "@/lib/incomeTransactionClassification";
 import { applyYtdMirrorAmounts, buildYtdIdentityKey, isConfirmedRecordedReceipt, isYtdSummaryWithinCutoff, reconcileBusinessYtdSummaries } from "@/lib/ytdBusinessReconciliation";
-import { computeInvestmentPosition, carryforwardForYear, personalNetInvestmentIncome } from "@/lib/investmentCalculation";
+import { computeInvestmentPosition, carryforwardForYear, personalNetInvestmentIncome, combineNetInvestmentIncome, type InvestmentRecord } from "@/lib/investmentCalculation";
 import { isInTaxYear } from "@/lib/taxYearScope";
 import { buildTaxYearContext, forecastFromDate, paceAnnualizationFactor, remainingReservePeriods, selectYearResults, type TaxYearContext } from "@/lib/taxYearContext";
 import { useSelectedFinancialYear } from "@/lib/financialYearStore";
@@ -87,6 +87,12 @@ export interface TaxEstimateOptions {
   excludeTransactionId?: string | null;
   /** Existing Investments entry replaced by the current form draft. */
   excludeInvestmentEntryId?: string | null;
+  /**
+   * Unsaved Investments draft priced through the full calculation (the
+   * "after" side of a before-and-after recommendation). Never saved. Pass a
+   * memoized array.
+   */
+  extraInvestmentRecords?: InvestmentRecord[] | null;
   /**
    * Tax year to calculate. Omitted = the current local calendar year. Records
    * are scoped to this year and its own federal rules apply, so a 2026
@@ -199,6 +205,10 @@ function uniqueCompanyByName<T extends { name: string }>(companies: T[], name: s
   const matches = companies.filter((c) => c.name.trim().toLowerCase() === name);
   return matches.length === 1 ? matches[0] : undefined;
 }
+
+/** Identity of an unsaved Investments draft, so a held estimate is never reused for another draft. */
+const investmentDraftKey = (records?: InvestmentRecord[] | null) =>
+  (records ?? []).map((r) => `${r.date}:${r.kind}:${r.gain}`).join(",");
 
 const NO_CONFIRMED_GROSS: ReadonlyMap<string, number> = new Map();
 
@@ -1282,6 +1292,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         filingStatus: rates.filingStatus,
         carryforward: carryforwardForYear(rates, currentYear),
         confirmedDuplicateKeys: investmentDuplicateKeys,
+        extraRecords: options.extraInvestmentRecords ?? undefined,
       });
       const buckets = aggregateByCategory(personal.filter((e) => !investmentPosition.personalIdsHandled.has(String(e.id))));
       const personalW2 = buckets.w2;
@@ -1864,9 +1875,14 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         canonicalBusiness.passiveK1Gross + cu.business.passiveK1Gross + plannedPassiveK1((projTotals as any).forecastBusinessGrossByCompany)
           - canonicalBusiness.passiveK1Expenses - cu.business.passiveK1Expenses - plannedPassiveK1((projTotals as any).forecastBusinessExpensesByCompany),
       );
-      const netInvestmentIncome = Math.max(0, investmentPosition.netInvestmentIncome + personalCapGains + personalRental + personalNetInvestmentIncome(personal) + ledgerNonBusinessIncome)
-        + forecastIncomeAddOn.ordinaryInvestment + forecastIncomeAddOn.preferentialInvestment
-        + passiveK1NetIncome;
+      // Signed components first, one floor at the end: an allowed capital loss
+      // offsets interest, dividends and other investment income.
+      const netInvestmentIncome = combineNetInvestmentIncome([
+        investmentPosition.netInvestmentIncomeSigned, personalCapGains, personalRental,
+        personalNetInvestmentIncome(personal), ledgerNonBusinessIncome,
+        forecastIncomeAddOn.ordinaryInvestment, forecastIncomeAddOn.preferentialInvestment,
+        passiveK1NetIncome,
+      ]);
 
       return {
         onboardingForecast,
@@ -2015,13 +2031,13 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   // generateProjectedPaychecks inside buildInput. Omitting them froze the
   // headline Projected Income / Projected Taxes numbers after an occurrence
   // edit or a planner conversion.
-}, [isLoading, inputsFailed, currentYear, explicitTaxYear, taxCtx.position, priorYearInput, investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup, options.excludeTransactionId, setupAssumptions, ytdBusinessReconciliation, ytdBusinessReconciliationActual]);
+}, [isLoading, inputsFailed, currentYear, explicitTaxYear, taxCtx.position, priorYearInput, investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup, options.excludeTransactionId, options.extraInvestmentRecords, setupAssumptions, ytdBusinessReconciliation, ytdBusinessReconciliationActual]);
 
   // While saved records are re-read in the background, every figure below keeps
   // coming from the last fully loaded set, so an estimate never passes through
   // a half-refreshed state (see createSettledHold).
   const scopedBaseInputs = holdSettledBaseInputs(
-    `${currentYear}|${options.excludeTransactionId ?? ""}|${options.excludeInvestmentEntryId ?? ""}`,
+    `${currentYear}|${options.excludeTransactionId ?? ""}|${options.excludeInvestmentEntryId ?? ""}|${investmentDraftKey(options.extraInvestmentRecords)}`,
     liveBaseInputs,
     inputReadiness,
   ) as typeof liveBaseInputs;
