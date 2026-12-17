@@ -370,43 +370,38 @@ export function buildQuarterRecommendation(
     if (!d) return false;
       return d >= yearStart && d < yearEnd;
     };
-    let qIncome = 0;
-    let yearIncome = 0;
-    let qBusinessExpenses = 0;
-    let yearBusinessExpenses = 0;
+    const quarterlyIncome = [0, 0, 0, 0];
+    const quarterlyBusinessExpenses = [0, 0, 0, 0];
+    const addWeight = (totals: number[], iso: string | null | undefined, amount: number) => {
+      if (!inYear(iso)) return;
+      const date = parseLocalDate(iso!)!;
+      totals[getCurrentQuarter(date).quarter - 1] += amount;
+    };
     for (const t of weightTransactions) {
       if (t?.transaction_type !== "income") continue;
-      const amt = Math.abs(Number(t.amount) || 0);
-      if (inYear(t.transaction_date)) yearIncome += amt;
-      if (inWin(t.transaction_date)) qIncome += amt;
+      addWeight(quarterlyIncome, t.transaction_date, Math.abs(Number(t.amount) || 0));
     }
     for (const t of transactions) {
       if (t?.transaction_type === "expense" && !isExcludedFromBusiness(t)) {
-        const amt = Math.abs(Number(t.amount) || 0);
-        if (inYear(t.transaction_date)) yearBusinessExpenses += amt;
-        if (inWin(t.transaction_date)) qBusinessExpenses += amt;
+        addWeight(quarterlyBusinessExpenses, t.transaction_date, Math.abs(Number(t.amount) || 0));
       }
     }
     for (const e of weightPersonalEntries) {
-      const amt = Number(e.gross_amount || e.paycheck_amount || 0);
-      if (inYear(e.income_date)) yearIncome += amt;
-      if (inWin(e.income_date)) qIncome += amt;
+      addWeight(quarterlyIncome, e.income_date, Number(e.gross_amount || e.paycheck_amount || 0));
     }
     for (const p of projectedPaychecks) {
-      const amt = Number(p.grossAmount || 0);
-      if (inYear(p.date)) yearIncome += amt;
-      if (inWin(p.date)) qIncome += amt;
+      addWeight(quarterlyIncome, p.date, Number(p.grossAmount || 0));
     }
     for (const e of investmentEntries) {
-      const amt = investmentWeightAmount(e);
-      if (inYear(e.entry_date)) yearIncome += amt;
-      if (inWin(e.entry_date)) qIncome += amt;
+      addWeight(quarterlyIncome, e.entry_date, investmentWeightAmount(e));
     }
-    // Net-profit-aware share: subtract business expenses from both sides so
-    // expense-heavy quarters aren't over-targeted.
-    const qNet = Math.max(0, qIncome - qBusinessExpenses);
-    const yearNet = Math.max(0, yearIncome - yearBusinessExpenses);
-    quarterTarget = yearNet > 0 ? Math.max(0, annualTaxLiability * (qNet / yearNet)) : 0;
+    // Normalize AFTER flooring each quarter: a loss quarter cannot reduce the
+    // denominator while contributing zero to the numerator.
+    const weights = quarterlyIncome.map((income, i) => Math.max(0, income - quarterlyBusinessExpenses[i]));
+    const combinedWeight = weights.reduce((total, weight) => total + weight, 0);
+    quarterTarget = combinedWeight > 0
+      ? Math.max(0, annualTaxLiability * weights[quarter - 1] / combinedWeight)
+      : 0;
   }
 
   // Closed quarters never grow from later-quarter income.

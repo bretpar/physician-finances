@@ -1,3 +1,8 @@
+# Investment release blockers (Codex QA)
+- [x] Normalize nonnegative quarterly allocation weights; preserve frozen caps and payment handling.
+- [x] Block new positive investment gains when the household recommendation is unavailable; retain calculated zero and edit snapshots.
+- [x] Run focused regression tests and production build; leave unpublished for Codex retest.
+
 # Phase 2 — financial-year selection and historical tax reporting
 - [x] Shared financial-year control (header; Reports and Tax Savings year controls read/write the same selection); Dashboard, Income, Business, Planner, Tax Savings, Tax Overview and Reports follow it.
 - [x] Finished year = recorded actuals only (no annualizing, no remaining paychecks, balance shown); future year = full-year projection.

@@ -194,6 +194,12 @@ export default function InvestmentIncome() {
     };
   };
   const investmentRec = buildRecommendation();
+  const recommendationBlocked = !editingId && computedTaxable > 0 && !investmentRec;
+  const recommendationMessage = before.inputsFailed || after.inputsFailed
+    ? "Household tax estimates are unavailable. Try again before saving this gain."
+    : before.isLoading || after.isLoading
+      ? "Loading household tax estimates. Wait for your tax recommendation before saving this gain."
+      : "A tax recommendation is unavailable for this gain. Try again before saving.";
 
 
   // Client-side filtering over already-loaded entries — no new queries or fields.
@@ -288,7 +294,7 @@ export default function InvestmentIncome() {
   }
 
   function saveForm() {
-    if (!form.entry_date || !form.asset_name_or_ticker.trim()) return;
+    if (!form.entry_date || !form.asset_name_or_ticker.trim() || recommendationBlocked) return;
     if (form.taxable_amount === "" && !bothSaleFieldsFilled) return;
 
     const payload = buildPayload();
@@ -686,6 +692,9 @@ export default function InvestmentIncome() {
               </div>
             )}
             <div><Label className="text-xs text-muted-foreground mb-1 block">Notes</Label><Input value={form.notes} onChange={(e) => setField("notes", e.target.value)} placeholder="Optional" /></div>
+            {recommendationBlocked && (
+              <p role="status" className="text-sm text-muted-foreground">{recommendationMessage}</p>
+            )}
             {canShowTaxRecommendation && investmentRec && (
               <div className="rounded-md border border-border bg-muted/30 p-2.5 text-sm space-y-2">
                 <div className="flex items-baseline justify-between gap-2">
@@ -719,7 +728,7 @@ export default function InvestmentIncome() {
           </div>
           <div className="shrink-0 border-t border-border px-6 py-3 flex justify-between gap-2 bg-background">
             {editingId ? <Button variant="destructive" size="sm" onClick={() => { setDeleteId(editingId); setShowForm(false); }}><Trash2 className="h-4 w-4 mr-1" /> Delete</Button> : <div />}
-            <div className="flex gap-2"><Button variant="outline" onClick={() => setShowForm(false)}>Cancel</Button><Button onClick={saveForm} disabled={!form.entry_date || !form.asset_name_or_ticker.trim()}>{editingId ? "Save" : "Save Entry"}</Button></div>
+            <div className="flex gap-2"><Button variant="outline" onClick={() => setShowForm(false)}>Cancel</Button><Button onClick={saveForm} disabled={!form.entry_date || !form.asset_name_or_ticker.trim() || recommendationBlocked}>{editingId ? "Save" : "Save Entry"}</Button></div>
           </div>
         </DialogContent>
       </Dialog>
