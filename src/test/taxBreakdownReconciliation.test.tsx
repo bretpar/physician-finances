@@ -8,6 +8,7 @@ import {
   type ReconciliationInput,
 } from "@/lib/taxBreakdownReconciliation";
 import AgiReconciliationPanel from "@/components/tax-breakdown/AgiReconciliationPanel";
+import TaxSummary from "@/components/tax-breakdown/TaxSummary";
 import type { TaxBreakdownResult } from "@/hooks/useTaxBreakdown";
 
 function input(overrides: Partial<UnifiedTaxInput> = {}): UnifiedTaxInput {
@@ -170,5 +171,25 @@ describe("retirement deduction detail", () => {
     expect(screen.getByText("Deductible self-employed employer contributions")).toBeInTheDocument();
     expect(screen.getAllByText("Locums LLC")).toHaveLength(2);
     expect(screen.getByText("VA Hospital")).toBeInTheDocument();
+  });
+
+  it("shows business expenses, W-2 pre-tax, health insurance and QBI in the audit summary", () => {
+    const d = toReconInput(false);
+    const data = {
+      ...d, mode: "actual", plannedTotalIncome: 0, deductionType: "standard",
+      totalBusinessRevenue: 0, totalBusinessExpenses: 0, totalBusinessProfit: 0, totalW2Income: 0,
+      totalShortTermGains: 0, totalLongTermGains: 0, totalOtherIncome: 0, totalGrossIncome: 0,
+      ordinaryBracketCalc: { total: 0, lines: [] }, ltcgBracketCalc: { total: 0, lines: [] },
+      qualifyingChildrenCount: 0, otherDependentsCount: 0, effectiveRate: 0, marginalRate: 0,
+      withholdingOverrideType: "none",
+      seTax: { total: d.seTax!.total },
+    } as unknown as TaxBreakdownResult;
+    render(<TaxSummary data={data} />);
+    for (const label of [
+      "Business expenses", "W-2 payroll pre-tax deductions", "Health insurance deduction",
+      "Qualified business income deduction",
+    ]) {
+      expect(screen.getByText(label)).toBeInTheDocument();
+    }
   });
 });

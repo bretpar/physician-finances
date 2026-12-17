@@ -2,6 +2,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import type { TaxBreakdownResult } from "@/hooks/useTaxBreakdown";
+import { buildTaxBreakdownReconciliation } from "@/lib/taxBreakdownReconciliation";
 
 const fmt = (n: number) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(n);
@@ -45,6 +46,9 @@ function Row({
 
 export default function TaxSummary({ data }: { data: TaxBreakdownResult }) {
   const showPlanned = data.mode === "forecast" && data.plannedTotalIncome > 0;
+  // Engine outputs only: the right-hand card runs from total gross income to
+  // taxable income, then from each tax to the total, with nothing left out.
+  const recon = buildTaxBreakdownReconciliation(data);
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
       <Card>
@@ -97,7 +101,7 @@ export default function TaxSummary({ data }: { data: TaxBreakdownResult }) {
             <Row label="Total other income" value={fmt(data.totalOtherIncome)} muted />
           )}
           <div className="border-t border-border my-1.5" />
-          <Row label="Total gross income" value={fmt(data.totalGrossIncome)} bold />
+          <Row label="Total gross income" value={fmt(recon.hasEngineIncome ? recon.grossIncome : data.totalGrossIncome)} bold />
         </CardContent>
       </Card>
 
@@ -106,14 +110,29 @@ export default function TaxSummary({ data }: { data: TaxBreakdownResult }) {
           <CardTitle className="text-base">Tax Summary</CardTitle>
         </CardHeader>
         <CardContent className="space-y-0.5">
-          <Row label="Pre-tax deductions" value={`−${fmt(data.preTaxDeductions)}`} negative />
+          {Math.abs(recon.businessExpenses) > 0.005 && (
+            <Row label="Business expenses" value={`−${fmt(recon.businessExpenses)}`} negative />
+          )}
+          {recon.w2PreTax > 0.005 && (
+            <Row label="W-2 payroll pre-tax deductions" value={`−${fmt(recon.w2PreTax)}`} negative />
+          )}
+          <Row label="Other pre-tax deductions" value={`−${fmt(data.preTaxDeductions)}`} negative />
           <Row label="Retirement contributions" value={`−${fmt(data.retirement401k)}`} negative />
+          {data.healthInsuranceDeduction > 0 && (
+            <Row label="Health insurance deduction" value={`−${fmt(data.healthInsuranceDeduction)}`} negative />
+          )}
+          {data.studentLoanInterestDeduction > 0 && (
+            <Row label="Student loan interest" value={`−${fmt(data.studentLoanInterestDeduction)}`} negative />
+          )}
           <Row label="½ SE tax deduction" value={`−${fmt(data.seDeductibleHalf)}`} negative />
           <Row
             label={data.deductionType === "itemized" ? "Itemized deduction" : "Standard deduction"}
-            value={`−${fmt(data.deductionApplied)}`}
+            value={`−${fmt(recon.deductionUsed)}`}
             negative
           />
+          {recon.qbiUsed > 0.005 && (
+            <Row label="Qualified business income deduction" value={`−${fmt(recon.qbiUsed)}`} negative />
+          )}
           <div className="border-t border-border my-1.5" />
           <Row label="Total taxable income" value={fmt(data.totalTaxableIncome)} bold />
           <div className="h-2" />
@@ -125,7 +144,7 @@ export default function TaxSummary({ data }: { data: TaxBreakdownResult }) {
           {(data.qualifyingChildrenCount > 0 || data.otherDependentsCount > 0) && (
             <Row
               label={`Child & dependent credits${data.qualifyingChildrenCount + data.otherDependentsCount > 0 ? ` (${data.qualifyingChildrenCount} child${data.qualifyingChildrenCount === 1 ? "" : "ren"}, ${data.otherDependentsCount} other)` : ""}`}
-              value={`−${fmt(data.dependentCredits)}`}
+              value={`−${fmt(recon.creditsUsed)}`}
               negative
             />
           )}
