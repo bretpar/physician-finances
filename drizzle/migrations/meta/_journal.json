@@ -92,6 +92,13 @@
       "when": 1797401515673,
       "tag": "0012_enforce_selected_feature_and_ownership_checks",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797634483165,
+      "tag": "0013_annual_financial_setup",
+      "breakpoints": true
     }
   ]
 }

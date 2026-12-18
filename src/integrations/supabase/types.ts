@@ -14,6 +14,84 @@ export type Database = {
   }
   public: {
     Tables: {
+      annual_financial_setups: {
+        Row: {
+          activated_at: string | null
+          activated_from_revision: number | null
+          activation_key: string | null
+          activation_result: Json | null
+          active_inputs: Json | null
+          active_revision: number | null
+          created_at: string
+          current_step: number
+          draft_inputs: NonNullable<Json>
+          draft_version: number
+          first_approved_at: string | null
+          first_approved_baseline: Json | null
+          id: string
+          organization_id: string | null
+          revision: number
+          status: string
+          target_year: number
+          updated_at: string
+          used_activation_keys: string[]
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          activated_at?: string | null
+          activated_from_revision?: number | null
+          activation_key?: string | null
+          activation_result?: Json | null
+          active_inputs?: Json | null
+          active_revision?: number | null
+          created_at?: string
+          current_step?: number
+          draft_inputs?: NonNullable<Json>
+          draft_version?: number
+          first_approved_at?: string | null
+          first_approved_baseline?: Json | null
+          id?: string
+          organization_id?: string | null
+          revision?: number
+          status?: string
+          target_year: number
+          updated_at?: string
+          used_activation_keys?: string[]
+          user_id?: string
+        }
+        Update: {
+          activated_at?: string | null
+          activated_from_revision?: number | null
+          activation_key?: string | null
+          activation_result?: Json | null
+          active_inputs?: Json | null
+          active_revision?: number | null
+          created_at?: string
+          current_step?: number
+          draft_inputs?: NonNullable<Json>
+          draft_version?: number
+          first_approved_at?: string | null
+          first_approved_baseline?: Json | null
+          id?: string
+          organization_id?: string | null
+          revision?: number
+          status?: string
+          target_year?: number
+          updated_at?: string
+          used_activation_keys?: string[]
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "annual_financial_setups_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       companies: {
         Row: {
           advanced_field_visibility: NonNullable<Json>
@@ -2680,6 +2758,17 @@ export type Database = {
       }
     }
     Functions: {
+      activate_annual_financial_setup: {
+        Args: {
+          _activation_key: string
+          _baseline: Json
+          _expected_revision: number
+          _next_draft: Json
+          _plan: Json
+          _setup_id: string
+        }
+        Returns: Json
+      }
       admin_list_users: {
         Args: Record<PropertyKey, never>
         Returns: {
@@ -2698,6 +2787,14 @@ export type Database = {
       allocate_deposit_atomic: {
         Args: { _allocations: Json; _deposit_entry_id: string }
         Returns: Json
+      }
+      annual_setup_overlapping_schedule: {
+        Args: { _stream_id: string; _uid: string }
+        Returns: string
+      }
+      annual_setup_owns_row: {
+        Args: { _row_org: string; _row_user: string; _uid: string }
+        Returns: boolean
       }
       auto_link_expense_pair: {
         Args: {
