@@ -7,7 +7,7 @@ import type { DbTransaction } from "@/hooks/useTransactions";
 import type { IncomeEntry } from "@/hooks/useIncome";
 import { getTotalFederalPaid } from "@/lib/federalWithholding";
 import { findExpenseAutoLinkPairs, type AutoLinkCandidate } from "@/lib/expenseAutoLink";
-import { competingRecordsError, findCompetingAccountingRecords, isAccountingRecord } from "@/lib/linkCompetingRecords";
+import { competingRecordsError, isAccountingRecord, resolveLinkPrimary, groupEntriesByTransaction, requireValidationRows, primaryMismatchError, LinkValidationUnavailableError, ACCOUNTING_ENTRY_COLUMNS, REQUIRED_ENTRY_COLUMNS, REQUIRED_TRANSACTION_COLUMNS } from "@/lib/linkCompetingRecords";
 
 export type ConfidenceLabel = "Strong match" | "Possible match" | "Review needed";
 
@@ -685,16 +685,15 @@ export async function linkTransactionPair({
       // (amount/vendor/entity/category/etc.) from the Plaid row EXCEPT where
       // the user explicitly picked the imported (or a custom) value via the
       // Resolve Differences modal.
-      const { data: manualRow } = await supabase
-        .from("transactions")
-        .select("id")
-        .eq("id", manualTxId)
-        .maybeSingle();
-      const { data: plaidRow } = await supabase
+      // Read before any write. A failed or partial read is never taken as
+      // "no saved detail": the link stops with a retryable error.
+      const pairRes = await supabase
         .from("transactions")
         .select("id, amount, transaction_date, vendor, account_source, source_type, origin_type, transaction_type")
-        .eq("id", plaidTxId)
-        .maybeSingle();
+        .in("id", [manualTxId, plaidTxId]);
+      const pairRows = requireValidationRows(pairRes, REQUIRED_TRANSACTION_COLUMNS);
+      const manualRow = pairRows.find((r) => r.id === manualTxId);
+      const plaidRow = pairRows.find((r) => r.id === plaidTxId);
 
       console.log("[LinkTx] manual:", manualTxId, "exists:", !!manualRow, "| plaid:", plaidTxId, "exists:", !!plaidRow);
 
@@ -708,17 +707,20 @@ export async function linkTransactionPair({
         );
       }
 
-      // The deposit side stops counting once linked. If it carries pay-stub
-      // detail of its own, linking would drop it: refuse before any write.
-      if ((plaidRow as any).transaction_type === "income") {
-        const { data: depositEntries } = await supabase
+      // The deposit side stops counting once linked, so the record that carries
+      // saved amounts must be the one kept. Same rule as group linking.
+      if ((plaidRow as any).transaction_type === "income" || (manualRow as any).transaction_type === "income") {
+        const entriesRes = await supabase
           .from("income_entries")
-          .select("status, paycheck_amount, gross_amount, federal_withholding, state_withholding, ss_withholding, medicare_withholding, taxes_withheld, retirement_401k, employer_retirement_contribution, pre_tax_deductions, hsa_contribution, employer_hsa_contribution, healthcare_deduction, company, income_date")
-          .eq("linked_transaction_id", plaidTxId);
-        const own = ((depositEntries || []) as any[]).find((e) => e.status !== "merged" && e.status !== "deleted");
-        if (isAccountingRecord(plaidRow as any, own)) {
-          const { data: kept } = await supabase.from("transactions").select("id, amount, transaction_date, vendor").eq("id", manualTxId).maybeSingle();
-          throw competingRecordsError([kept ?? { id: manualTxId }, plaidRow as any]);
+          .select(ACCOUNTING_ENTRY_COLUMNS)
+          .in("linked_transaction_id", [manualTxId, plaidTxId]);
+        const entriesByTx = groupEntriesByTransaction(requireValidationRows(entriesRes, REQUIRED_ENTRY_COLUMNS));
+        const decision = resolveLinkPrimary([manualRow, plaidRow] as any[], entriesByTx);
+        if (decision.kind === "competing") throw competingRecordsError(decision.records);
+        if (decision.kind === "primary" && decision.record.id === plaidTxId) {
+          // Only the "deposit" side is an accounting record: it is kept as it
+          // is saved, and no imported values are applied over it.
+          return linkTransactionPair({ manualTxId: plaidTxId, plaidTxId: manualTxId, confidence });
         }
       }
 
@@ -1171,43 +1173,46 @@ export function useCreateMatchGroup() {
       if (!user) throw new Error("Not authenticated");
       const orgId = await getUserOrgId();
 
-      const { data: rows, error: fErr } = await supabase
+      // Everything down to the first write is validation. A failed or partial
+      // read is never taken as "no saved detail" or "not linked yet": the link
+      // stops with a retryable error and nothing is changed.
+      const rowsRes = await supabase
         .from("transactions")
         .select(
           "id, amount, source_type, origin_type, plaid_transaction_ref, transaction_type, transaction_date, account_source, linked_group_id, match_status, created_at, category, source_id, vendor, notes, recommended_withholding, actual_withholding, receipt_url"
         )
         .in("id", transactionIds);
-      if (fErr) throw fErr;
-      if (!rows || rows.length !== transactionIds.length) {
+      const rows = requireValidationRows(rowsRes, REQUIRED_TRANSACTION_COLUMNS);
+      if (rows.length !== transactionIds.length) {
         throw new Error("Some transactions no longer exist. Please refresh.");
       }
 
       console.log("[LinkTx] selected ids:", transactionIds);
 
-      // Saved pay-stub detail of every selected record, read before anything
-      // is written: it decides which record is kept and whether two records
-      // compete to be that one.
-      const { data: incomeRows } = await supabase
+      // Saved detail of every selected record: it decides which record is
+      // kept and whether two records compete to be that one.
+      const hasIncome = (rows as any[]).some((r) => r.transaction_type === "income");
+      const incomeRes = await supabase
         .from("income_entries")
-        .select(
-          "linked_transaction_id, status, paycheck_amount, gross_amount, federal_withholding, state_withholding, ss_withholding, medicare_withholding, taxes_withheld, retirement_401k, employer_retirement_contribution, pre_tax_deductions, hsa_contribution, employer_hsa_contribution, healthcare_deduction, notes, company"
-        )
+        .select(ACCOUNTING_ENTRY_COLUMNS)
         .in("linked_transaction_id", transactionIds);
-      const entryByTx = new Map<string, any>(
-        ((incomeRows || []) as any[]).filter((e) => e.status !== "merged" && e.status !== "deleted").map((e) => [e.linked_transaction_id as string, e]),
-      );
+      // Expense-only selections have no accounting detail to protect.
+      const incomeRows = hasIncome
+        ? requireValidationRows(incomeRes, REQUIRED_ENTRY_COLUMNS)
+        : ((Array.isArray(incomeRes?.data) ? incomeRes.data : []) as any[]);
+      const entryByTx = groupEntriesByTransaction(incomeRows as any[]);
 
       // Two records with their own amounts cannot share one link: the one not
       // kept would stop counting. Refused before any record is changed.
-      const competing = findCompetingAccountingRecords(rows as any[], entryByTx);
-      if (competing.length > 0) throw competingRecordsError(competing);
+      const primary = resolveLinkPrimary(rows as any[], entryByTx);
+      if (primary.kind === "competing") throw competingRecordsError(primary.records);
 
       // Verify "already linked" against real user-created transaction_links
       // only. A transaction is "truly linked" ONLY if it belongs to an
       // active linked_group_id that still references ≥2 live partner
       // transactions. Single-sided / orphan link rows (where the other
       // side was deleted) are stale and must NOT block re-linking.
-      const { data: directLinks } = await supabase
+      const { data: directLinks, error: directLinksErr } = await supabase
         .from("transaction_links")
         .select("id, manual_transaction_id, plaid_transaction_record_id, linked_group_id, status, created_by_user")
         .or(
@@ -1215,6 +1220,7 @@ export function useCreateMatchGroup() {
         )
         .eq("status", "linked")
         .eq("created_by_user", true);
+      if (directLinksErr || !Array.isArray(directLinks)) throw new LinkValidationUnavailableError();
 
       const touchedGroupIds = Array.from(
         new Set(((directLinks || []) as any[]).map((l) => l.linked_group_id).filter(Boolean))
@@ -1222,13 +1228,14 @@ export function useCreateMatchGroup() {
 
       let groupRows: any[] = [];
       if (touchedGroupIds.length > 0) {
-        const { data: allGroupLinks } = await supabase
+        const { data: allGroupLinks, error: groupErr } = await supabase
           .from("transaction_links")
           .select("id, manual_transaction_id, plaid_transaction_record_id, linked_group_id")
           .in("linked_group_id", touchedGroupIds)
           .eq("status", "linked")
           .eq("created_by_user", true);
-        groupRows = (allGroupLinks || []) as any[];
+        if (groupErr || !Array.isArray(allGroupLinks)) throw new LinkValidationUnavailableError();
+        groupRows = allGroupLinks as any[];
       }
 
       const allPartnerIds = Array.from(
@@ -1236,10 +1243,11 @@ export function useCreateMatchGroup() {
       );
       let livePartnerIds = new Set<string>();
       if (allPartnerIds.length > 0) {
-        const { data: liveTxs } = await supabase
+        const { data: liveTxs, error: liveErr } = await supabase
           .from("transactions")
           .select("id")
           .in("id", allPartnerIds);
+        if (liveErr || !Array.isArray(liveTxs)) throw new LinkValidationUnavailableError();
         livePartnerIds = new Set(((liveTxs || []) as any[]).map((r) => r.id));
       }
 
@@ -1280,7 +1288,18 @@ export function useCreateMatchGroup() {
         // Everything added to a linked payment stops counting, so it must be cash only.
         const addedAccounting = (rows as any[]).filter((r) => newIds.includes(r.id) && isAccountingRecord(r, entryByTx.get(r.id)));
         if (addedAccounting.length > 0) {
-          throw competingRecordsError([...(rows as any[]).filter((r) => r.id === existingCanonicalId), ...addedAccounting]);
+          // The kept record of the existing link is classified by the same rule.
+          let keptRow = (rows as any[]).find((r) => r.id === existingCanonicalId);
+          let keptEntries = entryByTx.get(existingCanonicalId);
+          if (!keptRow) {
+            const keptRes = await supabase.from("transactions").select("id, amount, transaction_date, vendor, source_type, origin_type, transaction_type").eq("id", existingCanonicalId);
+            keptRow = requireValidationRows(keptRes, REQUIRED_TRANSACTION_COLUMNS)[0];
+            const keptEntryRes = await supabase.from("income_entries").select(ACCOUNTING_ENTRY_COLUMNS).eq("linked_transaction_id", existingCanonicalId);
+            keptEntries = requireValidationRows(keptEntryRes, REQUIRED_ENTRY_COLUMNS).filter((e) => e.status !== "deleted");
+            if (!keptRow) throw new LinkValidationUnavailableError();
+          }
+          if (addedAccounting.length === 1 && !isAccountingRecord(keptRow, keptEntries)) throw primaryMismatchError(addedAccounting[0]);
+          throw competingRecordsError([keptRow, ...addedAccounting]);
         }
         const { error: addErr } = await supabase.from("transaction_links").insert(
           newIds.map((txId) => ({
@@ -1360,7 +1379,12 @@ export function useCreateMatchGroup() {
         plaid_transaction_ref: r.plaid_transaction_ref,
         incomeEnrichmentScore: enrichmentByTx.get(r.id) || 0,
       }));
-      const canonical = pickCanonicalLinkedRow(candidates);
+      // Exactly one accounting record is the primary, whatever its import
+      // origin, creation date or descriptive metadata. Ranking only chooses
+      // among records that carry no amounts of their own.
+      const canonical = primary.kind === "primary"
+        ? candidates.find((c) => c.id === primary.record.id)!
+        : pickCanonicalLinkedRow(candidates);
       const mergedIds = candidates.filter((c) => c.id !== canonical.id).map((c) => c.id);
 
       console.log("[LinkTx] canonical:", canonical.id, "merged:", mergedIds);

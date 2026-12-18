@@ -9,7 +9,7 @@ import {
   restoreLinkedTransactionForIncomeEntry,
 } from "@/lib/plaidTransactionExclusion";
 import { toCents } from "@/lib/depositReconciliation";
-import { competingRecordsError } from "@/lib/linkCompetingRecords";
+import { competingRecordsError, entryHasFinancialDetail, primaryMismatchError, requireValidationRows, REQUIRED_ENTRY_COLUMNS, LinkValidationUnavailableError } from "@/lib/linkCompetingRecords";
 
 export interface IncomeMatchGroupItem {
   itemId: string;
@@ -105,6 +105,10 @@ export function isImportedCashIncomeRow(e: PersonalIncomeEntry): boolean {
   const origin = String((e as any).origin_type || "").toLowerCase();
   // Definitely accounting rows — never treat as imported cash.
   if (origin === "planner_converted" || origin === "ytd_catchup") return false;
+  // Saved financial detail is evaluated before any import tag: an imported
+  // row someone enriched with gross, withholding, retirement or deductions is
+  // an accounting record (shared rule: linkCompetingRecords.ts).
+  if (entryHasFinancialDetail(e as any)) return false;
   // Definitely imported by explicit tag.
   if (origin === "plaid_import" || origin === "imported") return true;
 
@@ -240,17 +244,19 @@ export function useCreateIncomeMatchGroup() {
       if (!user) throw new Error("Not authenticated");
       const orgId = await getUserOrgId();
 
-      const { data: rows, error } = await supabase
+      // Everything below is read before any write. A failed or partial read is
+      // never treated as "no payroll detail": the link stops with a retryable error.
+      const rowsRes = await supabase
         .from("income_entries")
         .select("*")
         .in("id", entryIds);
-      if (error) throw error;
-      if (!rows || rows.length !== entryIds.length) {
+      const rows = requireValidationRows(rowsRes, REQUIRED_ENTRY_COLUMNS, "these paychecks and deposits");
+      if (rows.length !== entryIds.length) {
         throw new Error("Some entries no longer exist. Please refresh.");
       }
 
       // Active user-created links any selected entry already belongs to.
-      const { data: existing } = await supabase
+      const { data: existing, error: existingErr } = await supabase
         .from("income_entry_links")
         .select("linked_group_id, canonical_entry_id, merged_entry_id")
         .eq("status", "linked")
@@ -258,7 +264,8 @@ export function useCreateIncomeMatchGroup() {
         .or(
           `canonical_entry_id.in.(${entryIds.join(",")}),merged_entry_id.in.(${entryIds.join(",")})`,
         );
-      const existingLinks = (existing || []) as any[];
+      if (existingErr || !Array.isArray(existing)) throw new LinkValidationUnavailableError("these paychecks and deposits");
+      const existingLinks = existing as any[];
       const touchedGroups = Array.from(new Set(existingLinks.map((l) => l.linked_group_id as string)));
       if (touchedGroups.length > 1) {
         throw new Error("These entries belong to different linked paychecks. Unlink one of them first.");
@@ -281,6 +288,16 @@ export function useCreateIncomeMatchGroup() {
         }
         mergedEntries = (rows as PersonalIncomeEntry[]).filter((r) => !already.has(r.id));
         if (mergedEntries.length === 0) throw new Error("These entries are already linked together.");
+        // The kept record of the existing link must be read too: if it is only
+        // a bank deposit, a paycheck added to it would be the one dropped.
+        let kept = (rows as PersonalIncomeEntry[]).find((r) => r.id === canonicalId);
+        if (!kept) {
+          const keptRes = await supabase.from("income_entries").select("*").eq("id", canonicalId);
+          kept = requireValidationRows(keptRes, REQUIRED_ENTRY_COLUMNS, "the linked paycheck")[0] as any;
+          if (!kept) throw new LinkValidationUnavailableError("the linked paycheck");
+        }
+        const added = mergedEntries.filter((r) => !isImportedCashIncomeRow(r));
+        if (added.length === 1 && isImportedCashIncomeRow(kept)) throw primaryMismatchError(added[0] as any);
       } else {
         const canonical = pickCanonicalIncomeEntry(rows as PersonalIncomeEntry[]);
         groupId = crypto.randomUUID();

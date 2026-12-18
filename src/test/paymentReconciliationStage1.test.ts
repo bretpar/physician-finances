@@ -202,12 +202,12 @@ describe("new links never drop an accounting record", () => {
   it("every link path checks for competing records before it writes a link", () => {
     const tm = readFileSync("src/hooks/useTransactionMatching.ts", "utf8");
     const create = tm.slice(tm.indexOf("export function useCreateMatchGroup"));
-    expect(create.indexOf("findCompetingAccountingRecords(rows")).toBeGreaterThan(0);
-    expect(create.indexOf("findCompetingAccountingRecords(rows")).toBeLessThan(create.indexOf('.from("transaction_links").insert'));
+    expect(create.indexOf("resolveLinkPrimary(rows")).toBeGreaterThan(0);
+    expect(create.indexOf("resolveLinkPrimary(rows")).toBeLessThan(create.indexOf('.from("transaction_links").insert'));
     expect(create.indexOf("addedAccounting.length > 0")).toBeLessThan(create.indexOf('.from("transaction_links").insert'));
     const pair = tm.slice(tm.indexOf("export async function linkTransactionPair"), tm.indexOf("export function useLinkTransactions"));
-    expect(pair.indexOf("isAccountingRecord(plaidRow")).toBeGreaterThan(0);
-    expect(pair.indexOf("isAccountingRecord(plaidRow")).toBeLessThan(pair.indexOf('.from("transaction_links").insert'));
+    expect(pair.indexOf("resolveLinkPrimary([manualRow, plaidRow]")).toBeGreaterThan(0);
+    expect(pair.indexOf("resolveLinkPrimary([manualRow, plaidRow]")).toBeLessThan(pair.indexOf('.from("transaction_links").insert'));
     const im = readFileSync("src/hooks/useIncomeMatching.ts", "utf8");
     const personal = im.slice(im.indexOf("export function useCreateIncomeMatchGroup"));
     expect(personal.indexOf("competingPaychecks.length > 0")).toBeGreaterThan(0);
