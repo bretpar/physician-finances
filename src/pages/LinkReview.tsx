@@ -3,7 +3,7 @@ import { actionableLinkIssues, LINK_ISSUE_LABEL } from "@/components/IncomeLinkI
 import { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { useTransactions } from "@/hooks/useTransactions";
+import { useTransactions, useTransactionHistory } from "@/hooks/useTransactions";
 import { useIncomeEntries } from "@/hooks/useIncome";
 import { useTaxEstimate } from "@/hooks/useTaxEstimate";
 import { useCompanies } from "@/contexts/CompanyContext";
@@ -13,7 +13,9 @@ import {
   useCreateMatchGroup,
   useIgnoreMatch, detachFromGroup, applyLinkedDepositSummary } from "@/hooks/useTransactionMatching";
 import { buildRecordSelectionBridge } from "@/lib/recordSelectionBridge";
-import { buildLinkReviewItems, manualLinkCandidates, type LinkReviewItem } from "@/lib/linkReview";
+import { buildLinkReviewItems, buildLineageConflictItems, buildNetDifferenceItems, manualLinkCandidates, type LinkReviewItem } from "@/lib/linkReview";
+import { useBusinessReconciliations, usePersonalReconciliations, useAcceptDepositDifference, useReopenDepositDifference, type RecordReconciliation } from "@/hooks/useDepositReconciliation";
+import { buildAcceptance, fromCents } from "@/lib/depositReconciliation";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -26,6 +28,8 @@ const KIND_LABEL: Record<LinkReviewItem["kind"], string> = {
   unconfirmed_income: "No deposit linked",
   auto_linked: "Linked automatically",
   merge_group: "Entry and deposits don't line up",
+  income_conflict: "Income-record conflict",
+  net_difference: "Net difference",
 };
 
 const money = (n: number) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -153,6 +157,75 @@ export default function LinkReview() {
   }
 
   const txById = useMemo(() => new Map((transactions as any[]).map((t) => [t.id, t])), [transactions]);
+
+  // Historical findings. Both lists are read from calculations that already
+  // exist (merge lineage, deposit reconciliation); nothing is recomputed here.
+  const mirrorByTx = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const e of incomeEntries as any[]) if (e.linked_transaction_id) map.set(e.linked_transaction_id, e);
+    return map;
+  }, [incomeEntries]);
+  const { data: transactionHistory } = useTransactionHistory();
+  const business = useBusinessReconciliations(mirrorByTx);
+  const personal = usePersonalReconciliations();
+  const acceptDifference = useAcceptDepositDifference();
+  const reopenDifference = useReopenDepositDifference();
+  const reconciliations = useMemo(
+    () => [...business.byCanonical.values(), ...personal.byCanonical.values()],
+    [business.byCanonical, personal.byCanonical],
+  );
+  const reconByKey = useMemo(() => new Map<string, RecordReconciliation>(reconciliations.map((r) => [r.acceptanceKey, r])), [reconciliations]);
+  const conflictItems = useMemo(
+    () => (transactionHistory ? buildLineageConflictItems({ findings: mergeLineageFindings ?? [], incomeEntries: incomeEntries as any[], transactionHistory: transactionHistory as any[] }) : []),
+    [mergeLineageFindings, incomeEntries, transactionHistory],
+  );
+  const netItems = useMemo(() => {
+    const grossById = new Map<string, number>();
+    for (const r of business.byCanonical.values()) {
+      const t = txById.get(r.canonicalId);
+      if (t) grossById.set(r.canonicalId, Math.abs(Number(t.amount) || 0));
+    }
+    for (const group of personal.groups?.values() ?? []) for (const it of group) {
+      const e: any = it.entry;
+      grossById.set(e.id, Number(e.gross_amount) || Number(e.paycheck_amount) || 0);
+    }
+    return buildNetDifferenceItems({ reconciliations, grossById });
+  }, [reconciliations, business.byCanonical, personal.groups, txById]);
+  const openFindings = [...conflictItems, ...netItems.filter((i) => !i.confirmed)].sort((a, b) => String(b.date ?? "").localeCompare(String(a.date ?? "")));
+  const confirmedDifferences = netItems.filter((i) => i.confirmed);
+
+  function findingCard(item: LinkReviewItem) {
+    const rec = item.acceptanceKey ? reconByKey.get(item.acceptanceKey) : undefined;
+    return (
+      <Card key={item.key} data-testid={`finding-${item.kind}`}>
+        <CardContent className="space-y-3 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <Badge variant={item.kind === "income_conflict" ? "destructive" : "secondary"}>
+                {item.confirmed ? "Confirmed difference" : KIND_LABEL[item.kind]}
+              </Badge>
+              <p className="mt-2 break-words font-medium text-foreground">{item.title}</p>
+              <p className="text-xs text-muted-foreground">{item.date ?? "No date"}</p>
+            </div>
+            <p className="font-semibold tabular-nums text-foreground">{money(item.amount)}</p>
+          </div>
+          <p className="break-words rounded-md bg-muted p-3 text-sm text-muted-foreground">{item.howCounted}</p>
+          {item.kind === "income_conflict" ? (
+            <p className="text-xs text-muted-foreground">This stays listed until the two records are settled. It can't be marked as reviewed.</p>
+          ) : rec && item.confirmed ? (
+            <Button size="sm" variant="ghost" disabled={reopenDifference.isPending} onClick={() => reopenDifference.mutate(rec.acceptanceKey)}>
+              Reopen
+            </Button>
+          ) : rec ? (
+            <Button size="sm" variant="outline" disabled={acceptDifference.isPending}
+              onClick={() => acceptDifference.mutate({ key: rec.acceptanceKey, acceptance: buildAcceptance(fromCents(rec.reconciliation.expectedCents), rec.reconciliation.deposits) })}>
+              Confirm this difference
+            </Button>
+          ) : null}
+        </CardContent>
+      </Card>
+    );
+  }
 
   function actions(item: LinkReviewItem) {
     const isBusy = busy === item.key;
@@ -288,6 +361,12 @@ export default function LinkReview() {
           })}
         </div>
       )}
+      {openFindings.length > 0 && (
+        <div className="space-y-3">
+          <p className="text-sm font-medium text-foreground">Payment conflicts to resolve ({openFindings.length})</p>
+          {openFindings.map(findingCard)}
+        </div>
+      )}
       {checkIssues.length > 0 && (
         <div className="space-y-3">
           <p className="text-sm font-medium text-foreground">Link checks that may affect your taxes ({checkIssues.length})</p>
@@ -304,7 +383,7 @@ export default function LinkReview() {
       )}
       {loading ? (
         <p className="text-sm text-muted-foreground">Loading…</p>
-      ) : items.length === 0 && (proposed.length > 0 || checkIssues.length > 0) ? null : items.length === 0 ? (
+      ) : items.length === 0 && (proposed.length > 0 || checkIssues.length > 0 || openFindings.length > 0) ? null : items.length === 0 ? (
         <Card><CardContent className="p-6 text-sm text-muted-foreground">Nothing to review. All income entries and deposits are linked or reviewed.</CardContent></Card>
       ) : (
         <div className="space-y-3">
@@ -328,6 +407,12 @@ export default function LinkReview() {
               </CardContent>
             </Card>
           ))}
+        </div>
+      )}
+      {confirmedDifferences.length > 0 && (
+        <div className="space-y-3">
+          <p className="text-sm font-medium text-foreground">Differences you confirmed ({confirmedDifferences.length})</p>
+          {confirmedDifferences.map(findingCard)}
         </div>
       )}
     </div>

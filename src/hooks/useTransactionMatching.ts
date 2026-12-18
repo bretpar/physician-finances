@@ -7,6 +7,7 @@ import type { DbTransaction } from "@/hooks/useTransactions";
 import type { IncomeEntry } from "@/hooks/useIncome";
 import { getTotalFederalPaid } from "@/lib/federalWithholding";
 import { findExpenseAutoLinkPairs, type AutoLinkCandidate } from "@/lib/expenseAutoLink";
+import { competingRecordsError, findCompetingAccountingRecords, isAccountingRecord } from "@/lib/linkCompetingRecords";
 
 export type ConfidenceLabel = "Strong match" | "Possible match" | "Review needed";
 
@@ -691,7 +692,7 @@ export async function linkTransactionPair({
         .maybeSingle();
       const { data: plaidRow } = await supabase
         .from("transactions")
-        .select("id, amount, transaction_date, vendor, account_source")
+        .select("id, amount, transaction_date, vendor, account_source, source_type, origin_type, transaction_type")
         .eq("id", plaidTxId)
         .maybeSingle();
 
@@ -705,6 +706,20 @@ export async function linkTransactionPair({
               ? "Manual transaction no longer exists. Please refresh."
               : "Imported transaction no longer exists. Please refresh."
         );
+      }
+
+      // The deposit side stops counting once linked. If it carries pay-stub
+      // detail of its own, linking would drop it: refuse before any write.
+      if ((plaidRow as any).transaction_type === "income") {
+        const { data: depositEntries } = await supabase
+          .from("income_entries")
+          .select("status, paycheck_amount, gross_amount, federal_withholding, state_withholding, ss_withholding, medicare_withholding, taxes_withheld, retirement_401k, employer_retirement_contribution, pre_tax_deductions, hsa_contribution, employer_hsa_contribution, healthcare_deduction, company, income_date")
+          .eq("linked_transaction_id", plaidTxId);
+        const own = ((depositEntries || []) as any[]).find((e) => e.status !== "merged" && e.status !== "deleted");
+        if (isAccountingRecord(plaidRow as any, own)) {
+          const { data: kept } = await supabase.from("transactions").select("id, amount, transaction_date, vendor").eq("id", manualTxId).maybeSingle();
+          throw competingRecordsError([kept ?? { id: manualTxId }, plaidRow as any]);
+        }
       }
 
       // Compute merge results from user resolutions (if any). We build BOTH:
@@ -1098,6 +1113,8 @@ export interface CanonicalCandidate {
   recommended_withholding?: number | null;
   actual_withholding?: number | null;
   receipt_url?: string | null;
+  origin_type?: string | null;
+  plaid_transaction_ref?: string | null;
   /** Optional enrichment from a linked income_entry (gross/withholding/etc). */
   incomeEnrichmentScore?: number;
 }
@@ -1117,7 +1134,12 @@ export function pickCanonicalLinkedRow<T extends CanonicalCandidate>(rows: T[]):
     // Origin is the PRIMARY sort key. Manual/planner = 1, imported
     // (plaid/merged) = 0. Completeness only breaks ties within the same
     // tier, so Plaid metadata can never outrank a manual/planner row.
-    const originRank = isManualLikeSource(r.source_type) ? 1 : 0;
+    // A payment that was linked before is stored as "merged" and keeps that
+    // label after unlinking: it is still the accounting record, not a bank
+    // import, unless it was itself created from a bank row.
+    const linkedAccountingRecord =
+      r.origin_type === "planner_converted" || (r.source_type === "merged" && !r.plaid_transaction_ref);
+    const originRank = isManualLikeSource(r.source_type) || linkedAccountingRecord ? 1 : 0;
     return { row: r, completeness, originRank, createdAt: r.created_at };
   });
   scored.sort((a, b) => {
@@ -1152,7 +1174,7 @@ export function useCreateMatchGroup() {
       const { data: rows, error: fErr } = await supabase
         .from("transactions")
         .select(
-          "id, amount, source_type, transaction_type, transaction_date, account_source, linked_group_id, match_status, created_at, category, source_id, vendor, notes, recommended_withholding, actual_withholding, receipt_url"
+          "id, amount, source_type, origin_type, plaid_transaction_ref, transaction_type, transaction_date, account_source, linked_group_id, match_status, created_at, category, source_id, vendor, notes, recommended_withholding, actual_withholding, receipt_url"
         )
         .in("id", transactionIds);
       if (fErr) throw fErr;
@@ -1161,6 +1183,24 @@ export function useCreateMatchGroup() {
       }
 
       console.log("[LinkTx] selected ids:", transactionIds);
+
+      // Saved pay-stub detail of every selected record, read before anything
+      // is written: it decides which record is kept and whether two records
+      // compete to be that one.
+      const { data: incomeRows } = await supabase
+        .from("income_entries")
+        .select(
+          "linked_transaction_id, status, paycheck_amount, gross_amount, federal_withholding, state_withholding, ss_withholding, medicare_withholding, taxes_withheld, retirement_401k, employer_retirement_contribution, pre_tax_deductions, hsa_contribution, employer_hsa_contribution, healthcare_deduction, notes, company"
+        )
+        .in("linked_transaction_id", transactionIds);
+      const entryByTx = new Map<string, any>(
+        ((incomeRows || []) as any[]).filter((e) => e.status !== "merged" && e.status !== "deleted").map((e) => [e.linked_transaction_id as string, e]),
+      );
+
+      // Two records with their own amounts cannot share one link: the one not
+      // kept would stop counting. Refused before any record is changed.
+      const competing = findCompetingAccountingRecords(rows as any[], entryByTx);
+      if (competing.length > 0) throw competingRecordsError(competing);
 
       // Verify "already linked" against real user-created transaction_links
       // only. A transaction is "truly linked" ONLY if it belongs to an
@@ -1237,6 +1277,11 @@ export function useCreateMatchGroup() {
         if (!existingCanonicalId || newIds.length === 0) {
           throw new Error("These transactions are already linked together.");
         }
+        // Everything added to a linked payment stops counting, so it must be cash only.
+        const addedAccounting = (rows as any[]).filter((r) => newIds.includes(r.id) && isAccountingRecord(r, entryByTx.get(r.id)));
+        if (addedAccounting.length > 0) {
+          throw competingRecordsError([...(rows as any[]).filter((r) => r.id === existingCanonicalId), ...addedAccounting]);
+        }
         const { error: addErr } = await supabase.from("transaction_links").insert(
           newIds.map((txId) => ({
             user_id: user.id,
@@ -1286,14 +1331,6 @@ export function useCreateMatchGroup() {
       );
       if (repairErr) console.warn("[LinkTx] stale link repair failed:", repairErr.message);
 
-      // Pull income_entry enrichment for any rows that have one — used to
-      // boost completeness score of the canonical candidate.
-      const { data: incomeRows } = await supabase
-        .from("income_entries")
-        .select(
-          "linked_transaction_id, paycheck_amount, federal_withholding, state_withholding, retirement_401k, hsa_contribution, healthcare_deduction, notes, company"
-        )
-        .in("linked_transaction_id", transactionIds);
       const enrichmentByTx = new Map<string, number>();
       for (const ie of (incomeRows || []) as any[]) {
         let score = 0;
@@ -1319,6 +1356,8 @@ export function useCreateMatchGroup() {
         recommended_withholding: r.recommended_withholding,
         actual_withholding: r.actual_withholding,
         receipt_url: r.receipt_url,
+        origin_type: r.origin_type,
+        plaid_transaction_ref: r.plaid_transaction_ref,
         incomeEnrichmentScore: enrichmentByTx.get(r.id) || 0,
       }));
       const canonical = pickCanonicalLinkedRow(candidates);

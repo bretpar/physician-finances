@@ -9,6 +9,7 @@ import {
   restoreLinkedTransactionForIncomeEntry,
 } from "@/lib/plaidTransactionExclusion";
 import { toCents } from "@/lib/depositReconciliation";
+import { competingRecordsError } from "@/lib/linkCompetingRecords";
 
 export interface IncomeMatchGroupItem {
   itemId: string;
@@ -285,6 +286,15 @@ export function useCreateIncomeMatchGroup() {
         groupId = crypto.randomUUID();
         canonicalId = canonical.id;
         mergedEntries = (rows as PersonalIncomeEntry[]).filter((r) => r.id !== canonical.id);
+      }
+      // Linked entries stop counting. A paycheck with its own payroll detail
+      // must never be one of them: its gross, withholding and deductions would
+      // be lost. One deposit paying several paychecks is split from the
+      // deposit's review card instead, which keeps each paycheck.
+      const competingPaychecks = mergedEntries.filter((r) => !isImportedCashIncomeRow(r));
+      if (competingPaychecks.length > 0) {
+        const kept = (rows as PersonalIncomeEntry[]).find((r) => r.id === canonicalId);
+        throw competingRecordsError([...(kept ? [kept] : []), ...competingPaychecks] as any[]);
       }
       const mergedIds = mergedEntries.map((r) => r.id);
 
