@@ -101,6 +101,14 @@ describe("the saved payment is the source of truth; deposits are evidence", () =
     expect(JSON.stringify([f.txs, f.entries])).toBe(before);
   });
 
+  it("a stale deposit summary on the deposit's own copy (Net Received $300) does not make it a second record", () => {
+    const f = may7();
+    f.entries[1] = { ...f.entries[1], deposited_amount: 300 } as any;
+    const { lineage } = counted(f.txs, f.entries);
+    expect(lineage.findings[0]).toMatchObject({ status: "authoritative_gross_applied", countedAfter: 6840 });
+    expect(reconcile(f).reconciliation).toMatchObject({ expectedCents: 609000, receivedCents: 684000 });
+  });
+
   it("every saved input survives: withholding, Social Security, Medicare, retirement, healthcare and deductions", () => {
     const f = may7();
     const saved = { retirement_401k: 750, employer_retirement_contribution: 300, federal_withholding: 500, state_withholding: 40, ss_withholding: 424.08, medicare_withholding: 99.18, healthcare_deduction: 120, hsa_contribution: 50, pre_tax_deductions: 25 };

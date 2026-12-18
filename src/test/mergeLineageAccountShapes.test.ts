@@ -47,7 +47,7 @@ describe("merge lineage — real account shapes", () => {
     expect(r.findings[0].status).toBe("ambiguous");
   });
 
-  it("WWEP-style group with three separate receipts stays unresolved and lists the components", () => {
+  it("WWEP-style group with three separate receipts counts the saved payment once and lists the deposits", () => {
     const gid = "w";
     const txs = [
       { id: "a", transaction_type: "income", status: "active", source_type: "plaid", linked_group_id: gid, amount: 3180 },
@@ -60,9 +60,11 @@ describe("merge lineage — real account shapes", () => {
       { id: "e2", linked_transaction_id: "p", paycheck_amount: 6840, deposited_amount: 0, retirement_401k: 750 },
     ];
     const r = applyMergeLineageGross(txs, entries, { confirmedGroupIds: new Set([gid]) });
-    expect(r.findings[0].status).toBe("ambiguous");
+    expect(r.findings[0]).toMatchObject({ status: "authoritative_gross_applied", source: "payment_record", countedBefore: 3180, countedAfter: 6840 });
     expect(r.findings[0].components?.map((c) => c.amount).sort((x, y) => x - y)).toEqual([300, 3360]);
-    expect(r.transactions).toBe(txs);
+    expect(r.transactions.filter((t) => t.status === "active").map((t) => [t.id, t.amount])).toEqual([["a", 6840]]);
+    expect(r.incomeEntries.map((e) => [e.id, e.retirement_401k])).toEqual([["e2", 750]]);
+    expect(txs[0].amount).toBe(3180); // inputs never mutated
   });
 });
 

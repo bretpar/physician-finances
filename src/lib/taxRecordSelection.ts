@@ -213,8 +213,12 @@ export function applyMergeLineageGross<T extends Record<string, any>, E extends 
     const paymentTx = payment ? txOf(payment) : null;
     const paymentGross = payment ? num(payment.paycheck_amount) : 0;
     const others = transactions.filter((t) => t.linked_group_id === groupId && t.id !== paymentTx?.id);
+    // A bank row's import copy is compared with the row's own amount: its
+    // stored Net Received is a deposit summary written by linking, not an
+    // amount the user entered, so it cannot make the copy a second record.
     const cashOnly = (t: T) =>
-      isBankDepositRow(t) && !entryHasAccountingDetail(incomeEntries.filter((e) => e.linked_transaction_id === t.id), t);
+      isBankDepositRow(t) &&
+      !entryHasAccountingDetail(incomeEntries.filter((e) => e.linked_transaction_id === t.id).map((e) => ({ ...e, deposited_amount: 0 })), t);
     const deposits = others.filter((t) => t.status !== "active").map((t) => ({ transactionId: t.id as string, amount: Math.abs(num(t.amount)) }));
     const paymentRecordDecides = !!payment && !!paymentTx && !!survivor && paymentGross > 0 && others.every(cashOnly);
 

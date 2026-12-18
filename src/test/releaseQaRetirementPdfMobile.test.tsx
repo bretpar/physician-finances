@@ -43,7 +43,8 @@ import type { TaxBreakdownResult } from "@/hooks/useTaxBreakdown";
 
 // ── 1. The May 7 record: planned $6,840 payment with a $750 employee
 // contribution, merged into three bank deposits; the surviving $3,180 deposit
-// carries its own income entry, so the merge lineage is not proven.
+// carries its own income entry with withholding saved on it, so two records
+// compete to be the payment and nothing is settled automatically.
 const tx = (over: Record<string, unknown>): any => ({
   transaction_type: "income", entity: "WWEP", source_id: "wwep", company_type: "1099_schedule_c",
   transaction_date: "2026-05-07", excluded_from_reports: false, ...over,
@@ -62,7 +63,7 @@ const history = [
   tx({ id: "dep-9000", amount: 9000, status: "active", source_type: "plaid", linked_group_id: "g2", transaction_date: "2026-06-05" }),
 ];
 const stranded = entry({ id: "e-may", linked_transaction_id: "planned", paycheck_amount: 6840, deposited_amount: 0, retirement_401k: 750 });
-const survivorEntry = entry({ id: "e-dep", linked_transaction_id: "dep-3180", paycheck_amount: 3180, deposited_amount: 300 });
+const survivorEntry = entry({ id: "e-dep", linked_transaction_id: "dep-3180", paycheck_amount: 3180, deposited_amount: 300, federal_withholding: 400 });
 const proven = entry({ id: "e-june", linked_transaction_id: "planned-2", paycheck_amount: 10000, deposited_amount: 9000, retirement_401k: 1000, income_date: "2026-06-05" });
 const allEntries = [stranded, survivorEntry, proven];
 const active = history.filter((t) => t.status === "active");

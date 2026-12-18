@@ -1,8 +1,11 @@
-# Stage 3 — consolidated payments and separate retirement verification
-- [ ] Business ledger shows a confirmed multi-deposit payment as one expandable row at confirmed gross, with deposits as child rows and reconciliation details.
-- [ ] "Connect to Payment" for several selected transactions: existing payment or new consolidated payment; duplicate allocation and stale-confirmation protection.
-- [ ] "Contributed separately": link an existing contribution or bank transaction, or record one; pending until verified; unlink/correct; no duplicate counting.
-- [ ] Focused tests (May 7 fixture), build; unpublished, no personal records changed.
+# Payment reconciliation around one authoritative payment record
+- [x] The saved payment decides gross, taxes, retirement and deductions; linked deposits are evidence of cash. No confirmation can change saved amounts.
+- [x] Business ledger: one row per payment at the saved gross, expandable to its saved inputs, expected net, combined deposits, each deposit and status.
+- [x] "Connect to Payment" for selected rows: an existing payment, or a new payment recorded in the usual form; refuses two payments or a deposit already used.
+- [x] Deposits compared with the payment's expected net; differences stay in Link Review (edit payment, add/remove deposits, confirm with explanation, review later).
+- [x] Focused tests, build, read-only check on the account. Unpublished.
+- [ ] Waiting on the owner: whether to still build linking a separately made retirement contribution to a payment (the "Contributed separately" choice no longer exists).
+- [ ] Waiting on the owner: money saved for taxes on four payment records ($9,140) and one enriched deposit ($650) is still read from the ledger row, not the payment record.
 
 # Investment release blockers (Codex QA)
 - [x] Normalize nonnegative quarterly allocation weights; preserve frozen caps and payment handling.
