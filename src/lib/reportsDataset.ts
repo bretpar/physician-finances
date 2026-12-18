@@ -130,6 +130,8 @@ export interface ReportsDatasetArgs {
   transactionHistory?: readonly Row[] | null;
   incomeEntries?: readonly Row[] | null;
   lineageConfirmedGroupIds?: ReadonlySet<string>;
+  /** Saved payment resolutions (same rows the tax estimate reads). */
+  lineageResolutions?: ReadonlyMap<string, import("@/lib/paymentResolution").PaymentResolution>;
   companies: readonly Row[];
   mileageEntries?: readonly Row[] | null;
   homeOfficeDeductions?: readonly Row[] | null;
@@ -266,6 +268,7 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
     allIncomeEntries: entriesAll,
     countedIncomeEntries: entriesAll.filter((e) => e.status !== "merged"),
     confirmedGroupIds: args.lineageConfirmedGroupIds,
+    resolutions: args.lineageResolutions,
   });
 
   // Canonical classification shared with the tax estimate and Business Profit:
@@ -414,9 +417,9 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
   const reportedSummaryRows = eligible.filter(isYtdSummaryReportRow);
   if (reportedSummaryRows.length > 0) notes.push(`Includes ${money(reportedSummaryRows.filter((t) => t.transaction_type === "income").reduce((s, t) => s + abs(t.amount), 0))} of income and ${money(reportedSummaryRows.filter((t) => t.transaction_type === "expense").reduce((s, t) => s + abs(t.amount), 0))} of expenses from year-to-date summaries that have no ledger entry, dated at the end of the summary period.`);
   if (pendingCount > 0) notes.push(`${pendingCount} automatically converted Planner ${pendingCount === 1 ? "record" : "records"} (${money(pendingAmount)}) still awaiting review in the ledger ${pendingCount === 1 ? "is" : "are"} not included until confirmed as actual.`);
-  const applied = lineage.findings.filter((f) => f.status === "authoritative_gross_applied");
+  const applied = lineage.findings.filter((f) => f.status === "authoritative_gross_applied" || f.status === "user_resolved");
   if (applied.length > 0) notes.push(`${applied.length} merged ${applied.length === 1 ? "payment uses" : "payments use"} the confirmed gross income instead of the net bank deposit, counted once.`);
-  const unresolved = lineage.findings.filter((f) => f.status !== "authoritative_gross_applied");
+  const unresolved = lineage.findings.filter((f) => f.status !== "authoritative_gross_applied" && f.status !== "user_resolved");
   if (unresolved.length > 0) notes.push(`${unresolved.length} merged ${unresolved.length === 1 ? "payment is" : "payments are"} reported at the bank-deposit amount because the gross amount is not yet confirmed (see Link Review).`);
   if (unmapped > 0) notes.push(`${unmapped} ${unmapped === 1 ? "expense has" : "expenses have"} a category label outside the standard list and ${unmapped === 1 ? "is" : "are"} shown under Other expenses.`);
   if (signed.appliedRefunds > 0) notes.push(`${money(signed.appliedRefunds)} of expense refunds reduce the expense category they were recorded under and follow that category's treatment.`);

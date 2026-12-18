@@ -17,6 +17,8 @@ import { useTaxModeStore, type TaxMode as SharedTaxMode } from "@/lib/taxModeSto
 import { useIncomeEntries, useWeightedIncome } from "@/hooks/useIncome";
 import { usePersonalIncomeEntries } from "@/hooks/usePersonalIncome";
 import { useTransactions, useTransactionHistory } from "@/hooks/useTransactions";
+import { useLineageConfirmationsQuery } from "@/hooks/useLineageConfirmations";
+import { parseLineageConfirmations } from "@/lib/paymentResolution";
 import { resolveLineageForTaxContext, confirmedGrossByTransactionId } from "@/lib/lineageContext";
 import { useTaxSettings, resolveEffectiveSsWageCap } from "@/hooks/useTaxSettings";
 import { useMileageYTD, getMileageEntryDeduction } from "@/hooks/useMileage";
@@ -604,21 +606,14 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   // Validate income links BEFORE any estimate/export uses them. Read-only.
   // Merge-lineage mappings the user has explicitly confirmed (Link Review).
   // Stored as review keys only — confirming never edits a financial record.
-  const lineageQ = useQuery({
-    queryKey: ["link-review-dismissals", "lineage"],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("link_review_dismissals").select("item_key").like("item_key", "lineage-confirm:%");
-      if (error) throw error;
-      return (data ?? []).map((r) => r.item_key as string);
-    },
-  });
+  const lineageQ = useLineageConfirmationsQuery();
   const { data: lineageConfirmationKeys, isLoading: lineageLoading } = lineageQ;
   // Confirmed duplicate sales change taxable investment income, so this
   // request is a required input like every other one below.
   const invDupQ = useInvestmentDuplicateConfirmationsQuery();
   const investmentDuplicateKeys = invDupQ.data ?? NO_DUPLICATE_KEYS;
-  const lineageConfirmations = useMemo(
-    () => new Set((lineageConfirmationKeys ?? []).map((k) => k.slice("lineage-confirm:".length))),
+  const { confirmedGroupIds: lineageConfirmations, resolutions: lineageResolutions } = useMemo(
+    () => parseLineageConfirmations(lineageConfirmationKeys),
     [lineageConfirmationKeys],
   );
   const linkIssues = useMemo(
@@ -950,6 +945,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       allIncomeEntries: (incomeEntries || []) as any[],
       countedIncomeEntries: (reconciledIncomeEntries || []) as any[],
       confirmedGroupIds: lineageConfirmations,
+      resolutions: lineageResolutions,
     }) as { transactions: any[]; incomeEntries: NonNullable<typeof reconciledIncomeEntries>; findings: MergeLineageFinding[] };
     const replacementContext = excludeIncomeTransactionFromTaxContext(
       lineage.transactions as typeof matchingTxs,
@@ -1036,7 +1032,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         matchingTransactions: matchingTxs,
       },
     };
-  }, [currentYear, transactions, reconciledIncomeEntries, personalEntries, stockTxs, investmentEntries, companies, rates?.businessStateTaxApplicationMode, rates?.businessStateTaxCompanyIds, todayStr, currentYear, options.excludeTransactionId, options.excludeInvestmentEntryId, lineageConfirmations, transactionHistory, incomeEntries, incomeClassifier, ytdBusinessReconciliation, ytdBusinessReconciliationActual]);
+  }, [currentYear, transactions, reconciledIncomeEntries, personalEntries, stockTxs, investmentEntries, companies, rates?.businessStateTaxApplicationMode, rates?.businessStateTaxCompanyIds, todayStr, currentYear, options.excludeTransactionId, options.excludeInvestmentEntryId, lineageConfirmations, lineageResolutions, transactionHistory, incomeEntries, incomeClassifier, ytdBusinessReconciliation, ytdBusinessReconciliationActual]);
 
   // Every saved input the calculation reads must have loaded once before any
   // estimate is produced: a Planner override or conversion arriving late used

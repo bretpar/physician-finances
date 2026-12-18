@@ -8,6 +8,8 @@
  */
 import { applyMergeLineageGross, type MergeLineageFinding } from "@/lib/taxRecordSelection";
 
+import type { PaymentResolution } from "@/lib/paymentResolution";
+
 type Row = Record<string, any>;
 
 export function resolveLineageForTaxContext<T extends Row, E extends Row>(args: {
@@ -18,11 +20,13 @@ export function resolveLineageForTaxContext<T extends Row, E extends Row>(args: 
   /** Income entries already selected for counting (orphan-filtered, deduped). */
   countedIncomeEntries: E[];
   confirmedGroupIds?: ReadonlySet<string>;
+  /** Saved payment resolutions for groups the lineage cannot prove (Review Payment). */
+  resolutions?: ReadonlyMap<string, PaymentResolution>;
 }): { transactions: T[]; incomeEntries: E[]; findings: MergeLineageFinding[] } {
   const history = args.transactionHistory && args.transactionHistory.length ? args.transactionHistory : args.activeTransactions;
   // Merged income entries (resolved via income_entry_links) are never stranded gross-pay candidates.
   const candidates = args.allIncomeEntries.filter((e) => e.status !== "merged");
-  const res = applyMergeLineageGross(history as Row[], candidates as Row[], { confirmedGroupIds: args.confirmedGroupIds });
+  const res = applyMergeLineageGross(history as Row[], candidates as Row[], { confirmedGroupIds: args.confirmedGroupIds, resolutions: args.resolutions });
 
   const patchedTx = new Map<string, Row>();
   for (const t of res.transactions) if ((t as Row).lineage_net_deposit != null) patchedTx.set(t.id, t);

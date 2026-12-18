@@ -47,6 +47,9 @@ export const RECONCILIATION_STATUS_LABEL: Record<ReconciliationStatus, string> =
 export interface DifferenceAcceptance {
   expectedCents: number;
   deposits: Array<{ id: string; cents: number }>;
+  /** Why the user accepted it (Review Payment). Never part of the match. */
+  reason?: "partial_payment" | "other";
+  explanation?: string;
 }
 
 export interface Reconciliation {
@@ -113,6 +116,8 @@ export function parseAcceptance(note: string | null | undefined): DifferenceAcce
       deposits: v.deposits
         .filter((d: any) => d && typeof d.id === "string")
         .map((d: any) => ({ id: d.id, cents: Math.round(Number(d.cents) || 0) })),
+      ...(v.reason === "partial_payment" || v.reason === "other" ? { reason: v.reason } : {}),
+      ...(typeof v.explanation === "string" && v.explanation.trim() ? { explanation: v.explanation.trim() } : {}),
     };
   } catch {
     return null;

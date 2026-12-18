@@ -54,6 +54,7 @@ import { syncIncomeEntryHsa } from "@/lib/incomeEntryHsaSync";
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { computeBusinessSummary, BUSINESS_COMPANY_TYPES } from "@/lib/businessSummary";
 import { useConfirmedGrossAmounts } from "@/hooks/useConfirmedGrossAmounts";
+import { usePaymentConflictReviews, PaymentConflictReviewDialog } from "@/components/PaymentConflictReview";
 import { buildIncomeClassifier, isInterestLikeIncome as isInterestIncomeTransaction, isUnassignedOrAutoAssignedInterest } from "@/lib/incomeTransactionClassification";
 import { isConfirmedRecordedReceipt, reconcileBusinessYtdSummaries } from "@/lib/ytdBusinessReconciliation";
 import { useYtdCatchupEntries } from "@/hooks/useYtdCatchup";
@@ -209,6 +210,8 @@ export default function Transactions() {
   const actualAsOf = getTodayLocalDateString();
   // Merged payments count at their confirmed gross, as in the tax estimate.
   const confirmedGrossAmounts = useConfirmedGrossAmounts();
+  const conflictReviews = usePaymentConflictReviews();
+  const [conflictGroupId, setConflictGroupId] = useState<string | null>(null);
   const ytdMirrorAmounts = useMemo(() => {
     return reconcileBusinessYtdSummaries({
       catchups: (ytdCatchupEntries || []) as any[],
@@ -3145,9 +3148,21 @@ export default function Transactions() {
                   onCountAsIncome={() => classifyReleasedDeposit.mutate(tx.id, { onSuccess: () => setDetailTx(null) })}
                   onLinkElsewhere={() => { const id = tx.id; setDetailTx(null); startLinkingFrom(id); }}
                 />
+              ) : tx.linked_group_id && conflictReviews.has(tx.linked_group_id) ? (
+                <div className="space-y-2 rounded-lg border border-border p-3" data-testid="payment-conflict-notice">
+                  <p className="text-xs text-foreground">
+                    {conflictReviews.get(tx.linked_group_id)!.resolution && !conflictReviews.get(tx.linked_group_id)!.resolutionStale
+                      ? "You confirmed the gross income for this payment. Your saved records were not changed."
+                      : "Two income records exist for this payment and only one is counted."}
+                  </p>
+                  <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setConflictGroupId(tx.linked_group_id!)}>Review payment</Button>
+                  <PaymentConflictReviewDialog groupId={conflictGroupId} onClose={() => setConflictGroupId(null)} />
+                </div>
               ) : depositRecord ? (
                 <DepositReconciliationCard
                   record={depositRecord}
+                  gross={confirmedGrossAmounts.get(tx.id) ?? Math.abs(Number(tx.amount) || 0)}
+                  details={incomeByLinkedTx.get(tx.id) as any}
                   unlinkPending={unlinkMatchGroupItem.isPending}
                   onAddDeposit={() => { const id = tx.id; setDetailTx(null); startLinkingFrom(id); }}
                   onUnlinkDeposit={tx.linked_group_id ? (itemId) => unlinkMatchGroupItem.mutate({ itemId, groupId: tx.linked_group_id! }) : undefined}

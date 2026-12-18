@@ -1,14 +1,13 @@
 import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import ReviewPaymentDialog from "@/components/ReviewPaymentDialog";
+import { buildDifferenceReview, type PaymentReview } from "@/lib/paymentResolution";
 import {
-  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription,
-} from "@/components/ui/dialog";
-import {
-  buildAcceptance, fromCents, isOpenForDeposits, RECONCILIATION_STATUS_LABEL, type ReconciliationStatus,
+  buildAcceptance, fromCents, isOpenForDeposits, RECONCILIATION_STATUS_LABEL, type ReconciliationStatus, type DifferenceAcceptance,
 } from "@/lib/depositReconciliation";
 import {
-  useAcceptDepositDifference, useReopenDepositDifference, type RecordReconciliation,
+  useAcceptDepositDifference, useReopenDepositDifference, useDepositDifferenceAcceptances, type RecordReconciliation,
 } from "@/hooks/useDepositReconciliation";
 import { formatDateShort } from "@/lib/localDate";
 
@@ -28,6 +27,31 @@ export function ReconciliationStatusBadge({ status, className }: { status: Recon
       {RECONCILIATION_STATUS_LABEL[status]}
     </span>
   );
+}
+
+/** Review Payment model for a linked paycheck or payment, from its existing reconciliation. */
+export function reviewOfRecord(
+  record: RecordReconciliation,
+  extra: { gross?: number; entry?: Record<string, any> | null; acceptance?: DifferenceAcceptance | null } = {},
+): PaymentReview {
+  const r = record.reconciliation;
+  const confirmed = r.status === "confirmed_difference";
+  return buildDifferenceReview({
+    key: record.acceptanceKey,
+    groupId: record.groupId,
+    label: record.label,
+    date: record.date,
+    gross: extra.gross ?? (Number(extra.entry?.gross_amount) || Number(extra.entry?.paycheck_amount) || fromCents(r.expectedCents)),
+    entry: extra.entry,
+    expectedCents: r.expectedCents,
+    receivedCents: r.receivedCents,
+    deposits: record.deposits
+      .filter((d) => r.deposits.some((c) => c.id === d.id) || r.pendingDeposits.some((c) => c.id === d.id))
+      .map((d) => ({ id: d.id, itemId: d.itemId, label: d.label, date: d.date ?? null, amount: Math.abs(d.amount), account: d.account, pending: d.pending })),
+    confirmed,
+    confirmedExplanation: confirmed ? (extra.acceptance?.reason === "partial_payment" ? [`Partial payment`, extra.acceptance?.explanation].filter(Boolean).join(" — ") : extra.acceptance?.explanation) : undefined,
+    acceptanceStale: r.acceptanceStale,
+  });
 }
 
 function DepositList({ record, onUnlinkDeposit, unlinkPending }: {
@@ -91,9 +115,12 @@ function Totals({ record }: { record: RecordReconciliation }) {
  * chooses to finish. Nothing here edits gross pay, withholding or deductions.
  */
 export default function DepositReconciliationCard({
-  record, onAddDeposit, onUnlinkDeposit, onReviewDetails, onEditAllocation, unlinkPending, className,
+  record, onAddDeposit, onUnlinkDeposit, onReviewDetails, onEditAllocation, unlinkPending, className, gross, details,
 }: {
   record: RecordReconciliation;
+  /** Saved gross of the payment and its saved payroll detail, shown in Review Payment. */
+  gross?: number;
+  details?: Record<string, any> | null;
   /** Opens the combined-payment review for the deposit this paycheck is a share of. */
   onEditAllocation?: (depositEntryId: string) => void;
   onAddDeposit?: () => void;
@@ -105,6 +132,7 @@ export default function DepositReconciliationCard({
   const [reviewOpen, setReviewOpen] = useState(false);
   const accept = useAcceptDepositDifference();
   const reopen = useReopenDepositDifference();
+  const acceptance = useDepositDifferenceAcceptances().data?.get(record.acceptanceKey) ?? null;
   const r = record.reconciliation;
   const mismatch = r.deposits.length > 0 && r.differenceCents !== 0;
 
@@ -133,6 +161,9 @@ export default function DepositReconciliationCard({
         {mismatch && r.status !== "confirmed_difference" && (
           <Button size="sm" className="h-7 text-xs" onClick={() => setReviewOpen(true)}>Finish reconciling</Button>
         )}
+        {!(mismatch && r.status !== "confirmed_difference") && r.deposits.length > 0 && (
+          <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setReviewOpen(true)}>Review payment</Button>
+        )}
         {r.status === "confirmed_difference" && (
           <Button size="sm" variant="ghost" className="h-7 text-xs" disabled={reopen.isPending} onClick={() => reopen.mutate(record.acceptanceKey)}>
             Reopen for more deposits
@@ -140,40 +171,22 @@ export default function DepositReconciliationCard({
         )}
       </div>
 
-      <Dialog open={reviewOpen} onOpenChange={setReviewOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Deposits don&apos;t match the expected amount</DialogTitle>
-            <DialogDescription>
-              {record.label}{record.date ? ` · ${formatDateShort(record.date)}` : ""}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3">
-            <DepositList record={record} />
-            <Totals record={record} />
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              Confirming keeps your gross pay, withholding and deductions exactly as saved. If the deposits or the expected amount change later, you&apos;ll be asked to review again.
-            </p>
-            <div className="flex flex-col gap-2">
-              <Button variant="outline" onClick={() => setReviewOpen(false)}>Keep open for additional deposits</Button>
-              <Button
-                disabled={accept.isPending}
-                onClick={() =>
-                  accept.mutate(
-                    { key: record.acceptanceKey, acceptance: buildAcceptance(fromCents(r.expectedCents), r.deposits) },
-                    { onSuccess: () => setReviewOpen(false) },
-                  )
-                }
-              >
-                Confirm actual deposited amount
-              </Button>
-              {onReviewDetails && (
-                <Button variant="ghost" onClick={() => { setReviewOpen(false); onReviewDetails(); }}>Review paycheck details</Button>
-              )}
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <ReviewPaymentDialog
+        open={reviewOpen}
+        onOpenChange={setReviewOpen}
+        review={reviewOpen ? reviewOfRecord(record, { gross, entry: details, acceptance }) : null}
+        pending={accept.isPending || reopen.isPending || unlinkPending}
+        onAddDeposit={onAddDeposit ? () => { setReviewOpen(false); onAddDeposit(); } : undefined}
+        onUnlinkDeposit={onUnlinkDeposit}
+        onEditDetails={onReviewDetails ? () => { setReviewOpen(false); onReviewDetails(); } : undefined}
+        onReopenDifference={() => reopen.mutate(record.acceptanceKey)}
+        onConfirmDifference={({ reason, explanation }) =>
+          accept.mutate(
+            { key: record.acceptanceKey, acceptance: { ...buildAcceptance(fromCents(r.expectedCents), r.deposits), reason, ...(explanation.trim() ? { explanation: explanation.trim() } : {}) } },
+            { onSuccess: () => setReviewOpen(false) },
+          )
+        }
+      />
     </section>
   );
 }

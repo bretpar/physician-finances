@@ -2541,6 +2541,7 @@ export default function PersonalIncome() {
               ) : depositRecord && !isYtd && !isLoss ? (
                 <DepositReconciliationCard
                   record={depositRecord}
+                  details={e as any}
                   unlinkPending={unlinkIncomeMatchItem.isPending}
                   onAddDeposit={() => { const target = e; setDetailEntry(null); setTimeout(() => setLinkModalEntry(target), 0); }}
                   onUnlinkDeposit={linkedGroupId ? (itemId) => unlinkIncomeMatchItem.mutate({ itemId, groupId: linkedGroupId }) : undefined}

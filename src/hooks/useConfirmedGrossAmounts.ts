@@ -1,6 +1,6 @@
 import { useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
+import { useLineageConfirmationsQuery } from "@/hooks/useLineageConfirmations";
+import { parseLineageConfirmations } from "@/lib/paymentResolution";
 import { useTransactions, useTransactionHistory } from "@/hooks/useTransactions";
 import { useIncomeEntries } from "@/hooks/useIncome";
 import { resolveLineageForTaxContext, confirmedGrossByTransactionId } from "@/lib/lineageContext";
@@ -17,14 +17,7 @@ export function useConfirmedGrossAmounts(): ReadonlyMap<string, number> {
   const { data: transactions } = useTransactions();
   const { data: transactionHistory } = useTransactionHistory();
   const { data: incomeEntries } = useIncomeEntries();
-  const { data: keys } = useQuery({
-    queryKey: ["link-review-dismissals", "lineage"],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("link_review_dismissals").select("item_key").like("item_key", "lineage-confirm:%");
-      if (error) throw error;
-      return (data ?? []).map((r) => r.item_key as string);
-    },
-  });
+  const { data: rows } = useLineageConfirmationsQuery();
   return useMemo(() => {
     if (!transactions || !incomeEntries) return EMPTY;
     const lineage = resolveLineageForTaxContext({
@@ -32,8 +25,8 @@ export function useConfirmedGrossAmounts(): ReadonlyMap<string, number> {
       transactionHistory: transactionHistory as any[] | undefined,
       allIncomeEntries: incomeEntries as any[],
       countedIncomeEntries: [],
-      confirmedGroupIds: new Set((keys ?? []).map((k) => k.slice("lineage-confirm:".length))),
+      ...parseLineageConfirmations(rows),
     });
     return confirmedGrossByTransactionId(lineage.transactions as any[]);
-  }, [transactions, transactionHistory, incomeEntries, keys]);
+  }, [transactions, transactionHistory, incomeEntries, rows]);
 }

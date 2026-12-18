@@ -1,4 +1,6 @@
 import { useFinancialYear } from "@/lib/financialYearStore";
+import { useLineageConfirmationsQuery } from "@/hooks/useLineageConfirmations";
+import { parseLineageConfirmations } from "@/lib/paymentResolution";
 import { useQuarterDashboardState, findQuarterState } from "@/hooks/useQuarterDashboardState";
 import { carryforwardForYear } from "@/lib/investmentCalculation";
 import { buildReportsIncomeSummary } from "@/lib/reportsIncomeSummary";
@@ -161,18 +163,8 @@ export default function Reports() {
 
 
   // Merge-lineage mappings confirmed in Link Review (same keys the tax estimate reads).
-  const { data: lineageConfirmationKeys } = useQuery({
-    queryKey: ["link-review-dismissals", "lineage"],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("link_review_dismissals").select("item_key").like("item_key", "lineage-confirm:%");
-      if (error) throw error;
-      return (data ?? []).map((r) => r.item_key as string);
-    },
-  });
-  const lineageConfirmations = useMemo(
-    () => new Set((lineageConfirmationKeys ?? []).map((k) => k.slice("lineage-confirm:".length))),
-    [lineageConfirmationKeys],
-  );
+  const { data: lineageRows } = useLineageConfirmationsQuery();
+  const { confirmedGroupIds: lineageConfirmations, resolutions: lineageResolutions } = useMemo(() => parseLineageConfirmations(lineageRows), [lineageRows]);
 
   // One recorded-actuals dataset for the summary, worksheets, PDF and CSV.
   const dataset = useMemo(
@@ -185,13 +177,14 @@ export default function Reports() {
         transactionHistory,
         incomeEntries,
         lineageConfirmedGroupIds: lineageConfirmations,
+        lineageResolutions,
         companies,
         mileageEntries: reportMileage,
         homeOfficeDeductions,
         ytdMirrorAmounts,
         ytdSummaries: reconciledYtdSummaries,
       }),
-    [taxYearNum, cutoff, taxCompany, transactions, transactionHistory, incomeEntries, lineageConfirmations, companies, reportMileage, homeOfficeDeductions, ytdMirrorAmounts, reconciledYtdSummaries],
+    [taxYearNum, cutoff, taxCompany, transactions, transactionHistory, incomeEntries, lineageConfirmations, lineageResolutions, companies, reportMileage, homeOfficeDeductions, ytdMirrorAmounts, reconciledYtdSummaries],
   );
   /** Active transactions with the confirmed gross applied (in memory only). */
   const reportTransactions = dataset.lineageTransactions as typeof transactions;
