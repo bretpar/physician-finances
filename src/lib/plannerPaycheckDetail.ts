@@ -24,6 +24,8 @@ import {
   splitEmployeeDeferral, withPayrollDetail, type PayrollDetail,
 } from "./payrollDetail";
 import { hydratePaycheckClassified, paycheckDetail } from "./personalPaycheckPayload";
+import type { RetirementFundingDefaults } from "./paymentCashTreatment";
+import type { EmployeeRetirementFunding, EmployerRetirementFunding } from "./payrollDetail";
 
 const pos = (v: unknown) => {
   const n = typeof v === "number" ? v : parseFloat(String(v ?? ""));
@@ -39,6 +41,9 @@ export interface PlannerClassifiedForm {
   mandatory_pension: string;
   employer_db_pension: string;
   after_tax_deductions: string;
+  /** Funding method the user picked ("" / absent = untouched). Cash only. */
+  funding_employee?: EmployeeRetirementFunding | "";
+  funding_employer?: EmployerRetirementFunding | "";
 }
 
 export const EMPTY_PLANNER_CLASSIFIED: PlannerClassifiedForm = {
@@ -83,13 +88,23 @@ export interface PlannerClassifiedResult {
 }
 
 /** Saved amounts for the editor's classified fields. */
-export function buildPlannerClassified(form: PlannerClassifiedForm, source?: PlannerClassifiedSource | null): PlannerClassifiedResult {
+export function buildPlannerClassified(
+  form: PlannerClassifiedForm,
+  source?: PlannerClassifiedSource | null,
+  /** Employer amount in the editor, the company's funding defaults (new plans only) and its legacy setting. */
+  funding?: { employerAmount?: unknown; defaults?: RetirementFundingDefaults | null; employerReduces?: boolean },
+): PlannerClassifiedResult {
   const detail = normalizePayrollDetail(paycheckDetail(
     {
       retirement_pretax: form.retirement_401k, retirement_roth: form.retirement_roth, mandatory_pension: form.mandatory_pension,
       employer_db_pension: form.employer_db_pension, after_tax_deductions: form.after_tax_deductions,
+      funding_employee: form.funding_employee, funding_employer: form.funding_employer,
+      ...(funding ? { employer_retirement_contribution: String(pos(funding.employerAmount)) } : {}),
     },
-    { savedNotes: sourceNotes(source), savedRetirement: source?.retirement401k ?? 0 },
+    {
+      savedNotes: sourceNotes(source), savedRetirement: source?.retirement401k ?? 0,
+      fundingDefaults: funding?.defaults, employerReduces: { retirement: !!funding?.employerReduces, hsa: false },
+    },
   ));
   return {
     retirement401k: cents(pos(form.retirement_401k) + pos(form.retirement_roth)),

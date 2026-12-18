@@ -83,7 +83,7 @@ export default function ReviewPaymentDialog({
         <dl className="space-y-1.5 text-sm" data-testid="review-payment-amounts">
           <Row label={conflict ? "Gross on your saved entry" : "Gross income (from the saved payment)"} value={usd(review.originalGross)} />
           <Row label="Counted as income" value={usd(review.countedNow)} tone={conflict && review.countedNow !== review.originalGross ? "text-destructive" : undefined} />
-          <Row label="Expected net payment" value={usd(expectedNet)} />
+          <Row label="Expected bank deposit" value={usd(expectedNet)} />
         </dl>
 
         <section className="min-w-0 space-y-1.5 rounded-lg border border-border p-3">

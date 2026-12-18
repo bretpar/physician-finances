@@ -19,6 +19,8 @@ import { formatDate as formatDateDisplay, formatDateTime } from "@/lib/localDate
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import RetirementFundingSelect from "@/components/RetirementFundingSelect";
+import { EMPLOYEE_RETIREMENT_FUNDING_KEY, employerFundingSettingsPatch, resolveRetirementFundingDefaults } from "@/lib/paymentCashTreatment";
 import { Switch } from "@/components/ui/switch";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
@@ -1544,7 +1546,32 @@ export function CompaniesSection() {
                                       </Select>
                                     </div>
                                   )}
-                                  {childKey && visibility[opt.key] && childKey !== HEALTHCARE_PRETAX_PAYROLL_KEY && (
+                                  {opt.key === "retirement_401k" && visibility[opt.key] && (
+                                    <RetirementFundingSelect
+                                      side="employee"
+                                      className="pl-6"
+                                      label="Default for new payments: how is it funded?"
+                                      testId="settings-company-employee_retirement_funding"
+                                      value={resolveRetirementFundingDefaults(normalizeFilingType(getValue(company, "companyType") as string), savedVisibility).employee}
+                                      onChange={(v) => setField(company.id, "advancedFieldVisibility", { ...savedVisibility, [EMPLOYEE_RETIREMENT_FUNDING_KEY]: v } as unknown as typeof savedVisibility)}
+                                    />
+                                  )}
+                                  {childKey === EMPLOYER_RETIREMENT_REDUCES_PAYCHECK_KEY && visibility[opt.key] && (
+                                    <div data-testid={`settings-company-${childKey}`}>
+                                      <RetirementFundingSelect
+                                        side="employer"
+                                        className="pl-6"
+                                        label="Default for new payments: how is it funded?"
+                                        testId="settings-company-employer_retirement_funding"
+                                        value={resolveRetirementFundingDefaults(normalizeFilingType(getValue(company, "companyType") as string), savedVisibility).employer}
+                                        onChange={(v) => setField(company.id, "advancedFieldVisibility", { ...savedVisibility, ...employerFundingSettingsPatch(v) } as unknown as typeof savedVisibility)}
+                                      />
+                                      <p className="pl-6 pt-1 text-[10px] text-muted-foreground">
+                                        "Deducted before deposit" is the earlier "reduces my paycheck" setting. Payments already saved keep their own treatment.
+                                      </p>
+                                    </div>
+                                  )}
+                                  {childKey && visibility[opt.key] && childKey !== HEALTHCARE_PRETAX_PAYROLL_KEY && childKey !== EMPLOYER_RETIREMENT_REDUCES_PAYCHECK_KEY && (
                                     <label
                                       data-testid={`settings-company-${childKey}`}
                                       className="flex items-start gap-2 pl-6 text-[11px] text-muted-foreground cursor-pointer"
@@ -1554,7 +1581,7 @@ export function CompaniesSection() {
                                         checked={savedVisibility[childKey] === true}
                                         onCheckedChange={(v) => {
                                           const next = { ...savedVisibility, [childKey]: !!v };
-                                          setField(company.id, "advancedFieldVisibility", next);
+                                          setField(company.id, "advancedFieldVisibility", next as typeof savedVisibility);
                                         }}
                                       />
                                       <span>{childLabel}</span>

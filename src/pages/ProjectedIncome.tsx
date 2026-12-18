@@ -21,6 +21,9 @@ import { recommendDeferralAdjustments } from "@/lib/annualPayrollTax";
 import { InvestmentIncompleteNotice } from "@/components/tax/InvestmentIncompleteNotice";
 import { FSA_KINDS, FSA_LABELS, fsaTotal, readPlannerFsa, plannerFsaNotes, projectFsa, readFsaConfigs, type FsaKind } from "@/lib/fsaDeductions";
 import { PLANNER_DEDUCTION_FIELDS, resolvePaycheckFieldVisibility } from "@/lib/paycheckFieldVisibility";
+import RetirementFundingSelect from "@/components/RetirementFundingSelect";
+import { resolveFormFunding, resolveRetirementFundingDefaults } from "@/lib/paymentCashTreatment";
+import { retirementCashSplit, type EmployeeRetirementFunding, type EmployerRetirementFunding, type RetirementFunding } from "@/lib/payrollDetail";
 import { employerMatchFormulaByStream, isW2CompanyType, plannerEmployerInput, plannerEmployerNotes } from "@/lib/employerMatchPaycheck";
 import { fsaConfigsByStream, healthcarePretaxByStream } from "@/hooks/useProjectedIncome";
 import { buildTotalFederalPayrollTaxes } from "@/lib/federalWithholding";
@@ -172,6 +175,9 @@ interface StreamForm {
   hsa_contribution: string;
   pre_tax_deductions: string;
   fsa_included?: Partial<Record<FsaKind, string>>;
+  /** Retirement funding method the user picked ("" / absent = untouched). Cash only. */
+  funding_employee?: EmployeeRetirementFunding | "";
+  funding_employer?: EmployerRetirementFunding | "";
   additional_tax_reserve: string;
   forecast_expense_per_period: string;
   forecast_expense_notes: string;
@@ -182,6 +188,9 @@ interface StreamForm {
 
 interface OverrideForm {
   fsa_included?: Partial<Record<FsaKind, string>>;
+  /** Retirement funding method the user picked ("" / absent = untouched). Cash only. */
+  funding_employee?: EmployeeRetirementFunding | "";
+  funding_employer?: EmployerRetirementFunding | "";
   paycheck_amount: string;
   taxes_withheld: string;
   /** Traditional (or unclassified) employee amount; the Roth part is `retirement_roth`. */
@@ -267,11 +276,14 @@ export function overrideTakeHome(
   addedFsa = 0,
   /** After-tax money in the paycheck's payroll detail (pension + other after-tax). */
   postTax = 0,
+  /** The paycheck's own funding methods (shared rule; absent = company setting). */
+  funding?: RetirementFunding | null,
 ): number {
   const fin = buildOverrideFinancials(f);
   return Math.max(0, parseAmt(f.paycheck_amount) - fin.taxes_withheld - fin.state_withholding
-    - fin.retirement_401k - fin.pre_tax_deductions
-    - (employerReduces ? fin.employer_retirement_contribution : 0) - addedFsa - Math.max(0, postTax));
+    - fin.pre_tax_deductions
+    - retirementCashSplit({ employee: fin.retirement_401k, employer: fin.employer_retirement_contribution, funding, employerReducesByDefault: employerReduces }).fromDeposit
+    - addedFsa - Math.max(0, postTax));
 }
 
 /**
@@ -936,6 +948,16 @@ export default function ProjectedIncome() {
     return resolveEmployerPaycheckReduction(filingType, company?.advancedFieldVisibility);
   }, [companies, form.source_id, form.ui_income_subtype]);
 
+  /** Company funding defaults for the form's employer (applied to a new plan only). */
+  const formFundingDefaults = useMemo(() => {
+    const company = form.source_id ? companies.find((c) => c.id === form.source_id) : undefined;
+    const meta = subtypeMeta(form.ui_income_subtype);
+    const filingType = company?.companyType
+      ? normalizeFilingType(company.companyType)
+      : (meta?.filingType ?? normalizeFilingType(form.ui_income_subtype));
+    return resolveRetirementFundingDefaults(filingType, company?.advancedFieldVisibility as any);
+  }, [companies, form.source_id, form.ui_income_subtype]);
+
   /** "Copy a previous paycheck" source, while the form still names that paycheck's employer. */
   const planSource = !editingId && !copySource && planPaycheck && planPaycheck.employer === (form.source_id || form.source_name.trim().toLowerCase())
     ? planPaycheck.source : null;
@@ -960,6 +982,8 @@ export default function ProjectedIncome() {
       // A new plan never saves an amount whose field this employer hides.
       { ...form, retirement_401k: visibleFields.retirement_401k || formClassifiedSource ? form.retirement_401k : "" },
       formClassifiedSource,
+      // Company funding defaults reach a NEW plan only; a saved or copied one keeps its own methods.
+      { employerAmount: num(form.employer_retirement_contribution), defaults: editingId ? null : formFundingDefaults, employerReduces: formEmployerReduces.retirement },
     );
     return {
       classified, included, preTaxHidden,
@@ -983,7 +1007,13 @@ export default function ProjectedIncome() {
     const form = preTaxHidden
       ? { ...overrideForm, pre_tax_deductions: String(preTaxWithIncludedFsa(overrideForm.pre_tax_deductions, readPlannerFsa(existing ? existing.notes : stream?.notes), included)) }
       : overrideForm;
-    return { form, included, preTaxHidden, classified: buildPlannerClassified(overrideForm, source), existing, stream };
+    const employerReduces = employerSettingsForStream(streamId).reduces;
+    const classified = buildPlannerClassified(overrideForm, source, {
+      // A blank employer field means "automatic": the occurrence's own amount keeps its method.
+      employerAmount: overrideForm.employer_retirement_contribution.trim() === "" ? Number(entry?.employerRetirementContribution) || 0 : num(overrideForm.employer_retirement_contribution),
+      employerReduces,
+    });
+    return { form, included, preTaxHidden, classified, existing, stream, employerReduces, savedFunding: source?.detail.fund };
   };
 
   /** Visibility + paycheck-reduction for a saved stream's company (used by occurrence overrides). */
@@ -2643,11 +2673,13 @@ export default function ProjectedIncome() {
                 gross
                 - totalFederal
                 - num(form.state_withholding)
-                - retirement
+                - retirementCashSplit({
+                    employee: retirement, employer: num(form.employer_retirement_contribution),
+                    funding: money.classified.detail.fund, employerReducesByDefault: formEmployerReduces.retirement,
+                  }).fromDeposit
                 - num(form.healthcare_deduction)
                 - hsa
                 - fsaProjection.preTaxDeductions
-                - (formEmployerReduces.retirement ? num(form.employer_retirement_contribution) : 0)
                 - money.classified.postTax
               );
               const taxesToSave = num(form.additional_tax_reserve) > 0
@@ -2827,6 +2859,26 @@ export default function ProjectedIncome() {
                             onChange={(e) => setField("employer_retirement_contribution", e.target.value)} />
                         </div>
                       )}
+                      {(() => {
+                        // Funding methods: picked, else saved on this plan / copied paycheck, else the employer default.
+                        const view = resolveFormFunding({
+                          chosen: { employee: form.funding_employee, employer: form.funding_employer },
+                          saved: formClassifiedSource?.detail.fund, defaults: editingId ? null : formFundingDefaults,
+                          employerReduces: formEmployerReduces.retirement,
+                        }).effective;
+                        return (
+                          <>
+                            {num(form.retirement_401k) + num(form.retirement_roth) > 0 && (
+                              <RetirementFundingSelect side="employee" testId="planner-funding-employee" value={view.ee}
+                                onChange={(v) => setForm((p) => ({ ...p, funding_employee: v }))} />
+                            )}
+                            {num(form.employer_retirement_contribution) > 0 && (
+                              <RetirementFundingSelect side="employer" testId="planner-funding-employer" value={view.er}
+                                onChange={(v) => setForm((p) => ({ ...p, funding_employer: v }))} />
+                            )}
+                          </>
+                        );
+                      })()}
                       {showField("employer_db_pension") && (
                         <div className="space-y-1.5">
                           <Label className="text-xs text-muted-foreground">Employer pension funding</Label>
@@ -3173,6 +3225,25 @@ export default function ProjectedIncome() {
                               {ovVis.show("employer_retirement_contribution") &&
                                 field("Employer contribution", "employer_retirement_contribution", "override-employer-retirement")}
                               {ovVis.show("employer_db_pension") && field("Employer pension funding", "employer_db_pension", "override-employer-db-pension")}
+                              {(() => {
+                                const m = overrideMoney();
+                                const view = resolveFormFunding({
+                                  chosen: { employee: overrideForm.funding_employee, employer: overrideForm.funding_employer },
+                                  saved: m.savedFunding, employerReduces: m.employerReduces,
+                                }).effective;
+                                return (
+                                  <>
+                                    {num(overrideForm.retirement_401k) + num(overrideForm.retirement_roth) > 0 && (
+                                      <RetirementFundingSelect side="employee" testId="override-funding-employee" value={view.ee}
+                                        onChange={(v) => setOverrideForm((p) => ({ ...p, funding_employee: v }))} />
+                                    )}
+                                    {(num(overrideForm.employer_retirement_contribution) > 0 || Number(overridePayroll?.entry?.employerRetirementContribution) > 0) && (
+                                      <RetirementFundingSelect side="employer" testId="override-funding-employer" value={view.er}
+                                        onChange={(v) => setOverrideForm((p) => ({ ...p, funding_employer: v }))} />
+                                    )}
+                                  </>
+                                );
+                              })()}
                               {!ovVis.show("roth_retirement") && rothAmt > 0 && (
                                 <p className="col-span-2 text-xs text-muted-foreground" data-testid="override-roth-kept-note">
                                   Also keeps {fmtFull(rothAmt)} Roth, which this employer's settings hide.
@@ -3228,7 +3299,7 @@ export default function ProjectedIncome() {
                       !!overrideTarget && employerSettingsForStream(overrideTarget.streamId).reduces,
                       projectFsa(num(money.form.pre_tax_deductions), overrideTarget ? fsaConfigsByStream(streams, companies)[overrideTarget.streamId] ?? {} : {}, overrideForm.new_date || overrideTarget?.date || "",
                         money.included).fsaAddedAmount,
-                      money.classified.postTax));
+                      money.classified.postTax, money.classified.detail.fund));
                   })()}
                 </span>
               </div>
@@ -3600,7 +3671,7 @@ export default function ProjectedIncome() {
               ...FSA_KINDS.filter((k) => (e.fsaDeductions?.[k] || 0) > 0).map((k) => ({ label: `− ${FSA_LABELS[k]}`, value: fmtFull(e.fsaDeductions?.[k] ?? 0), mono: true })),
               ...(Math.max(0, e.preTaxDeductions - fsaTotal(e.fsaDeductions ?? {})) > 0 ? [{ label: "− Other pre-tax", value: fmtFull(Math.max(0, e.preTaxDeductions - fsaTotal(e.fsaDeductions ?? {}))), mono: true }] : []),
               ...(e.healthcareDeduction > 0 ? [{ label: "− Healthcare", value: fmtFull(e.healthcareDeduction), mono: true }] : []),
-              { label: "Expected net deposit", value: fmtFull(Math.max(0, e.netAmount ?? 0)), mono: true },
+              { label: "Expected bank deposit", value: fmtFull(Math.max(0, e.netAmount ?? 0)), mono: true },
               ...(Number(e.payrollDetail?.employerDb) > 0 ? [{ label: "Employer pension funding", value: fmtFull(Number(e.payrollDetail?.employerDb)), mono: true }] : []),
               ...(fsaTotal(e.fsaDeductions ?? {}) > 0 ? [{ label: "FSA lowers net pay by", value: fmtFull(fsaTotal(e.fsaDeductions ?? {})), mono: true }] : []),
               ...((e.employerRetirementContribution || 0) > 0 || (e.type === "paycheck" && isW2CompanyType(e.streamCompanyType) && plannerEmployerInput(override?.action === "modify" ? override : streams.find((s) => s.id === e.streamId)) !== "")

@@ -57,7 +57,9 @@ import { useConfirmedGrossAmounts } from "@/hooks/useConfirmedGrossAmounts";
 import { usePaymentConflictReviews, PaymentConflictReviewDialog } from "@/components/PaymentConflictReview";
 import { useAuthoritativePayments } from "@/hooks/useAuthoritativePayments";
 import ConsolidatedPaymentDetails from "@/components/ConsolidatedPaymentDetails";
-import { isRetirementMadeSeparately, stripRetirementSeparate, withRetirementSeparate } from "@/lib/paymentCashTreatment";
+import { readRetirementFunding, resolveFormFunding, resolveRetirementFundingDefaults, stripRetirementSeparate, withRetirementFunding } from "@/lib/paymentCashTreatment";
+import { carryPayrollDetail, retirementCashSplit, stripPayrollDetail, type EmployeeRetirementFunding, type EmployerRetirementFunding } from "@/lib/payrollDetail";
+import RetirementFundingSelect from "@/components/RetirementFundingSelect";
 import { calculatedNetOfRecord } from "@/lib/depositReconciliation";
 import { savedForTaxesOfPayment } from "@/lib/taxRecordSelection";
 import ConnectToPaymentDialog from "@/components/ConnectToPaymentDialog";
@@ -129,8 +131,9 @@ interface IncomeFormState {
   actual_withholding: string;
   additional_tax_reserve: string;
   notes: string;
-  /** Employee retirement was paid separately, not taken out of this payment (cash only). */
-  retirement_separate: boolean;
+  /** Retirement funding method the user picked ("" = untouched). Cash only. */
+  funding_employee: EmployeeRetirementFunding | "";
+  funding_employer: EmployerRetirementFunding | "";
 }
 
 const emptyIncomeForm: IncomeFormState = {
@@ -155,7 +158,8 @@ const emptyIncomeForm: IncomeFormState = {
   actual_withholding: "",
   additional_tax_reserve: "",
   notes: "",
-  retirement_separate: false,
+  funding_employee: "",
+  funding_employer: "",
 };
 
 /** Reset advanced fields that don't apply to the new filing type. */
@@ -792,13 +796,45 @@ export default function Transactions() {
     return resolveEmployerPaycheckReduction(filingType, company?.advancedFieldVisibility);
   }, [companies, incomeForm.company, incomeForm.income_type]);
 
+  /**
+   * Retirement funding methods of the payment in the form: the user's pick,
+   * else the methods saved on the payment, else the company defaults (new
+   * payment) or the legacy behaviour (saved payment with none).
+   */
+  const incomeFunding = useMemo(() => {
+    const company = getCompanyByFormValue(incomeForm.company);
+    const filingType = normalizeFilingType(incomeForm.income_type || company?.companyType || "1099_schedule_c");
+    return resolveFormFunding({
+      chosen: { employee: incomeForm.funding_employee, employer: incomeForm.funding_employer },
+      defaults: editingIncomeTxId ? null : resolveRetirementFundingDefaults(filingType, company?.advancedFieldVisibility as any),
+      employerReduces: employerReducesPaycheck.retirement,
+      employeeAmount: num(incomeForm.retirement_401k),
+      employerAmount: num(incomeForm.employer_retirement_contribution),
+    });
+  }, [companies, incomeForm.company, incomeForm.income_type, incomeForm.funding_employee, incomeForm.funding_employer, incomeForm.retirement_401k, incomeForm.employer_retirement_contribution, editingIncomeTxId, employerReducesPaycheck]);
+
+  /** Retirement taken out before the deposit vs. funded afterwards (shared rule). */
+  const incomeRetirementCash = useMemo(() => retirementCashSplit({
+    employee: num(incomeForm.retirement_401k), employer: num(incomeForm.employer_retirement_contribution), funding: incomeFunding.effective,
+  }), [incomeForm.retirement_401k, incomeForm.employer_retirement_contribution, incomeFunding]);
+
   const calculatedNet = useMemo(() => {
     if (grossIncome <= 0) return 0;
-    const employerReduction =
-      (employerReducesPaycheck.retirement ? num(incomeForm.employer_retirement_contribution) : 0) +
-      (employerReducesPaycheck.hsa ? num(incomeForm.employer_hsa_contribution) : 0);
-    return Math.max(0, grossIncome - num(incomeForm.taxes_withheld) - num(incomeForm.pre_tax_deductions) - (incomeForm.retirement_separate ? 0 : num(incomeForm.retirement_401k)) - num(incomeForm.healthcare_deduction) - num(incomeForm.hsa_contribution) - employerReduction);
-  }, [grossIncome, incomeForm.taxes_withheld, incomeForm.pre_tax_deductions, incomeForm.retirement_401k, incomeForm.retirement_separate, incomeForm.healthcare_deduction, incomeForm.hsa_contribution, incomeForm.employer_retirement_contribution, incomeForm.employer_hsa_contribution, employerReducesPaycheck]);
+    return Math.max(0, grossIncome - num(incomeForm.taxes_withheld) - num(incomeForm.pre_tax_deductions) - incomeRetirementCash.fromDeposit - num(incomeForm.healthcare_deduction) - num(incomeForm.hsa_contribution)
+      - (employerReducesPaycheck.hsa ? num(incomeForm.employer_hsa_contribution) : 0));
+  }, [grossIncome, incomeForm.taxes_withheld, incomeForm.pre_tax_deductions, incomeRetirementCash, incomeForm.healthcare_deduction, incomeForm.hsa_contribution, incomeForm.employer_hsa_contribution, employerReducesPaycheck]);
+
+  /** Change a funding method; a Net Received still equal to the estimate follows it, a typed amount is kept. */
+  const setIncomeFunding = (patch: Partial<Pick<IncomeFormState, "funding_employee" | "funding_employer">>) => setIncomeForm((f) => {
+    const followsEstimate = f.net_received !== "" && Math.abs(num(f.net_received) - calculatedNet) < 0.005;
+    const next = { ...f, ...patch };
+    if (!followsEstimate) return next;
+    const after = retirementCashSplit({
+      employee: num(f.retirement_401k), employer: num(f.employer_retirement_contribution),
+      funding: { ee: next.funding_employee || incomeFunding.effective.ee, er: next.funding_employer || incomeFunding.effective.er },
+    });
+    return { ...next, net_received: String(Math.round(Math.max(0, calculatedNet + incomeRetirementCash.fromDeposit - after.fromDeposit) * 100) / 100) };
+  });
 
   // ─── Open Income Add ───
   function openAddIncome() {
@@ -898,8 +934,10 @@ export default function Transactions() {
           : "",
         actual_withholding: String((tx as any).actual_withholding || ""),
         additional_tax_reserve: linked ? String((linked as any).additional_tax_reserve || 0) : "0",
-        notes: stripRetirementSeparate(tx.notes || ""),
-        retirement_separate: isRetirementMadeSeparately((linked as any)?.notes) || isRetirementMadeSeparately(tx.notes),
+        notes: stripPayrollDetail(stripRetirementSeparate(tx.notes || "")),
+        // Saved methods (legacy "made separately" marker included); "" = legacy behaviour.
+        funding_employee: readRetirementFunding((linked as any)?.notes)?.ee ?? readRetirementFunding(tx.notes)?.ee ?? "",
+        funding_employer: readRetirementFunding((linked as any)?.notes)?.er ?? readRetirementFunding(tx.notes)?.er ?? "",
       });
       setEditingIncomeTxId(tx.id);
       setEditingIncomeEntryId(linked?.id || null);
@@ -941,7 +979,9 @@ export default function Transactions() {
       showField(key) ? current : (linkedEntry ? savedVal : current);
 
     // The marker rides in the notes of the payment; the retirement amount itself is saved unchanged.
-    const notesToSave = withRetirementSeparate(incomeForm.notes, incomeForm.retirement_separate && num(incomeForm.retirement_401k) > 0);
+    // The payment's labelled payroll detail is carried from its saved notes; only the funding methods are edited here.
+    const savedIncomeNotes = editingIncomeTxId ? transactions.find((t) => t.id === editingIncomeTxId)?.notes : null;
+    const notesToSave = withRetirementFunding(carryPayrollDetail(incomeForm.notes, savedIncomeNotes), incomeFunding.toSave);
     const depositedAmt = preserve("net_received", num(incomeForm.net_received), linkedEntry?.deposited_amount || 0);
     // Canonical "Total Federal Payroll Taxes" = federal income tax + SS + Medicare.
     // For W-2 / S-Corp W-2 forms (where total_federal_payroll_taxes is shown),
@@ -2417,7 +2457,8 @@ export default function Transactions() {
                       taxes_withheld: "",
                       pre_tax_deductions: "",
                       retirement_401k: "",
-                      retirement_separate: false,
+                      funding_employee: "",
+                      funding_employer: "",
                       employer_retirement_contribution: "",
                       healthcare_deduction: "",
                       hsa_contribution: "",
@@ -2708,31 +2749,24 @@ export default function Transactions() {
                     </div>
                   )}
 
-                  {showField("retirement_401k") && num(incomeForm.retirement_401k) > 0 && (
-                    <div className="flex items-start gap-2">
-                      <Checkbox
-                        id="ba-income-retirement-separate"
-                        className="mt-0.5"
-                        checked={incomeForm.retirement_separate}
-                        data-testid="ba-income-retirement-separate"
-                        onCheckedChange={(v) => setIncomeForm((f) => {
-                          const separate = v === true;
-                          // A Net Received still equal to the estimate follows it; a typed amount is kept.
-                          const followsEstimate = f.net_received !== "" && Math.abs(num(f.net_received) - calculatedNet) < 0.005;
-                          const shift = (separate ? 1 : -1) * num(f.retirement_401k);
-                          return {
-                            ...f,
-                            retirement_separate: separate,
-                            net_received: followsEstimate && separate !== f.retirement_separate
-                              ? String(Math.round(Math.max(0, calculatedNet + shift) * 100) / 100)
-                              : f.net_received,
-                          };
-                        })}
-                      />
-                      <Label htmlFor="ba-income-retirement-separate" className="text-xs font-normal leading-snug text-muted-foreground">
-                        I made this retirement contribution separately; it was not taken out of this payment.
-                        <span className="block text-[10px]">The contribution stays saved on this payment and is counted once. Only the expected deposit changes.</span>
-                      </Label>
+                  {(num(incomeForm.retirement_401k) > 0 || num(incomeForm.employer_retirement_contribution) > 0) && (
+                    <div className="space-y-2" data-testid="ba-income-retirement-funding">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {num(incomeForm.retirement_401k) > 0 && (
+                          <RetirementFundingSelect side="employee" testId="ba-income-funding-employee" value={incomeFunding.effective.ee}
+                            onChange={(v) => setIncomeFunding({ funding_employee: v })} />
+                        )}
+                        {num(incomeForm.employer_retirement_contribution) > 0 && (
+                          <RetirementFundingSelect side="employer" testId="ba-income-funding-employer" value={incomeFunding.effective.er}
+                            onChange={(v) => setIncomeFunding({ funding_employer: v })} />
+                        )}
+                      </div>
+                      <p className="text-[10px] text-muted-foreground">
+                        Only the expected bank deposit changes. The contribution stays saved on this payment and is counted once.
+                        {incomeRetirementCash.afterDeposit > 0 && grossIncome > 0 && (
+                          <> Remaining cash after you fund {fmt(incomeRetirementCash.afterDeposit)} yourself: <strong data-testid="ba-income-remaining-cash">{fmt(Math.max(0, (num(incomeForm.net_received) || calculatedNet) - incomeRetirementCash.afterDeposit))}</strong>.</>
+                        )}
+                      </p>
                     </div>
                   )}
 

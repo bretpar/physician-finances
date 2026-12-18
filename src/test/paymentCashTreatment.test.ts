@@ -106,8 +106,8 @@ describe("classification, amounts and history are preserved", () => {
       expect(rows.find((r) => r.label.startsWith("Employee retirement"))!.amount).toBe(159);
     }
     expect(JSON.stringify(e)).toBe(before);
-    expect(paymentInputRows(e, 0, resolvePaymentCashTreatment(e, [vituityOn])).map((r) => r.label)).toContain("Employer retirement (reduces this payment)");
-    expect(paymentInputRows(e, 0, resolvePaymentCashTreatment(e, [vituityOff])).map((r) => r.label)).toContain("Employer retirement (does not reduce this payment)");
+    expect(paymentInputRows(e, 0, resolvePaymentCashTreatment(e, [vituityOn])).map((r) => r.label)).toContain("Employer retirement (deducted before deposit)");
+    expect(paymentInputRows(e, 0, resolvePaymentCashTreatment(e, [vituityOff])).map((r) => r.label)).toContain("Employer retirement (employer-funded in addition to pay)");
   });
 
   it("a payment with a saved Net Received keeps it when the company setting changes", () => {

@@ -91,12 +91,24 @@ function DepositList({ record, onUnlinkDeposit, unlinkPending }: {
   );
 }
 
+/** Retirement funded after the deposit: it lowers cash on hand, never the expected bank deposit. */
+export function AfterDepositRows({ record }: { record: RecordReconciliation }) {
+  const after = record.afterDepositCents ?? 0;
+  if (after <= 0) return null;
+  return (
+    <>
+      <div className="flex justify-between gap-3"><dt className="min-w-0 text-muted-foreground">Retirement you fund after deposit</dt><dd className="shrink-0 tabular-nums">−{usd(fromCents(after))}</dd></div>
+      <div className="flex justify-between gap-3" data-testid="remaining-cash-after-retirement"><dt className="min-w-0 text-muted-foreground">Remaining cash after retirement</dt><dd className="shrink-0 tabular-nums font-medium">{usd(fromCents(Math.max(0, record.reconciliation.expectedCents - after)))}</dd></div>
+    </>
+  );
+}
+
 function Totals({ record }: { record: RecordReconciliation }) {
   const r = record.reconciliation;
   const diff = r.differenceCents;
   return (
     <dl className="space-y-1 text-xs">
-      <div className="flex justify-between"><dt className="text-muted-foreground">Expected net deposit</dt><dd className="tabular-nums font-medium">{usd(fromCents(r.expectedCents))}</dd></div>
+      <div className="flex justify-between"><dt className="text-muted-foreground">Expected bank deposit</dt><dd className="tabular-nums font-medium">{usd(fromCents(r.expectedCents))}</dd></div>
       <div className="flex justify-between"><dt className="text-muted-foreground">Total received</dt><dd className="tabular-nums font-medium">{usd(fromCents(r.receivedCents))}</dd></div>
       {diff !== 0 && (
         <div className="flex justify-between">
@@ -104,6 +116,7 @@ function Totals({ record }: { record: RecordReconciliation }) {
           <dd className={cn("tabular-nums font-semibold", diff < 0 ? "text-warning" : "text-destructive")}>{usd(fromCents(Math.abs(diff)))}</dd>
         </div>
       )}
+      <AfterDepositRows record={record} />
     </dl>
   );
 }

@@ -290,7 +290,7 @@ export function DepositAllocationModal({ deposit, open, onOpenChange }: {
                           <span className="tabular-nums text-foreground">{usd(l.gross)}</span>
                         </span>
                         <span>
-                          Expected net: <span className="tabular-nums text-foreground">{usd(fromCents(l.expectedCents))}</span>
+                          Expected bank deposit: <span className="tabular-nums text-foreground">{usd(fromCents(l.expectedCents))}</span>
                         </span>
                         {l.originalExpectedCents != null && l.originalExpectedCents !== l.expectedCents && (
                           <span>

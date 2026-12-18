@@ -35,6 +35,9 @@ const num = (v: unknown) => {
 const pos = (v: unknown) => Math.max(0, num(v));
 const cents = (v: number) => Math.round(v * 100) / 100;
 
+import { resolveFormFunding, type RetirementFundingDefaults } from "./paymentCashTreatment";
+import type { EmployeeRetirementFunding, EmployerRetirementFunding } from "./payrollDetail";
+
 export interface PaycheckMoneyForm {
   gross_amount: string;
   net_received: string;
@@ -60,6 +63,9 @@ export interface PaycheckMoneyForm {
   employer_retirement_contribution: string;
   /** Visible notes text (no detail tag). */
   notes: string;
+  /** Funding method the user picked ("" / absent = untouched). Cash only. */
+  funding_employee?: EmployeeRetirementFunding | "";
+  funding_employer?: EmployerRetirementFunding | "";
 }
 
 export interface PaycheckMoneyContext {
@@ -70,6 +76,8 @@ export interface PaycheckMoneyContext {
   savedNotes?: string | null;
   /** `retirement_401k` of the saved row being edited. */
   savedRetirement?: number | null;
+  /** Company funding defaults: pass ONLY for a new paycheck (never applied to a saved one). */
+  fundingDefaults?: RetirementFundingDefaults | null;
 }
 
 const ROTH_COUNTERPART: Partial<Record<RetirementKind, RetirementKind>> = {
@@ -148,11 +156,22 @@ export function paycheckRetirementTotal(form: PaycheckMoneyForm, _ctx?: Paycheck
 
 /** The detail tag content the form saves. */
 export function paycheckDetail(
-  form: Pick<PaycheckMoneyForm, "retirement_pretax" | "retirement_roth" | "mandatory_pension" | "employer_db_pension" | "after_tax_deductions">,
-  ctx: Pick<PaycheckMoneyContext, "savedNotes" | "savedRetirement">,
+  form: Pick<PaycheckMoneyForm, "retirement_pretax" | "retirement_roth" | "mandatory_pension" | "employer_db_pension" | "after_tax_deductions">
+    & Partial<Pick<PaycheckMoneyForm, "funding_employee" | "funding_employer" | "employer_retirement_contribution">>,
+  ctx: Pick<PaycheckMoneyContext, "savedNotes" | "savedRetirement" | "fundingDefaults" | "employerReduces">,
 ): PayrollDetail {
   const base = readPayrollDetail(ctx.savedNotes);
   const next: PayrollDetail = { ...base, pension: pos(form.mandatory_pension), employerDb: pos(form.employer_db_pension), postTax: pos(form.after_tax_deductions) };
+  // Funding methods: the user's pick, else the saved one, else (new paycheck only) the company default.
+  const fund = resolveFormFunding({
+    chosen: { employee: form.funding_employee, employer: form.funding_employer },
+    saved: base.fund, defaults: ctx.fundingDefaults, employerReduces: !!ctx.employerReduces?.retirement,
+    employeeAmount: pos(form.retirement_pretax) + pos(form.retirement_roth),
+    employerAmount: pos(form.employer_retirement_contribution),
+  }).toSave;
+  // An amount cleared in an editor that does not carry the employer field keeps its saved method.
+  const kept = { ...(fund ?? {}), ...(form.employer_retirement_contribution === undefined && base.fund?.er && !fund?.er ? { er: base.fund.er } : {}) };
+  if (kept.ee || kept.er) next.fund = kept; else delete next.fund;
   // Independent of which fields the employer's Settings show.
   next.ret = reclassifyRetirement(base.ret, pos(form.retirement_pretax), pos(form.retirement_roth), pos(ctx.savedRetirement));
   return next;
@@ -178,6 +197,7 @@ export function paycheckNetInput(form: PaycheckMoneyForm, ctx: PaycheckMoneyCont
     employerRetirementReducesPaycheck: !!ctx.employerReduces?.retirement,
     employerHsa: pos(form.employer_hsa_contribution),
     employerHsaReducesPaycheck: !!ctx.employerReduces?.hsa,
+    retirementFunding: paycheckDetail(form, ctx).fund,
     postTax: postTaxTotal(paycheckDetail(form, ctx)),
   };
 }

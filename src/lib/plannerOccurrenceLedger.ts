@@ -25,7 +25,7 @@ export function deriveOtherPreTax(
   return remainder > 0 ? Math.round(remainder * 100) / 100 : 0;
 }
 
-import { postTaxTotal, withPayrollDetail, type PayrollDetail } from "./payrollDetail";
+import { postTaxTotal, retirementCashSplit, withPayrollDetail, type PayrollDetail } from "./payrollDetail";
 
 /** Notes for a paycheck recorded from the Planner, carrying its labelled payroll detail. */
 export function plannerRecordNotes(isBonus: boolean, detail?: PayrollDetail | null): string {
@@ -146,10 +146,14 @@ export function buildOccurrenceLedgerFields(src: OccurrenceLedgerSource): Occurr
   const taxes = n(src.taxesWithheld);
   const retirement = n(src.retirement401k);
   const employerActual = src.employerMatchEstimated ? 0 : n(src.employerRetirementContribution);
-  const employerCash = src.employerRetirementReducesPaycheck ? employerActual : 0;
+  // Shared funding rule: the occurrence's own methods, else the company setting.
+  const cash = retirementCashSplit({
+    employee: retirement, employer: employerActual, funding: src.payrollDetail?.fund,
+    employerReducesByDefault: !!src.employerRetirementReducesPaycheck,
+  });
   const stateCash = src.stateSeparate ? n(src.stateWithholding) : 0;
   const postTax = postTaxTotal(src.payrollDetail);
-  const deposited = Math.round(Math.max(0, gross - taxes - stateCash - otherPreTax - retirement - healthcare - hsa - employerCash - postTax) * 100) / 100;
+  const deposited = Math.round(Math.max(0, gross - taxes - stateCash - otherPreTax - cash.fromDeposit - healthcare - hsa - postTax) * 100) / 100;
   return {
     gross_amount: gross,
     paycheck_amount: gross,

@@ -7,6 +7,8 @@
  * of treating withholding as $0 — but must never count both.
  */
 
+import { retirementCashSplit, type RetirementFunding } from "./payrollDetail";
+
 export interface EstimatedNetInput {
   gross: number;
   /** Detailed federal income tax withheld. */
@@ -29,6 +31,8 @@ export interface EstimatedNetInput {
   employerRetirementReducesPaycheck?: boolean;
   employerHsa?: number;
   employerHsaReducesPaycheck?: boolean;
+  /** The payment's own funding methods (override the company setting; cash only). */
+  retirementFunding?: RetirementFunding | null;
   /**
    * After-tax money saved in the paycheck's payroll detail (mandatory pension
    * and other after-tax deductions, `postTaxTotal`). Lowers net only.
@@ -77,11 +81,14 @@ export function computeEstimatedNet(input: EstimatedNetInput): number {
     n(input.gross) -
     withholding -
     n(input.state) -
-    n(input.retirement) -
     n(input.otherPreTax) -
     n(input.healthcare) -
     n(input.hsa) -
-    employerPaycheckReductions(input) -
+    retirementCashSplit({
+      employee: input.retirement, employer: input.employerRetirement,
+      funding: input.retirementFunding, employerReducesByDefault: input.employerRetirementReducesPaycheck,
+    }).fromDeposit -
+    (input.employerHsaReducesPaycheck ? Math.max(0, n(input.employerHsa)) : 0) -
     Math.max(0, n(input.postTax));
   return Math.max(0, net);
 

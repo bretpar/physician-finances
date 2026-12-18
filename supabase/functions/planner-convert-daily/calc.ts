@@ -3,7 +3,7 @@
 // deno-lint-ignore no-explicit-any
 type Row = Record<string, any>;
 import { occurrenceFicaWages, pricePlannedPaycheck, socialSecurityWageBaseFor, automaticPayrollParts, hasPayrollTreatmentNotes } from "../_shared/payrollTaxCore.ts";
-import { occurrencePayrollDetail, postTaxTotal, section125Detail, readPayrollDetail, withPayrollDetail } from "../_shared/payrollDetailCore.ts";
+import { occurrencePayrollDetail, postTaxTotal, retirementCashSplit, section125Detail, readPayrollDetail, withPayrollDetail } from "../_shared/payrollDetailCore.ts";
 import { scoreRecordedIncomeMatch, scoreRecordedBusinessMatch, pickLikelyMatch } from "../_shared/plannerMatchCore.ts";
 // ── Mirrors src/hooks/useProjectedIncome.ts resolveOccurrenceDetail and
 // src/lib/plannerOccurrenceLedger.ts (splitStreamTax, buildOccurrenceLedgerFields).
@@ -71,8 +71,10 @@ export function ledgerFields(o: Row, employerReduces: boolean) {
   const rem = num(o.preTaxDeductions) - healthcare - hsa;
   const otherPre = o.hasDetailedBreakdown ? (rem > 0 ? Math.round(rem * 100) / 100 : 0) : num(o.preTaxDeductions);
   const gross = num(o.amount), taxes = num(o.taxesWithheld), ret = num(o.retirement401k);
-  const deposited = Math.round(Math.max(0, gross - taxes - (o.stateSeparate ? num(o.stateWithholding) : 0) - otherPre - ret
-    - healthcare - hsa - (employerReduces ? num(o.employerRetirement) : 0)
+  // Shared funding rule (mirrors buildOccurrenceLedgerFields): the occurrence's own methods, else the company setting.
+  const cash = retirementCashSplit({ employee: ret, employer: o.employerRetirement, funding: o.payrollDetail?.fund, employerReducesByDefault: employerReduces });
+  const deposited = Math.round(Math.max(0, gross - taxes - (o.stateSeparate ? num(o.stateWithholding) : 0) - otherPre - cash.fromDeposit
+    - healthcare - hsa
     - (o.type === "bonus" ? 0 : postTaxTotal(o.payrollDetail))) * 100) / 100;
   return {
     gross_amount: gross, paycheck_amount: gross, deposited_amount: deposited,

@@ -127,7 +127,7 @@ describe("historical conflicts appear in Link Review", () => {
       ["2026-12-08", 2610, false], ["2026-10-07", 1000, false], ["2026-07-09", 2560, false],
     ]);
     expect(items[2].howCounted).toContain("Gross income $8,130.00 (counted, unchanged)");
-    expect(items[2].howCounted).toContain("Expected net $7,330.00");
+    expect(items[2].howCounted).toContain("Expected bank deposit $7,330.00");
     expect(items[2].howCounted).toContain("2 linked deposits totaling $4,770.00");
     // The saved gross on the payment is exactly what it was.
     expect(july.canonical.amount).toBe(8130);

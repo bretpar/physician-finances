@@ -25,6 +25,15 @@
  *     field: informational only, never employee cash and never part of the
  *     row's employer defined-contribution amount.
  *
+ *   • `fund` records HOW each retirement amount was funded, cash only: an
+ *     employee amount is taken from the deposit ("deducted", the default) or
+ *     paid by the user after the deposit arrives ("after"); an employer amount
+ *     is taken from the deposit ("deducted"), paid by the user after the
+ *     deposit ("after") or paid by the employer on top of pay ("addition").
+ *     It never changes classification, deductibility or limits. A side with
+ *     no method keeps the legacy behaviour (employee: deducted; employer: the
+ *     company's "reduces my paycheck" setting).
+ *
  * A row with no tag is a legacy row and behaves exactly as before; nothing
  * here reclassifies a saved amount.
  * Pure: no imports, no I/O.
@@ -78,6 +87,58 @@ export interface PayrollDetail {
   pension415?: Pension415Treatment;
   /** Employer defined-benefit pension funding per paycheck (informational; in no other field). */
   employerDb?: number;
+  /** How the retirement amounts were funded (cash only; see header). */
+  fund?: RetirementFunding;
+}
+
+export type EmployeeRetirementFunding = "deducted" | "after";
+export type EmployerRetirementFunding = "deducted" | "after" | "addition";
+export interface RetirementFunding {
+  ee?: EmployeeRetirementFunding;
+  er?: EmployerRetirementFunding;
+}
+
+export function normalizeRetirementFunding(raw: unknown): RetirementFunding | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  const out: RetirementFunding = {};
+  if (r.ee === "deducted" || r.ee === "after") out.ee = r.ee;
+  if (r.er === "deducted" || r.er === "after" || r.er === "addition") out.er = r.er;
+  return out.ee || out.er ? out : undefined;
+}
+
+export interface RetirementCashSplit {
+  employeeFunding: EmployeeRetirementFunding;
+  employerFunding: EmployerRetirementFunding;
+  /** Taken out before the bank deposit. */
+  employeeFromDeposit: number;
+  employerFromDeposit: number;
+  fromDeposit: number;
+  /** Paid by the user from cash already received: never part of the expected deposit. */
+  afterDeposit: number;
+}
+
+/**
+ * The ONE rule for how retirement amounts affect cash: what comes out of the
+ * expected bank deposit and what the user funds afterwards. Amounts and
+ * classification are untouched. `employerReducesByDefault` is the company's
+ * existing "reduces my paycheck" setting, used only when the payment has no
+ * employer method of its own.
+ */
+export function retirementCashSplit(input: {
+  employee?: unknown; employer?: unknown;
+  funding?: RetirementFunding | null; employerReducesByDefault?: boolean;
+}): RetirementCashSplit {
+  const employee = pos(input.employee), employer = pos(input.employer);
+  const ee = input.funding?.ee ?? "deducted";
+  const er = input.funding?.er ?? (input.employerReducesByDefault ? "deducted" : "addition");
+  const employeeFromDeposit = ee === "after" ? 0 : employee;
+  const employerFromDeposit = er === "deducted" ? employer : 0;
+  return {
+    employeeFunding: ee, employerFunding: er, employeeFromDeposit, employerFromDeposit,
+    fromDeposit: pos(employeeFromDeposit + employerFromDeposit),
+    afterDeposit: pos((ee === "after" ? employee : 0) + (er === "after" ? employer : 0)),
+  };
 }
 
 export type Pension415Treatment = "counts" | "excluded";
@@ -107,6 +168,8 @@ export function normalizePayrollDetail(raw: unknown): PayrollDetail {
     if (r.pension415 === "counts" || r.pension415 === "excluded") out.pension415 = r.pension415;
   }
   if (pos(r.employerDb) > 0) out.employerDb = pos(r.employerDb);
+  const fund = normalizeRetirementFunding(r.fund);
+  if (fund) out.fund = fund;
   if (r.ret && typeof r.ret === "object") {
     const ret: Partial<Record<RetirementKind, number>> = {};
     for (const k of RETIREMENT_KINDS) {
@@ -309,9 +372,13 @@ export function classifyPaycheck(input: PaycheckClassificationInput): PaycheckCl
   const pension = mandatoryPensionTotal(detail);
   const otherAfterTax = otherAfterTaxTotal(detail);
   const employerDc = pos(input.employerRetirement);
-  const employerFunded = (input.employerRetirementReducesPaycheck ? employerDc : 0)
+  const cash = retirementCashSplit({
+    employee: employeeElective, employer: employerDc, funding: detail?.fund,
+    employerReducesByDefault: input.employerRetirementReducesPaycheck,
+  });
+  const employerFunded = cash.employerFromDeposit
     + (input.employerHsaReducesPaycheck ? pos(input.employerHsa) : 0);
-  const employeeCashDeductions = employeeElective + preTax + healthcare + hsa + pension + otherAfterTax;
+  const employeeCashDeductions = cash.employeeFromDeposit + preTax + healthcare + hsa + pension + otherAfterTax;
   return {
     gross,
     federalTaxableWages: cents(Math.max(0, gross - preTax - hsa - (input.healthcarePretax ? healthcare : 0) - traditional)),

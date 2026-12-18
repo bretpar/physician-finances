@@ -232,7 +232,7 @@ describe("Business ledger: one payment with its deposits underneath", () => {
     const rec = reconcile(f);
     render(<ConsolidatedPaymentDetails record={rec} gross={rec.paymentGross!} entry={rec.paymentEntry} />);
     const text = screen.getByTestId("consolidated-payment-details").textContent!;
-    for (const part of ["Gross income (counted)$6,840.00", "Employee retirement$750.00", "Expected net$6,090.00", "Deposits received (3)$6,840.00", "Discrepancy · +$750.00", "$3,360.00", "$3,180.00", "$300.00", "not counted as separate income"])
+    for (const part of ["Gross income (counted)$6,840.00", "Employee retirement$750.00", "Expected bank deposit$6,090.00", "Deposits received (3)$6,840.00", "Discrepancy · +$750.00", "$3,360.00", "$3,180.00", "$300.00", "not counted as separate income"])
       expect(text).toContain(part);
   });
 

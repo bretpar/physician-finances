@@ -25,6 +25,7 @@ import {
   depositDifferenceKey,
   toCents,
   expectedNetFromRecord,
+  retirementCashOfRecord,
   parseAcceptance,
   type DifferenceAcceptance,
   type LinkedDeposit,
@@ -66,6 +67,8 @@ export interface RecordReconciliation {
   paymentEntry?: Record<string, any>;
   paymentGross?: number;
   paymentTransactionId?: string;
+  /** Retirement the user funds from cash already received (never part of the expected deposit). */
+  afterDepositCents?: number;
 }
 
 /** Bank facts for a raw deposit, shared by the personal and business routes. */
@@ -276,6 +279,7 @@ export function buildPersonalReconciliation(
     canonicalId: entry.id,
     groupId,
     acceptanceKey,
+    afterDepositCents: toCents(accounting.reduce((s, r) => s + retirementCashOfRecord(r, treatmentOf?.(r)).afterDeposit, 0)),
     label: entry.name || entry.company || "Paycheck",
     date: entry.income_date ?? null,
     reconciliation,
@@ -353,6 +357,9 @@ export function buildBusinessReconciliation(
     canonicalId: tx.id,
     groupId: tx.linked_group_id ?? null,
     acceptanceKey,
+    afterDepositCents: toCents(payment
+      ? retirementCashOfRecord(payment.entry, treatmentOf?.(payment.entry, payment.transaction)).afterDeposit
+      : accounting.reduce((sum, t) => { const m = mirrorByTxId?.get(t.id); return sum + (m ? retirementCashOfRecord(m, treatmentOf?.(m, t)).afterDeposit : 0); }, 0)),
     label: payment?.transaction.vendor || tx.vendor || "Payment",
     date: payment?.transaction.transaction_date ?? tx.transaction_date ?? null,
     ...(payment ? { paymentEntry: payment.entry, paymentGross: payment.gross, paymentTransactionId: String(payment.transaction.id) } : {}),

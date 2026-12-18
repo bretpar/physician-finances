@@ -7,7 +7,9 @@
 - [x] Owner decided: no separate retirement contribution linking for now (deferred to a future release).
 - [x] Expected net respects the company setting "Employer retirement contribution reduces my paycheck"; history keeps the treatment saved on each payment.
 - [x] Expected net distinguishes employee retirement withheld from the payment vs made separately, without erasing or duplicating the saved amount.
-- [ ] Waiting on the owner: money saved for taxes on four payment records ($9,140) and one enriched deposit ($650) is still read from the ledger row, not the payment record.
+- [x] Saved for taxes is read from the payment record; owner confirmed Vituity Nov 15 keeps $265.
+- [x] Retirement funding method per payment (deducted before deposit / contributed after deposit / employer-funded in addition to pay), employer defaults for new payments, "Expected bank deposit" label, remaining cash shown. Focused tests pass. Unpublished.
+- [ ] On publish: redeploy the daily Planner conversion so it keeps the funding method on payments it records.
 
 # Investment release blockers (Codex QA)
 - [x] Normalize nonnegative quarterly allocation weights; preserve frozen caps and payment handling.

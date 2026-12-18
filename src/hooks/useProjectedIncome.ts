@@ -3,7 +3,6 @@ import { fsaTotal, projectFsa, readPlannerFsa, readFsaConfigs, type FsaConfigs, 
 import { isW2CompanyType } from "@/lib/employerMatchPaycheck";
 import { estimatePaycheckEmployerMatch, plannerEmployerMode } from "@/lib/employerMatchPaycheck";
 import type { EmployerContributionFormula } from "@/lib/employerContributionFormula";
-import { employerPaycheckReductions } from "@/lib/estimatedNet";
 import { isOccurrenceClosed, type ClosureLookup } from "@/lib/companyClosure";
 import { resolveEmployerPaycheckReduction, resolveHealthcarePretaxPayroll, normalizeFilingType } from "@/lib/filingTypes";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -25,7 +24,7 @@ import { PLANNER_CLEANUP_INVALIDATION_KEYS } from "@/lib/plannerCleanup";
 import { getTodayLocalDateString } from "@/lib/localDate";
 import { excludeLinkedTransactionForIncomeEntry } from "@/lib/plaidTransactionExclusion";
 import { buildOccurrenceLedgerFields, deriveOtherPreTax, splitStreamTax, splitOverrideTax, plannerRecordNotes } from "@/lib/plannerOccurrenceLedger";
-import { occurrencePayrollDetail, postTaxTotal, section125Detail, type PayrollDetail } from "@/lib/payrollDetail";
+import { occurrencePayrollDetail, postTaxTotal, retirementCashSplit, section125Detail, type PayrollDetail } from "@/lib/payrollDetail";
 
 /** Minimal interface for income entries used in matching — works with both IncomeEntry and PersonalIncomeEntry */
 export interface MatchableIncomeEntry {
@@ -2507,11 +2506,13 @@ function generateRawProjectedPaychecks(
     const otherPreTax = raw.hasDetailedBreakdown
       ? deriveOtherPreTax(raw.preTaxDeductions, raw.healthcareDeduction, raw.hsaContribution)
       : raw.preTaxDeductions;
-    const net = raw.grossAmount - raw.taxesWithheld - (raw.stateSeparate ? Number(raw.stateWithholding || 0) : 0) - raw.retirement401k - otherPreTax - raw.healthcareDeduction - raw.hsaContribution
-      - employerPaycheckReductions({
-          employerRetirement: raw.employerRetirementContribution,
-          employerRetirementReducesPaycheck: !!employerRetirementReducesByStream?.[raw.streamId],
-        })
+    const net = raw.grossAmount - raw.taxesWithheld - (raw.stateSeparate ? Number(raw.stateWithholding || 0) : 0) - otherPreTax - raw.healthcareDeduction - raw.hsaContribution
+      // Shared funding rule: the occurrence's own methods, else the company setting.
+      - retirementCashSplit({
+          employee: raw.retirement401k, employer: raw.employerRetirementContribution,
+          funding: (raw as { payrollDetail?: PayrollDetail }).payrollDetail?.fund,
+          employerReducesByDefault: !!employerRetirementReducesByStream?.[raw.streamId],
+        }).fromDeposit
       - postTaxTotal((raw as { payrollDetail?: PayrollDetail }).payrollDetail);
 
     if (raw.isSkipped) {

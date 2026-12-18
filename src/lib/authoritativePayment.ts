@@ -5,6 +5,8 @@
  * of cash received. Read from the merge-lineage findings the tax estimate
  * itself uses, so displays cannot disagree with it. Read only.
  */
+import { retirementCashOfRecord } from "./depositReconciliation";
+import type { PaymentCashTreatment } from "./paymentCashTreatment";
 type Row = Record<string, any>;
 
 export interface AuthoritativePayment {
@@ -53,17 +55,18 @@ export function paymentInputRows(
   entry: Row | null | undefined,
   federalTotal?: number,
   /** Labels only: which saved retirement amounts come out of the expected deposit. */
-  treatment?: { employerRetirementReducesPaycheck?: boolean; employerHsaReducesPaycheck?: boolean; retirementMadeSeparately?: boolean },
+  treatment?: PaymentCashTreatment,
 ): Array<{ label: string; amount: number }> {
   if (!entry) return [];
+  const cash = treatment ? retirementCashOfRecord(entry, treatment) : null;
   const split = num(entry.federal_withholding) + num(entry.ss_withholding) + num(entry.medicare_withholding);
   const rows: Array<[string, number]> = split > 0
     ? [["Federal withholding", num(entry.federal_withholding)], ["Social Security", num(entry.ss_withholding)], ["Medicare", num(entry.medicare_withholding)]]
     : [["Federal taxes withheld", federalTotal ?? num(entry.taxes_withheld)]];
   rows.push(
     ["State withholding", num(entry.state_withholding)],
-    [treatment?.retirementMadeSeparately ? "Employee retirement (made separately, not taken from this payment)" : "Employee retirement", num(entry.retirement_401k)],
-    [treatment ? (treatment.employerRetirementReducesPaycheck ? "Employer retirement (reduces this payment)" : "Employer retirement (does not reduce this payment)") : "Employer retirement", num(entry.employer_retirement_contribution)],
+    [cash?.employeeFunding === "after" ? "Employee retirement (contributed after deposit)" : "Employee retirement", num(entry.retirement_401k)],
+    [cash ? `Employer retirement (${cash.employerFunding === "deducted" ? "deducted before deposit" : cash.employerFunding === "after" ? "contributed after deposit" : "employer-funded in addition to pay"})` : "Employer retirement", num(entry.employer_retirement_contribution)],
     ["Healthcare", num(entry.healthcare_deduction)],
     ["HSA", num(entry.hsa_contribution)],
     [treatment ? (treatment.employerHsaReducesPaycheck ? "Employer HSA (reduces this payment)" : "Employer HSA (does not reduce this payment)") : "Employer HSA", num(entry.employer_hsa_contribution)],

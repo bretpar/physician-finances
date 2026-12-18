@@ -12,6 +12,7 @@
  */
 import { getTotalFederalPaid } from "@/lib/federalWithholding";
 import type { PaymentCashTreatment } from "./paymentCashTreatment";
+import { readPayrollDetail, retirementCashSplit, type RetirementCashSplit, type RetirementFunding } from "./payrollDetail";
 
 export const toCents = (n: unknown): number => Math.round((Number(n) || 0) * 100);
 export const fromCents = (c: number): number => Math.round(c) / 100;
@@ -175,20 +176,48 @@ const n = (v: unknown) => Number(v) || 0;
  * "reduces my paycheck" setting is on (`treatment`). A future tax reserve is
  * never part of it: money set aside is not money withheld.
  */
+/** Methods saved on the record itself (detail tag): the resolved treatment's, else its notes'. */
+function savedFundingOfRecord(e: Record<string, any> | null | undefined, t?: PaymentCashTreatment): RetirementFunding | undefined {
+  return t?.funding ?? readPayrollDetail(e?.notes).fund;
+}
+
+/** Saved methods plus the legacy "made separately" marker carried by the treatment. */
+function fundingOfRecord(e: Record<string, any> | null | undefined, t?: PaymentCashTreatment): RetirementFunding | undefined {
+  const saved = savedFundingOfRecord(e, t);
+  const ee = saved?.ee ?? (t?.retirementMadeSeparately ? "after" as const : undefined);
+  return ee || saved?.er ? { ...(ee ? { ee } : {}), ...(saved?.er ? { er: saved.er } : {}) } : undefined;
+}
+
+/**
+ * How a saved record's retirement amounts affect cash (shared rule
+ * `retirementCashSplit`): the part taken out before the bank deposit and the
+ * part the user funds afterwards from cash already received.
+ */
+export function retirementCashOfRecord(
+  e: Record<string, any> | null | undefined,
+  treatment?: PaymentCashTreatment,
+  funding: RetirementFunding | undefined = fundingOfRecord(e, treatment),
+): RetirementCashSplit {
+  return retirementCashSplit({
+    employee: e?.retirement_401k, employer: e?.employer_retirement_contribution,
+    funding, employerReducesByDefault: !!treatment?.employerRetirementReducesPaycheck,
+  });
+}
+
 export function calculatedNetOfRecord(
   e: Record<string, any> | null | undefined,
-  opts?: { fallbackGross?: number; federalTotal?: number; treatment?: PaymentCashTreatment },
+  opts?: { fallbackGross?: number; federalTotal?: number; treatment?: PaymentCashTreatment; funding?: RetirementFunding },
 ): number {
   const gross = n(e?.gross_amount) || n(e?.paycheck_amount) || n(opts?.fallbackGross);
   if (!e) return Math.max(0, gross);
   const t = opts?.treatment;
+  const cash = opts?.funding ? retirementCashOfRecord(e, t, opts.funding) : retirementCashOfRecord(e, t);
   const federal = opts?.federalTotal ?? getTotalFederalPaid(e as any);
   return Math.max(
     0,
     gross - n(federal) - n(e.state_withholding) - n(e.pre_tax_deductions)
-      - (t?.retirementMadeSeparately ? 0 : n(e.retirement_401k))
+      - cash.fromDeposit
       - n(e.hsa_contribution) - n(e.healthcare_deduction) - n(e.other_deductions)
-      - (t?.employerRetirementReducesPaycheck ? Math.max(0, n(e.employer_retirement_contribution)) : 0)
       - (t?.employerHsaReducesPaycheck ? Math.max(0, n(e.employer_hsa_contribution)) : 0),
   );
 }
@@ -222,6 +251,17 @@ export function expectedNetFromRecord(
     toCents(calcNet) < toCents(saved) &&
     toCents(saved) === toCents(calculatedNetOfRecord(e, { ...opts, treatment: { ...t, employerRetirementReducesPaycheck: false, employerHsaReducesPaycheck: false } }));
   if (formulaEstimate) return calcNet;
+  // A payment with its own funding method: a saved Net Received that is only
+  // the formula under a different method is the earlier estimate, so the
+  // chosen method decides. Any other saved amount is still the payment's own.
+  const own = savedFundingOfRecord(e, t);
+  if (own && (own.ee || own.er) && saved > 0 && toCents(saved) !== toCents(calcNet)) {
+    const alternatives: RetirementFunding[] = [
+      { ee: "deducted", er: "deducted" }, { ee: "deducted", er: "addition" },
+      { ee: "after", er: "deducted" }, { ee: "after", er: "addition" },
+    ];
+    if (alternatives.some((funding) => toCents(calculatedNetOfRecord(e, { ...opts, funding })) === toCents(saved))) return calcNet;
+  }
   if (saved > 0 && !(hasDetail && toCents(saved) === toCents(gross))) return saved;
   if (hasDetail) return calcNet;
   return Math.max(0, gross);

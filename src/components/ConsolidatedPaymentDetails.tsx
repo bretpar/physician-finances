@@ -4,6 +4,7 @@ import { fromCents, RECONCILIATION_STATUS_LABEL } from "@/lib/depositReconciliat
 import { paymentInputRows } from "@/lib/authoritativePayment";
 import type { PaymentCashTreatment } from "@/lib/paymentCashTreatment";
 import type { RecordReconciliation } from "@/hooks/useDepositReconciliation";
+import { AfterDepositRows } from "@/components/DepositReconciliationCard";
 
 const usd = (n: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(n);
 
@@ -31,7 +32,8 @@ export default function ConsolidatedPaymentDetails({ record, gross, entry, feder
         {paymentInputRows(entry, federalTotal, treatment).map((row) => (
           <div key={row.label} className="flex justify-between gap-3"><dt className="min-w-0 break-words text-muted-foreground">{row.label}</dt><dd className="shrink-0 tabular-nums text-foreground">{usd(row.amount)}</dd></div>
         ))}
-        <div className="flex justify-between gap-3"><dt className="text-muted-foreground">Expected net</dt><dd className="shrink-0 tabular-nums text-foreground">{usd(fromCents(r.expectedCents))}</dd></div>
+        <div className="flex justify-between gap-3"><dt className="text-muted-foreground">Expected bank deposit</dt><dd className="shrink-0 tabular-nums text-foreground">{usd(fromCents(r.expectedCents))}</dd></div>
+        <AfterDepositRows record={record} />
         <div className="flex justify-between gap-3">
           <dt className="text-muted-foreground">Deposits received ({r.deposits.length})</dt>
           <dd className="shrink-0 font-semibold tabular-nums text-foreground">{usd(fromCents(r.receivedCents))}</dd>

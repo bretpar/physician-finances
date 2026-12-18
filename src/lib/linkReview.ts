@@ -310,7 +310,7 @@ export function buildNetDifferenceItems(args: {
       groupId: r.groupId,
       transactionIds: [r.canonicalId],
       howCounted:
-        `${gross != null ? `Gross income ${money(gross)} (counted, unchanged). ` : ""}Expected net ${money(rec.expectedCents / 100)}. ` +
+        `${gross != null ? `Gross income ${money(gross)} (counted, unchanged). ` : ""}Expected bank deposit ${money(rec.expectedCents / 100)}. ` +
         `${n} linked deposit${n === 1 ? "" : "s"} totaling ${money(rec.receivedCents / 100)}: ${money(diff)} ${rec.differenceCents < 0 ? "less" : "more"} than expected. ` +
         (confirmed
           ? "You confirmed this difference. Gross, withholding and deductions were not changed."
