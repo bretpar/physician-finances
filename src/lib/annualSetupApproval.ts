@@ -1,0 +1,273 @@
+/**
+ * Annual Financial Setup: approval and activation safeguards (Phase 4F.1).
+ *
+ * Pure. `prepareAnnualSetupApproval` decides whether the plan the user is
+ * looking at may be sent to `activate_annual_financial_setup`, and builds the
+ * exact arguments for it from `stageAnnualSetup` / `rebaseDraftAfterActivation`.
+ * It never writes anything. Final activation stays switched off
+ * (`ANNUAL_SETUP_ACTIVATION_ENABLED`) until the Planner transfer and the
+ * tax-settings integration are done.
+ */
+import { W4_ELECTIONS_KEY } from "./federalWithholdingEstimate";
+import { newSetupId, rebaseDraftAfterActivation, type ActivationPlan, type AnnualSetupDraft, type StagedAnnualSetup } from "./annualSetup";
+
+/** Off until Planner transfer and tax-settings integration are complete. Never flip it for a preview. */
+export const ANNUAL_SETUP_ACTIVATION_ENABLED = false;
+
+export type ApprovalBlockerCode =
+  | "not_saved"            // no saved setup record to approve
+  | "wrong_year"           // the saved record is for another year
+  | "unsaved_changes"      // what is on screen differs from what is saved
+  | "stale_revision"       // the saved setup changed since this plan was reviewed
+  | "blocking_issue"       // a plan problem the user must fix
+  | "earlier_year_change"  // the plan would change pay before its own year
+  | "recorded_paycheck"    // the plan would reach a paycheck already recorded
+  | "unexpected_content"   // the plan holds something activation must never apply
+  | "summary_unavailable"  // no plan summary to keep as the baseline
+  | "nothing_to_approve";  // already approved and unchanged since
+
+export interface ApprovalBlocker { code: ApprovalBlockerCode; message: string; sourceKey?: string | null }
+
+/** Why activation is still held back even when nothing blocks approval. */
+export interface PendingActivationRequirement { code: "planner_transfer" | "tax_settings_integration" | "employer_settings_timing"; message: string }
+
+/** The saved setup record, read fresh right before approval. */
+export interface ApprovalSetupRecord {
+  id: string;
+  target_year: number;
+  status: "draft" | "active";
+  revision: number;
+  draft_inputs: unknown;
+  active_revision?: number | null;
+  activation_key?: string | null;
+  first_approved_at?: string | null;
+}
+
+export interface ActivationRequest {
+  _setup_id: string;
+  _expected_revision: number;
+  _activation_key: string;
+  _plan: ActivationPlan;
+  _next_draft: AnnualSetupDraft;
+  /** Null once a first approved plan exists: it is never replaced. */
+  _baseline: unknown | null;
+}
+
+export interface ApprovalPreparation {
+  /** No blocker: the reviewed plan is the saved one and is safe to approve. */
+  ready: boolean;
+  /** `ready` and activation is switched on. False for now. */
+  canActivate: boolean;
+  blockers: ApprovalBlocker[];
+  pending: PendingActivationRequirement[];
+  /** This exact plan was already applied; approving again changes nothing. */
+  alreadyApplied: boolean;
+  /** A first approved plan exists and stays as it is. */
+  baselinePreserved: boolean;
+  request: ActivationRequest | null;
+}
+
+const PLAN_KEYS: ReadonlyArray<keyof ActivationPlan> = ["new_companies", "end_streams", "update_streams", "new_streams", "new_bonuses", "company_meta", "prior_year_tax_input"];
+
+/** Key order and `undefined` do not matter: the saved copy comes back from the database reordered. */
+export function stableJson(value: unknown): string {
+  const walk = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map((x) => (x === undefined ? null : walk(x)));
+    if (v && typeof v === "object") {
+      const out: Record<string, unknown> = {};
+      for (const k of Object.keys(v as object).sort()) {
+        const x = (v as Record<string, unknown>)[k];
+        if (x !== undefined) out[k] = walk(x);
+      }
+      return out;
+    }
+    return v;
+  };
+  return JSON.stringify(walk(value));
+}
+
+/** One key per saved revision: a double click or a retry after a lost reply applies the plan once. */
+export const activationKeyFor = (setupId: string, revision: number) => `afs-${setupId}-r${revision}`;
+
+interface SavedSchedule { id: string; company?: string | null; start_date: string; end_date?: string | null }
+
+/**
+ * What the plan may touch. Nothing dated before January 1 of its own year
+ * (so a 2027 plan leaves 2026 pay and tax as they are), nothing on or before
+ * a paycheck already recorded, and only the kinds of change activation knows.
+ */
+export function activationScopeBlockers(input: {
+  plan: ActivationPlan;
+  targetYear: number;
+  savedStreams: ReadonlyArray<SavedSchedule>;
+  lastRecordedDateByStream?: Record<string, string | undefined>;
+}): ApprovalBlocker[] {
+  const { plan, targetYear } = input;
+  const out: ApprovalBlocker[] = [];
+  const yearStart = `${targetYear}-01-01`;
+  const priorYearEnd = `${targetYear - 1}-12-31`;
+  const prior = targetYear - 1;
+  const saved = new Map(input.savedStreams.map((s) => [s.id, s] as const));
+  const last = input.lastRecordedDateByStream ?? {};
+  const name = (id: string, fallback?: unknown) => saved.get(id)?.company || (typeof fallback === "string" && fallback) || "An income schedule";
+
+  for (const key of Object.keys(plan ?? {})) {
+    if (!PLAN_KEYS.includes(key as keyof ActivationPlan)) {
+      out.push({ code: "unexpected_content", message: "This plan contains a change that approval cannot apply. Reload the setup and review it again." });
+      break;
+    }
+  }
+
+  for (const e of plan.end_streams ?? []) {
+    const s = saved.get(e.id);
+    if (!s) { out.push({ code: "blocking_issue", message: "An income schedule in this plan no longer exists. Reload the setup." }); continue; }
+    if ((s.end_date ?? null) === e.end_date) continue; // already ends there: nothing changes
+    if (last[e.id] && e.end_date < last[e.id]!) {
+      out.push({ code: "recorded_paycheck", message: `${name(e.id)}: a paycheck dated ${last[e.id]} is already recorded. Choose a date after it.` });
+    } else if (e.end_date < priorYearEnd) {
+      out.push({ code: "earlier_year_change", message: `${name(e.id)}: this change starts in ${prior}. A ${targetYear} plan can only change pay from January 1, ${targetYear}; change ${prior} pay in the Planner.` });
+    }
+  }
+  for (const u of plan.update_streams ?? []) {
+    const s = saved.get(u.id);
+    if (!s) { out.push({ code: "blocking_issue", message: "An income schedule in this plan no longer exists. Reload the setup." }); continue; }
+    if (last[u.id]) {
+      out.push({ code: "recorded_paycheck", message: `${name(u.id)}: paychecks are already recorded from this schedule. Choose a change date after ${last[u.id]}.` });
+    } else if (s.start_date < yearStart || String(u.fields?.start_date ?? s.start_date) < yearStart) {
+      out.push({ code: "earlier_year_change", message: `${name(u.id)}: this would change paychecks in ${prior}. Choose a change date in ${targetYear}.` });
+    }
+  }
+  for (const n of plan.new_streams ?? []) {
+    if (String(n.fields?.start_date ?? "") < yearStart) {
+      out.push({ code: "earlier_year_change", message: `${name(n.id, n.fields?.company)}: its first pay date is before ${targetYear}. Choose a date in ${targetYear}.` });
+    }
+  }
+  for (const b of plan.new_bonuses ?? []) {
+    if (String(b.scheduled_date ?? "") < yearStart) {
+      out.push({ code: "earlier_year_change", message: `${String(b.name || "A bonus")}: its date is before ${targetYear}. Choose a date in ${targetYear}.` });
+    }
+  }
+  return out;
+}
+
+/**
+ * Employer settings (Form W-4 entries, extra withholding, whose job it is)
+ * are not dated: applied before the plan's year begins they would change the
+ * current year's withholding figures. Activation is held until they can be
+ * applied from January 1.
+ */
+export function planChangesEmployerSettingsEarly(plan: ActivationPlan, targetYear: number, today: string): boolean {
+  if (today >= `${targetYear}-01-01`) return false;
+  return (plan.company_meta ?? []).some((m) =>
+    m.employee_role != null || m.current_extra_w4_withholding != null || (m.patch && W4_ELECTIONS_KEY in m.patch));
+}
+
+export function prepareAnnualSetupApproval(input: {
+  /** The saved record as read just now, or null when nothing is saved. */
+  record: ApprovalSetupRecord | null;
+  /** The saved revision the user was looking at when they chose to approve. */
+  reviewedRevision: number | null;
+  /** The draft on screen. */
+  draft: AnnualSetupDraft;
+  /** That draft staged over the saved schedules. */
+  staged: StagedAnnualSetup;
+  /** The plan summary to keep as the first approved baseline (`prepareSetupBaseline`), or null when it could not be built. */
+  baseline: unknown | null;
+  savedStreams: ReadonlyArray<SavedSchedule>;
+  lastRecordedDateByStream?: Record<string, string | undefined>;
+  today: string;
+  idFactory?: () => string;
+  /** Tests only; the app uses the switch above. */
+  activationEnabled?: boolean;
+}): ApprovalPreparation {
+  const { record, draft, staged, today } = input;
+  const year = draft.targetYear;
+  const blockers: ApprovalBlocker[] = [];
+
+  const pending: PendingActivationRequirement[] = [
+    { code: "planner_transfer", message: "Moving the approved schedules into the Planner is not switched on yet." },
+    { code: "tax_settings_integration", message: "Applying the approved tax details to the plan's own year is not switched on yet." },
+  ];
+  if (planChangesEmployerSettingsEarly(staged.plan, year, today)) {
+    pending.push({ code: "employer_settings_timing", message: `Form W-4 and employer details in this plan must wait until January 1, ${year}, so ${year - 1} withholding figures do not change.` });
+  }
+
+  const alreadyApplied = !!record && record.status === "active" && record.active_revision != null && record.active_revision === record.revision;
+  const baselinePreserved = !!record?.first_approved_at;
+
+  if (!record) {
+    blockers.push({ code: "not_saved", message: "Save this setup before approving it." });
+  } else {
+    if (record.target_year !== year) blockers.push({ code: "wrong_year", message: "This setup is for a different year. Reload it and review the plan again." });
+    if (input.reviewedRevision == null || input.reviewedRevision !== record.revision) {
+      blockers.push({ code: "stale_revision", message: "This setup changed in another window. Reload it and review the plan again." });
+    } else if (stableJson(record.draft_inputs) !== stableJson(draft)) {
+      blockers.push({ code: "unsaved_changes", message: "Your latest changes are not saved yet. Save them and review the plan again." });
+    }
+    if (alreadyApplied) blockers.push({ code: "nothing_to_approve", message: `Your ${year} plan is already approved and has not changed since.` });
+  }
+
+  for (const i of staged.issues) if (i.level === "blocking") blockers.push({ code: "blocking_issue", message: i.message, sourceKey: i.sourceKey });
+  blockers.push(...activationScopeBlockers({ plan: staged.plan, targetYear: year, savedStreams: input.savedStreams, lastRecordedDateByStream: input.lastRecordedDateByStream }));
+  if (!baselinePreserved && input.baseline == null) {
+    blockers.push({ code: "summary_unavailable", message: "The plan summary is not ready yet. Wait for it to finish calculating, then approve." });
+  }
+
+  // The same problem reported by staging and by the scope check is shown once.
+  const seen = new Set<string>();
+  const unique = blockers.filter((b) => (seen.has(b.message) ? false : (seen.add(b.message), true)));
+
+  const ready = unique.length === 0;
+  const request: ActivationRequest | null = ready && record
+    ? {
+        _setup_id: record.id,
+        _expected_revision: record.revision,
+        _activation_key: activationKeyFor(record.id, record.revision),
+        _plan: staged.plan,
+        _next_draft: rebaseDraftAfterActivation(draft, staged, input.idFactory ?? newSetupId),
+        _baseline: baselinePreserved ? null : input.baseline,
+      }
+    : null;
+
+  return {
+    ready,
+    canActivate: ready && (input.activationEnabled ?? ANNUAL_SETUP_ACTIVATION_ENABLED),
+    blockers: unique,
+    pending,
+    alreadyApplied,
+    baselinePreserved,
+    request,
+  };
+}
+
+export interface ActivationFailure {
+  code: "stale" | "not_available" | "not_authorized" | "connection" | "rejected" | "unknown";
+  message: string;
+  /** Trying again with the same request is safe and may succeed. */
+  retryable: boolean;
+  /** The saved setup must be reloaded and the plan reviewed again first. */
+  reload: boolean;
+}
+
+/** A failed activation applies nothing (one transaction). This says so, and what to do next. */
+export function describeActivationFailure(error: unknown): ActivationFailure {
+  const e = (error ?? {}) as { message?: unknown; code?: unknown; status?: unknown };
+  const text = typeof e.message === "string" ? e.message : typeof error === "string" ? error : "";
+  const code = typeof e.code === "string" ? e.code : "";
+  const unchanged = "Nothing was changed.";
+  if (/changed in another window/i.test(text)) {
+    return { code: "stale", message: `This setup changed in another window. ${unchanged} Reload it and review the plan again.`, retryable: false, reload: true };
+  }
+  if (code === "PGRST202" || code === "42883" || e.status === 404 || /could not find the function|does not exist/i.test(text)) {
+    return { code: "not_available", message: `Approving a plan isn't available yet. ${unchanged}`, retryable: false, reload: false };
+  }
+  if (code === "42501" || /not authorized|permission denied|jwt/i.test(text)) {
+    return { code: "not_authorized", message: `You are signed out or cannot approve this setup. ${unchanged} Sign in again and retry.`, retryable: false, reload: true };
+  }
+  if (/failed to fetch|network|timeout|timed out|load failed/i.test(text)) {
+    return { code: "connection", message: "The connection dropped before the result came back. Try again: a plan that was already applied is not applied twice.", retryable: true, reload: false };
+  }
+  // Messages raised by the activation function are written for the user.
+  if (code === "P0001" && text) return { code: "rejected", message: `${text} ${unchanged}`, retryable: false, reload: /reload/i.test(text) };
+  return { code: "unknown", message: `Your plan could not be approved. ${unchanged} Please try again.`, retryable: true, reload: false };
+}

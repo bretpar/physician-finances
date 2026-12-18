@@ -8,6 +8,12 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import type { AnnualSetupAssumptions, AnnualSetupDraft } from "@/lib/annualSetup";
 import { getUserOrgId } from "@/hooks/useOrgId";
+import {
+  ANNUAL_SETUP_ACTIVATION_ENABLED, describeActivationFailure, prepareAnnualSetupApproval,
+  type ActivationRequest, type ApprovalPreparation, type ApprovalSetupRecord,
+} from "@/lib/annualSetupApproval";
+import type { StagedAnnualSetup } from "@/lib/annualSetup";
+import { getTodayLocalDateString } from "@/lib/localDate";
 
 /** Tax profile and anticipated income of the APPROVED setup for one tax year, or null. */
 export function useActiveAnnualSetupAssumptions(taxYear: number, enabled = true): AnnualSetupAssumptions | null {
@@ -116,4 +122,80 @@ export function useSaveAnnualSetupDraft() {
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: [RECORDS_KEY] }),
   });
+}
+
+/* ───────────── Approval (Phase 4F.1: preparation only) ───────────── */
+
+/** The saved setup and the latest recorded pay date of each schedule the plan touches, read fresh. */
+export async function loadApprovalSnapshot(setupId: string, streamIds: ReadonlyArray<string>): Promise<{
+  record: ApprovalSetupRecord | null;
+  lastRecordedDateByStream: Record<string, string | undefined>;
+}> {
+  const { data: record, error } = await (supabase as any)
+    .from("annual_financial_setups")
+    .select("id, target_year, status, revision, draft_inputs, active_revision, activation_key, first_approved_at")
+    .eq("id", setupId)
+    .maybeSingle();
+  if (error) throw error;
+  const lastRecordedDateByStream: Record<string, string | undefined> = {};
+  for (const streamId of new Set(streamIds)) {
+    const { data, error: convError } = await (supabase as any)
+      .from("planner_conversions")
+      .select("occurrence_date")
+      .eq("stream_id", streamId)
+      .eq("status", "converted")
+      .is("bonus_event_id", null)
+      .order("occurrence_date", { ascending: false })
+      .limit(1);
+    if (convError) throw convError;
+    if (data?.[0]?.occurrence_date) lastRecordedDateByStream[streamId] = data[0].occurrence_date;
+  }
+  return { record: (record ?? null) as ApprovalSetupRecord | null, lastRecordedDateByStream };
+}
+
+/**
+ * Check, against the saved setup as it is right now, whether the plan on
+ * screen may be approved. Reads only; nothing is written.
+ */
+export function usePrepareAnnualSetupApproval() {
+  return useMutation({
+    mutationFn: async (input: {
+      setupId: string | null;
+      reviewedRevision: number | null;
+      draft: AnnualSetupDraft;
+      staged: StagedAnnualSetup;
+      baseline: unknown | null;
+      savedStreams: ReadonlyArray<{ id: string; company?: string | null; start_date: string; end_date?: string | null }>;
+    }): Promise<ApprovalPreparation> => {
+      const touched = [...input.staged.plan.end_streams, ...input.staged.plan.update_streams].map((s) => s.id);
+      const snapshot = input.setupId ? await loadApprovalSnapshot(input.setupId, touched) : { record: null, lastRecordedDateByStream: {} };
+      return prepareAnnualSetupApproval({ ...input, ...snapshot, today: getTodayLocalDateString() });
+    },
+  });
+}
+
+let activationInFlight: Promise<unknown> | null = null;
+
+/**
+ * Send a prepared approval to the activation function. Refuses while final
+ * activation is switched off, and never runs twice at once; a repeat with the
+ * same key is answered by the function from its saved result.
+ */
+export async function submitAnnualSetupActivation(prepared: ApprovalPreparation): Promise<{ ok: true; result: unknown } | { ok: false; message: string; retryable: boolean; reload: boolean }> {
+  if (!ANNUAL_SETUP_ACTIVATION_ENABLED || !prepared.canActivate || !prepared.request) {
+    return { ok: false, message: prepared.blockers[0]?.message ?? "Approving a plan isn't available yet. Nothing was changed.", retryable: false, reload: false };
+  }
+  if (activationInFlight) return { ok: false, message: "Your plan is already being approved.", retryable: false, reload: false };
+  const request: ActivationRequest = prepared.request;
+  try {
+    activationInFlight = (supabase as any).rpc("activate_annual_financial_setup", request);
+    const { data, error } = (await activationInFlight) as { data: unknown; error: unknown };
+    if (error) throw error;
+    return { ok: true, result: data };
+  } catch (error) {
+    const failure = describeActivationFailure(error);
+    return { ok: false, message: failure.message, retryable: failure.retryable, reload: failure.reload };
+  } finally {
+    activationInFlight = null;
+  }
 }
