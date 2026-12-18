@@ -699,6 +699,15 @@ export function useConfirmSuggestedMatch() {
           const ov: any = overrideRow || {};
           const gross = Number(ov.paycheck_amount ?? s.paycheck_amount ?? 0) || 0;
           const detail = resolveOccurrenceDetail(s as ProjectedIncomeStream, overrideRow as any);
+          const payrollDetail = occurrencePayrollDetail(s.notes, ov.notes, !!overrideRow && ov.action === "modify");
+          const employerRetirementContribution = Number(
+            overrideRow && ov.action === "modify"
+              ? ov.employer_retirement_contribution ?? 0
+              : s.employer_retirement_contribution ?? 0,
+          ) || 0;
+          const plannerNotes = Object.keys(payrollDetail).length > 0
+            ? plannerRecordNotes(false, payrollDetail)
+            : undefined;
           const { data: employer, error: employerError } = s.source_id
             ? await supabase.from("companies").select("advanced_field_visibility").eq("id", s.source_id).maybeSingle()
             : { data: null, error: null };
@@ -712,7 +721,8 @@ export function useConfirmSuggestedMatch() {
             grossAmount: gross,
             taxesWithheld: detail.taxesWithheld,
             retirement401k: Number(ov.retirement_401k ?? s.retirement_401k ?? 0) || 0,
-            payrollDetail: occurrencePayrollDetail(s.notes, ov.notes, !!overrideRow && ov.action === "modify"),
+            employerRetirementContribution,
+            payrollDetail,
             preTaxDeductions: fsa.preTaxDeductions,
             fsaDeductions: fsa.fsaDeductions,
             healthcareDeduction: detail.healthcareDeduction,
@@ -732,6 +742,7 @@ export function useConfirmSuggestedMatch() {
             medicare_withholding: mapped.medicare_withholding,
             taxes_withheld: mapped.taxes_withheld,
             retirement_401k: mapped.retirement_401k,
+            employer_retirement_contribution: mapped.employer_retirement_contribution,
             healthcare_deduction: mapped.healthcare_deduction,
             hsa_contribution: mapped.hsa_contribution,
             pre_tax_deductions: mapped.pre_tax_deductions,
@@ -739,6 +750,7 @@ export function useConfirmSuggestedMatch() {
             fsa_dependent_care: mapped.fsa_dependent_care,
             fsa_limited_purpose: mapped.fsa_limited_purpose,
             additional_tax_reserve: mapped.additional_tax_reserve,
+            ...(plannerNotes ? { notes: plannerNotes } : {}),
           };
           if (gross > 0) {
             plannerFields.gross_amount = gross;
@@ -798,16 +810,21 @@ export function useConfirmSuggestedMatch() {
           const tx: any = txRow || {};
           const gross = Number(ov.paycheck_amount ?? s.paycheck_amount ?? 0) || 0;
           const detail = resolveOccurrenceDetail(s as ProjectedIncomeStream, overrideRow as any);
+          const payrollDetail = occurrencePayrollDetail(s.notes, ov.notes, !!overrideRow && ov.action === "modify");
+          const employerRetirementContribution = Number(
+            overrideRow && ov.action === "modify"
+              ? ov.employer_retirement_contribution ?? 0
+              : s.employer_retirement_contribution ?? 0,
+          ) || 0;
+          const plannerNotes = Object.keys(payrollDetail).length > 0
+            ? plannerRecordNotes(false, payrollDetail)
+            : undefined;
           const mapped = buildOccurrenceLedgerFields({
             grossAmount: gross,
             taxesWithheld: detail.taxesWithheld,
             retirement401k: Number(ov.retirement_401k ?? s.retirement_401k ?? 0) || 0,
-            payrollDetail: occurrencePayrollDetail(s.notes, ov.notes, !!overrideRow && ov.action === "modify"),
-            employerRetirementContribution: Number(
-              overrideRow && ov.action === "modify"
-                ? ov.employer_retirement_contribution ?? 0
-                : s.employer_retirement_contribution ?? 0,
-            ) || 0,
+            payrollDetail,
+            employerRetirementContribution,
             preTaxDeductions: Number(ov.pre_tax_deductions ?? s.pre_tax_deductions ?? 0) || 0,
             healthcareDeduction: detail.healthcareDeduction,
             hsaContribution: detail.hsaContribution,
@@ -823,6 +840,7 @@ export function useConfirmSuggestedMatch() {
           const bankAmount = Math.abs(Number(tx.amount) || 0);
           const mirror: Record<string, any> = {
             ...mapped,
+            ...(plannerNotes ? { notes: plannerNotes } : {}),
             deposited_amount: bankAmount > 0 ? bankAmount : mapped.deposited_amount,
             linked_transaction_id: input.incomeEntryId,
             source_bucket: "business",
@@ -841,12 +859,20 @@ export function useConfirmSuggestedMatch() {
           }
           const { data: existingMirror } = await supabase
             .from("income_entries")
-            .select("id")
+            .select("*")
             .eq("linked_transaction_id", input.incomeEntryId)
             .limit(1)
             .maybeSingle();
           if (existingMirror) {
-            await supabase.from("income_entries").update(mirror as any).eq("id", (existingMirror as any).id);
+            // A saved business payment keeps its confirmed financial values,
+            // including explicit zeros and its own retirement funding note.
+            const patch = buildConfirmMatchPatch({
+              existing: existingMirror,
+              conversionId,
+              plannerFields: mirror,
+              stream: s,
+            });
+            await supabase.from("income_entries").update(patch as any).eq("id", (existingMirror as any).id);
           } else if (tx.user_id) {
             await supabase.from("income_entries").insert({
               user_id: tx.user_id,
