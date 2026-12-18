@@ -13,6 +13,7 @@ import {
   type ActivationRequest, type ApprovalPreparation, type ApprovalSetupRecord,
 } from "@/lib/annualSetupApproval";
 import type { StagedAnnualSetup } from "@/lib/annualSetup";
+import type { ProjectedBonusEvent, ProjectedIncomeStream } from "@/hooks/useProjectedIncome";
 import { getTodayLocalDateString } from "@/lib/localDate";
 
 /** Tax profile and anticipated income of the APPROVED setup for one tax year, or null. */
@@ -165,7 +166,8 @@ export function usePrepareAnnualSetupApproval() {
       draft: AnnualSetupDraft;
       staged: StagedAnnualSetup;
       baseline: unknown | null;
-      savedStreams: ReadonlyArray<{ id: string; company?: string | null; start_date: string; end_date?: string | null }>;
+      savedStreams: ReadonlyArray<ProjectedIncomeStream>;
+      savedBonuses?: ReadonlyArray<ProjectedBonusEvent>;
     }): Promise<ApprovalPreparation> => {
       const touched = [...input.staged.plan.end_streams, ...input.staged.plan.update_streams].map((s) => s.id);
       const snapshot = input.setupId ? await loadApprovalSnapshot(input.setupId, touched) : { record: null, lastRecordedDateByStream: {} };

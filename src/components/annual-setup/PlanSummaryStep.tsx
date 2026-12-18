@@ -9,7 +9,8 @@ import { AlertTriangle, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useTaxEstimate } from "@/hooks/useTaxEstimate";
 import { useTaxPayments } from "@/hooks/useTaxPayments";
-import { useProjectedStreams } from "@/hooks/useProjectedIncome";
+import { useProjectedBonuses, useProjectedStreams } from "@/hooks/useProjectedIncome";
+import { plannerTransferDuplicates } from "@/lib/annualSetupPlannerTransfer";
 import { activationScopeBlockers } from "@/lib/annualSetupApproval";
 import { annualSetupAssumptions, type AnnualSetupDraft, type SetupCompany } from "@/lib/annualSetup";
 import { buildSetupPlanView, setupForecastIncomeFromInputs, setupMonthName, setupPlanEstimate, setupTaxFiguresFromEstimate, type SetupPlanSourceRow } from "@/lib/annualSetupSummary";
@@ -117,14 +118,16 @@ export function PlanSummaryStep({ draft, companies, onEditStep }: {
   }, [draft, staged, preview, estimate, recordedPayments, forecastIncome]);
 
   const { data: savedStreams } = useProjectedStreams();
+  const { data: savedBonuses } = useProjectedBonuses();
   // Problems in the plan, plus anything that would reach back before this plan's own year.
   const blocking = useMemo(() => {
     const seen = new Set<string>();
     return [
       ...staged.issues.filter((i) => i.level === "blocking"),
       ...activationScopeBlockers({ plan: staged.plan, targetYear: year, savedStreams: savedStreams ?? [] }),
+      ...plannerTransferDuplicates(staged.plan, { streams: savedStreams ?? [], bonuses: savedBonuses ?? [] }),
     ].filter((i) => (seen.has(i.message) ? false : (seen.add(i.message), true)));
-  }, [staged, year, savedStreams]);
+  }, [staged, year, savedStreams, savedBonuses]);
 
   if (!plan) {
     return <div className="glass-card rounded-xl p-4 text-sm text-muted-foreground">The plan summary could not be calculated. Go back and review the earlier steps.</div>;

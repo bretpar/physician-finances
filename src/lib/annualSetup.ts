@@ -25,7 +25,8 @@ import { EMPLOYEE_SOCIAL_SECURITY_RATE } from "./annualPayrollTax";
 import { REGULAR_MEDICARE_TAX_RATE } from "./additionalMedicare";
 import { getFederalIncomeTaxWithheld } from "./federalWithholding";
 import { normalizeFilingType, resolveHealthcarePretaxPayroll, toCanonicalIncomeType, type FilingType } from "./filingTypes";
-import { readPayrollDetail, section125Detail, splitEmployeeDeferral, stripPayrollDetail, withPayrollDetail, type Pension415Treatment, type RetirementKind } from "./payrollDetail";
+import { readPayrollDetail, section125Detail, splitEmployeeDeferral, stripPayrollDetail, withPayrollDetail, type Pension415Treatment, type RetirementFunding, type RetirementKind } from "./payrollDetail";
+import { readRetirementFunding } from "./paymentCashTreatment";
 import { previousPaycheckPlanSource } from "./plannerPaycheckDetail";
 import { defaultW4Elections, estimateFederalWithholding, readW4Elections, W4_ELECTIONS_KEY, type W4Elections } from "./federalWithholdingEstimate";
 import type { PreviewAmounts, AnnualFinancialPreview } from "./annualFinancialPreview";
@@ -780,7 +781,7 @@ function sourceKindFor(companyType: FilingType): string {
   return "1099_schedule_c";
 }
 
-function streamFieldsFor(source: SetupSource, p: SetupPaycheckPreview, startDate: string, baseNotes: string): Record<string, unknown> {
+function streamFieldsFor(source: SetupSource, p: SetupPaycheckPreview, startDate: string, baseNotes: string, fund?: RetirementFunding): Record<string, unknown> {
   const isW2 = source.incomeType === "w2";
   const f = source.fields;
   return {
@@ -810,6 +811,8 @@ function streamFieldsFor(source: SetupSource, p: SetupPaycheckPreview, startDate
       dental: f.dental, vision: f.vision, dentalVisionPretax: f.dentalVisionPretax, postTax: f.postTax,
       ret: p.retirementKinds,
       ...(isW2 ? { pension: p.pension, pension415: source.pension415, employerDb: p.employerDb } : {}),
+      // The saved schedule's own funding methods carry to its successor; a new source follows its company's defaults.
+      ...(fund ? { fund } : {}),
     }),
   };
 }
@@ -908,6 +911,7 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
     }
     const fsaAt = (date: string) => setupEmployerFsa(src, companyById.get(sourceId!), date);
     const baseNotes = stripPayrollDetail(existing?.notes ?? "");
+    const baseFund = readRetirementFunding(existing?.notes);
     const p = resolveSetupPaycheck(src, year, startDate, fsaAt(startDate));
     paychecks[src.key] = p;
     if (p.gross <= 0) issues.push({ sourceKey: src.key, level: "blocking", message: `${label}: enter the pay for each paycheck or for the year.` });
@@ -915,7 +919,7 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
     if (src.incomeType === "w2" && p.state <= 0 && src.fields.state.mode !== "entered") {
       issues.push({ sourceKey: src.key, level: "note", message: `${label}: state withholding is not estimated automatically. Enter it if your state withholds.` });
     }
-    const fields = streamFieldsFor(src, p, startDate, baseNotes);
+    const fields = streamFieldsFor(src, p, startDate, baseNotes, baseFund);
     // The schedule this source's plan starts on, for dated benefit changes below.
     let segment: ProjectedIncomeStream;
     let segmentFields: Record<string, unknown> | null = null;
@@ -959,7 +963,7 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
         current = applyBenefitChanges(current, group.changes);
         const start = String(segment.start_date);
         const p2 = resolveSetupPaycheck(current, year, start, fsaAt(start));
-        const f2 = streamFieldsFor(current, p2, start, baseNotes);
+        const f2 = streamFieldsFor(current, p2, start, baseNotes, baseFund);
         const endDate = segment.end_date;
         Object.assign(segment, f2, { end_date: endDate });
         if (segmentFields) Object.assign(segmentFields, f2, { end_date: endDate });
@@ -979,7 +983,7 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
       else plan.end_streams.push(change.endExisting);
       current = applyBenefitChanges(current, group.changes);
       const nextPaycheck = resolveSetupPaycheck(current, year, change.successorStartDate, fsaAt(change.successorStartDate));
-      const nextFields = streamFieldsFor(current, nextPaycheck, change.successorStartDate, baseNotes);
+      const nextFields = streamFieldsFor(current, nextPaycheck, change.successorStartDate, baseNotes, baseFund);
       const next = asStream(id, sourceId, nextFields, existing);
       streams.push(next);
       streamById.set(id, next);

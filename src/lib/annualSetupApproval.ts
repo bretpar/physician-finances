@@ -5,13 +5,15 @@
  * looking at may be sent to `activate_annual_financial_setup`, and builds the
  * exact arguments for it from `stageAnnualSetup` / `rebaseDraftAfterActivation`.
  * It never writes anything. Final activation stays switched off
- * (`ANNUAL_SETUP_ACTIVATION_ENABLED`) until the Planner transfer and the
- * tax-settings integration are done.
+ * (`ANNUAL_SETUP_ACTIVATION_ENABLED`) until the year-specific tax
+ * settings and Form W-4 integration (Phase 4F.3) are done.
  */
 import { W4_ELECTIONS_KEY } from "./federalWithholdingEstimate";
+import { applyActivationPlanToPlanner, plannerTransferDuplicates, plannerTransferMismatches } from "./annualSetupPlannerTransfer";
+import type { ProjectedBonusEvent, ProjectedIncomeStream } from "@/hooks/useProjectedIncome";
 import { newSetupId, rebaseDraftAfterActivation, type ActivationPlan, type AnnualSetupDraft, type StagedAnnualSetup } from "./annualSetup";
 
-/** Off until Planner transfer and tax-settings integration are complete. Never flip it for a preview. */
+/** Off until year-specific tax settings and Form W-4 integration (Phase 4F.3) are complete. Never flip it for a preview. */
 export const ANNUAL_SETUP_ACTIVATION_ENABLED = false;
 
 export type ApprovalBlockerCode =
@@ -23,13 +25,15 @@ export type ApprovalBlockerCode =
   | "earlier_year_change"  // the plan would change pay before its own year
   | "recorded_paycheck"    // the plan would reach a paycheck already recorded
   | "unexpected_content"   // the plan holds something activation must never apply
+  | "duplicate"            // a schedule or bonus that is already in the Planner
+  | "transfer_mismatch"    // the Planner would not show the plan that was reviewed
   | "summary_unavailable"  // no plan summary to keep as the baseline
   | "nothing_to_approve";  // already approved and unchanged since
 
 export interface ApprovalBlocker { code: ApprovalBlockerCode; message: string; sourceKey?: string | null }
 
 /** Why activation is still held back even when nothing blocks approval. */
-export interface PendingActivationRequirement { code: "planner_transfer" | "tax_settings_integration" | "employer_settings_timing"; message: string }
+export interface PendingActivationRequirement { code: "tax_settings_integration" | "employer_settings_timing"; message: string }
 
 /** The saved setup record, read fresh right before approval. */
 export interface ApprovalSetupRecord {
@@ -65,6 +69,8 @@ export interface ApprovalPreparation {
   /** A first approved plan exists and stays as it is. */
   baselinePreserved: boolean;
   request: ActivationRequest | null;
+  /** What approval will do in the Income Planner, or null when it cannot be worked out. */
+  transfer: { endedStreams: number; updatedStreams: number; createdStreams: number; createdBonuses: number } | null;
 }
 
 const PLAN_KEYS: ReadonlyArray<keyof ActivationPlan> = ["new_companies", "end_streams", "update_streams", "new_streams", "new_bonuses", "company_meta", "prior_year_tax_input"];
@@ -174,6 +180,8 @@ export function prepareAnnualSetupApproval(input: {
   /** The plan summary to keep as the first approved baseline (`prepareSetupBaseline`), or null when it could not be built. */
   baseline: unknown | null;
   savedStreams: ReadonlyArray<SavedSchedule>;
+  /** Saved Planner bonuses, to keep a bonus from being added twice. */
+  savedBonuses?: ReadonlyArray<ProjectedBonusEvent>;
   lastRecordedDateByStream?: Record<string, string | undefined>;
   today: string;
   idFactory?: () => string;
@@ -185,7 +193,6 @@ export function prepareAnnualSetupApproval(input: {
   const blockers: ApprovalBlocker[] = [];
 
   const pending: PendingActivationRequirement[] = [
-    { code: "planner_transfer", message: "Moving the approved schedules into the Planner is not switched on yet." },
     { code: "tax_settings_integration", message: "Applying the approved tax details to the plan's own year is not switched on yet." },
   ];
   if (planChangesEmployerSettingsEarly(staged.plan, year, today)) {
@@ -209,6 +216,19 @@ export function prepareAnnualSetupApproval(input: {
 
   for (const i of staged.issues) if (i.level === "blocking") blockers.push({ code: "blocking_issue", message: i.message, sourceKey: i.sourceKey });
   blockers.push(...activationScopeBlockers({ plan: staged.plan, targetYear: year, savedStreams: input.savedStreams, lastRecordedDateByStream: input.lastRecordedDateByStream }));
+  // Planner transfer: nothing added twice, and the Planner ends up with exactly the reviewed plan.
+  const savedPlanner = { streams: input.savedStreams as ReadonlyArray<ProjectedIncomeStream>, bonuses: input.savedBonuses ?? [] };
+  for (const d of plannerTransferDuplicates(staged.plan, savedPlanner)) blockers.push({ code: "duplicate", message: d.message });
+  let transfer: ApprovalPreparation["transfer"] = null;
+  try {
+    const applied = applyActivationPlanToPlanner(staged.plan, savedPlanner);
+    if (plannerTransferMismatches(staged, applied).length > 0) {
+      blockers.push({ code: "transfer_mismatch", message: "Your income changed since this plan was prepared. Reload the setup and review the plan again." });
+    }
+    transfer = { endedStreams: applied.endedStreams, updatedStreams: applied.updatedStreams, createdStreams: applied.createdStreams, createdBonuses: applied.createdBonuses };
+  } catch (error) {
+    blockers.push({ code: "blocking_issue", message: error instanceof Error ? error.message : "An income schedule in this plan no longer exists. Reload the setup." });
+  }
   if (!baselinePreserved && input.baseline == null) {
     blockers.push({ code: "summary_unavailable", message: "The plan summary is not ready yet. Wait for it to finish calculating, then approve." });
   }
@@ -237,6 +257,7 @@ export function prepareAnnualSetupApproval(input: {
     alreadyApplied,
     baselinePreserved,
     request,
+    transfer,
   };
 }
 

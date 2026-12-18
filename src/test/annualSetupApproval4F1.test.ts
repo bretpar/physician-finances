@@ -74,7 +74,7 @@ describe("Phase 4F.1: valid approval preparation", () => {
     const p = prepare(raise(base(), "2027-01-01"));
     expect(ANNUAL_SETUP_ACTIVATION_ENABLED).toBe(false);
     expect(p.canActivate).toBe(false);
-    expect(p.pending.map((r) => r.code)).toEqual(["planner_transfer", "tax_settings_integration", "employer_settings_timing"]);
+    expect(p.pending.map((r) => r.code)).toEqual(["tax_settings_integration", "employer_settings_timing"]);
     const result = await submitAnnualSetupActivation(p);
     expect(result.ok).toBe(false);
     expect(rpc).not.toHaveBeenCalled();

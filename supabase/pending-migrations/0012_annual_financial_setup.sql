@@ -279,6 +279,16 @@ BEGIN
         OR _stream.organization_id IN (SELECT public.get_user_org_ids(_uid))) THEN
       RAISE EXCEPTION 'A bonus in this plan belongs to an income schedule that no longer exists.';
     END IF;
+    -- The same bonus must not exist twice on one schedule (a repeat with the same id is skipped below).
+    IF EXISTS (
+      SELECT 1 FROM public.projected_bonus_events b
+       WHERE b.stream_id = _stream.id AND b.id <> (_item->>'id')::uuid
+         AND b.scheduled_date = (_item->>'scheduled_date')::date
+         AND b.amount = COALESCE((_item->>'amount')::numeric, 0)
+         AND lower(trim(b.name)) = lower(trim(COALESCE(_item->>'name', 'Bonus')))
+    ) THEN
+      RAISE EXCEPTION '% on % is already in your Planner.', COALESCE(_item->>'name', 'A bonus'), _item->>'scheduled_date';
+    END IF;
     INSERT INTO public.projected_bonus_events (id, stream_id, user_id, organization_id, name, amount, taxes_withheld, frequency, scheduled_date)
     VALUES ((_item->>'id')::uuid, _stream.id, _uid, _setup.organization_id, COALESCE(_item->>'name', 'Bonus'),
             COALESCE((_item->>'amount')::numeric, 0), COALESCE((_item->>'taxes_withheld')::numeric, 0),
