@@ -30,3 +30,28 @@ export function useConfirmedGrossAmounts(): ReadonlyMap<string, number> {
     return confirmedGrossByTransactionId(lineage.transactions as any[]);
   }, [transactions, transactionHistory, incomeEntries, rows]);
 }
+
+/**
+ * The saved business ledger rows and income entries with the canonical merge
+ * lineage applied (in-memory copies): a payment merged behind a linked deposit
+ * is represented once, by its own record and its own saved-for-taxes amount.
+ * For progress views that read saved records directly (quarterly Paid/Saved).
+ * Null until the inputs have loaded. Reads only; no record is changed.
+ */
+export function useLineageAppliedRecords(): { transactions: any[]; incomeEntries: any[] } | null {
+  const { data: transactions } = useTransactions();
+  const { data: transactionHistory } = useTransactionHistory();
+  const { data: incomeEntries } = useIncomeEntries();
+  const { data: rows } = useLineageConfirmationsQuery();
+  return useMemo(() => {
+    if (!transactions || !incomeEntries) return null;
+    const lineage = resolveLineageForTaxContext({
+      activeTransactions: transactions as any[],
+      transactionHistory: transactionHistory as any[] | undefined,
+      allIncomeEntries: incomeEntries as any[],
+      countedIncomeEntries: incomeEntries as any[],
+      ...parseLineageConfirmations(rows),
+    });
+    return { transactions: lineage.transactions as any[], incomeEntries: lineage.incomeEntries as any[] };
+  }, [transactions, transactionHistory, incomeEntries, rows]);
+}

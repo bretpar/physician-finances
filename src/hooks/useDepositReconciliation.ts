@@ -321,6 +321,8 @@ export function buildBusinessReconciliation(
     const raw = meta?.get(tx.plaid_transaction_ref);
     deposits.push({
       id: tx.plaid_transaction_ref || tx.id,
+      // The former primary deposit of a payment can be removed like any other.
+      ...(payment ? { itemId: tx.id } : {}),
       amount: raw?.amount ?? Math.abs(Number(tx.amount) || 0),
       date: raw?.date ?? tx.transaction_date ?? null,
       account: raw?.account ?? tx.account_source ?? null,

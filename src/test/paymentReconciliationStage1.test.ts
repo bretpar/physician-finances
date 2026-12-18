@@ -206,7 +206,7 @@ describe("new links never drop an accounting record", () => {
 
   it("every link path checks for competing records before it writes a link", () => {
     const tm = readFileSync("src/hooks/useTransactionMatching.ts", "utf8");
-    const create = tm.slice(tm.indexOf("export function useCreateMatchGroup"));
+    const create = tm.slice(tm.indexOf("export async function createMatchGroupForTransactions"));
     expect(create.indexOf("resolveLinkPrimary(rows")).toBeGreaterThan(0);
     expect(create.indexOf("resolveLinkPrimary(rows")).toBeLessThan(create.indexOf('.from("transaction_links").insert'));
     expect(create.indexOf("addedAccounting.length > 0")).toBeLessThan(create.indexOf('.from("transaction_links").insert'));

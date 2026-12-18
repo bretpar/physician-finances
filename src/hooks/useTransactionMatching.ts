@@ -1178,273 +1178,297 @@ export function pickCanonicalLinkedRow<T extends CanonicalCandidate>(rows: T[]):
  *    dashboard/tax/ledger totals (manual is the source of truth).
  *  - Otherwise (manual-only or imported-only) all rows stay active.
  */
-export function useCreateMatchGroup() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: async ({ transactionIds }: { transactionIds: string[] }) => {
-      if (transactionIds.length < 2) {
-        throw new Error("Select at least 2 transactions to link");
+/** A link that failed part-way and was undone: nothing stays half-linked. */
+function linkNotCompletedError(cause: any): Error {
+  console.error("[LinkTx] link not completed, undone", cause);
+  return new Error("The link could not be completed, so nothing was changed. Please try again.");
+}
+
+/**
+ * Link transactions into one group (the one accounting record stays primary,
+ * bank deposits are merged behind it). Validation comes first and writes
+ * nothing; if a write fails part-way the link is undone, so a deposit is never
+ * left counted as income beside the payment it was being linked to.
+ */
+export async function createMatchGroupForTransactions({ transactionIds }: { transactionIds: string[] }): Promise<string> {
+  if (transactionIds.length < 2) {
+    throw new Error("Select at least 2 transactions to link");
+  }
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) throw new Error("Not authenticated");
+  const orgId = await getUserOrgId();
+
+  // Everything down to the first write is validation. A failed or partial
+  // read is never taken as "no saved detail" or "not linked yet": the link
+  // stops with a retryable error and nothing is changed.
+  const rowsRes = await supabase
+    .from("transactions")
+    .select(
+      "id, amount, source_type, origin_type, plaid_transaction_ref, transaction_type, transaction_date, account_source, linked_group_id, match_status, created_at, category, source_id, vendor, notes, recommended_withholding, actual_withholding, receipt_url"
+    )
+    .in("id", transactionIds);
+  const rows = requireValidationRows(rowsRes, REQUIRED_TRANSACTION_COLUMNS);
+  if (rows.length !== transactionIds.length) {
+    throw new Error("Some transactions no longer exist. Please refresh.");
+  }
+
+  console.log("[LinkTx] selected ids:", transactionIds);
+
+  // Saved detail of every selected record: it decides which record is
+  // kept and whether two records compete to be that one.
+  const hasIncome = (rows as any[]).some((r) => r.transaction_type === "income");
+  const incomeRes = await supabase
+    .from("income_entries")
+    .select(ACCOUNTING_ENTRY_COLUMNS)
+    .in("linked_transaction_id", transactionIds);
+  // Expense-only selections have no accounting detail to protect.
+  const incomeRows = hasIncome
+    ? requireValidationRows(incomeRes, REQUIRED_ENTRY_COLUMNS)
+    : ((Array.isArray(incomeRes?.data) ? incomeRes.data : []) as any[]);
+  const entryByTx = groupEntriesByTransaction(incomeRows as any[]);
+
+  // Two records with their own amounts cannot share one link: the one not
+  // kept would stop counting. Refused before any record is changed.
+  const primary = resolveLinkPrimary(rows as any[], entryByTx);
+  if (primary.kind === "competing") throw competingRecordsError(primary.records);
+
+  // Verify "already linked" against real user-created transaction_links
+  // only. A transaction is "truly linked" ONLY if it belongs to an
+  // active linked_group_id that still references ≥2 live partner
+  // transactions. Single-sided / orphan link rows (where the other
+  // side was deleted) are stale and must NOT block re-linking.
+  const { data: directLinks, error: directLinksErr } = await supabase
+    .from("transaction_links")
+    .select("id, manual_transaction_id, plaid_transaction_record_id, linked_group_id, status, created_by_user")
+    .or(
+      `manual_transaction_id.in.(${transactionIds.join(",")}),plaid_transaction_record_id.in.(${transactionIds.join(",")})`
+    )
+    .eq("status", "linked")
+    .eq("created_by_user", true);
+  if (directLinksErr || !Array.isArray(directLinks)) throw new LinkValidationUnavailableError();
+
+  const touchedGroupIds = Array.from(
+    new Set(((directLinks || []) as any[]).map((l) => l.linked_group_id).filter(Boolean))
+  );
+
+  let groupRows: any[] = [];
+  if (touchedGroupIds.length > 0) {
+    const { data: allGroupLinks, error: groupErr } = await supabase
+      .from("transaction_links")
+      .select("id, manual_transaction_id, plaid_transaction_record_id, linked_group_id")
+      .in("linked_group_id", touchedGroupIds)
+      .eq("status", "linked")
+      .eq("created_by_user", true);
+    if (groupErr || !Array.isArray(allGroupLinks)) throw new LinkValidationUnavailableError();
+    groupRows = allGroupLinks as any[];
+  }
+
+  const allPartnerIds = Array.from(
+    new Set(groupRows.flatMap((l) => [l.manual_transaction_id, l.plaid_transaction_record_id]).filter(Boolean) as string[])
+  );
+  let livePartnerIds = new Set<string>();
+  if (allPartnerIds.length > 0) {
+    const { data: liveTxs, error: liveErr } = await supabase
+      .from("transactions")
+      .select("id")
+      .in("id", allPartnerIds);
+    if (liveErr || !Array.isArray(liveTxs)) throw new LinkValidationUnavailableError();
+    livePartnerIds = new Set(((liveTxs || []) as any[]).map((r) => r.id));
+  }
+
+  const { trulyLinked, staleLinkIds } = computeLinkEligibility({
+    selectedTxIds: transactionIds,
+    directLinks: (directLinks || []) as any[],
+    groupRows,
+    liveTxIds: livePartnerIds,
+  });
+
+  const staleTxIds: string[] = [];
+  for (const r of rows as any[]) {
+    const isActive = trulyLinked.some((t) => t.txId === r.id);
+    if (!isActive && (r.linked_group_id || r.match_status === "linked")) {
+      staleTxIds.push(r.id);
+    }
+  }
+
+  // Incremental linking: when the selection touches exactly ONE active
+  // group, the not-yet-linked transactions are added to it. Selections
+  // spanning two groups are still refused.
+  const touchedActiveGroups = Array.from(new Set(trulyLinked.map((t) => t.groupId)));
+  if (touchedActiveGroups.length > 1) {
+    console.warn("[LinkTx] BLOCKED — spans groups:", trulyLinked);
+    throw new Error("These transactions belong to different linked groups. Unlink one of them first.");
+  }
+  if (touchedActiveGroups.length === 1) {
+    const existingGroupId = touchedActiveGroups[0];
+    const existingRows = groupRows.filter((l) => l.linked_group_id === existingGroupId);
+    const existingCanonicalId = existingRows[0]?.manual_transaction_id as string | undefined;
+    const inGroup = new Set<string>(
+      existingRows.flatMap((l) => [l.manual_transaction_id, l.plaid_transaction_record_id]).filter(Boolean) as string[],
+    );
+    const newIds = transactionIds.filter((id) => !inGroup.has(id));
+    if (!existingCanonicalId || newIds.length === 0) {
+      throw new Error("These transactions are already linked together.");
+    }
+    // Everything added to a linked payment stops counting, so it must be cash only.
+    const addedAccounting = (rows as any[]).filter((r) => newIds.includes(r.id) && isAccountingRecord(r, entryByTx.get(r.id)));
+    if (addedAccounting.length > 0) {
+      // The kept record of the existing link is classified by the same rule.
+      let keptRow = (rows as any[]).find((r) => r.id === existingCanonicalId);
+      let keptEntries = entryByTx.get(existingCanonicalId);
+      if (!keptRow) {
+        const keptRes = await supabase.from("transactions").select("id, amount, transaction_date, vendor, source_type, origin_type, transaction_type").eq("id", existingCanonicalId);
+        keptRow = requireValidationRows(keptRes, REQUIRED_TRANSACTION_COLUMNS)[0];
+        const keptEntryRes = await supabase.from("income_entries").select(ACCOUNTING_ENTRY_COLUMNS).eq("linked_transaction_id", existingCanonicalId);
+        keptEntries = requireValidationRows(keptEntryRes, REQUIRED_ENTRY_COLUMNS).filter((e) => e.status !== "deleted");
+        if (!keptRow) throw new LinkValidationUnavailableError();
       }
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) throw new Error("Not authenticated");
-      const orgId = await getUserOrgId();
-
-      // Everything down to the first write is validation. A failed or partial
-      // read is never taken as "no saved detail" or "not linked yet": the link
-      // stops with a retryable error and nothing is changed.
-      const rowsRes = await supabase
-        .from("transactions")
-        .select(
-          "id, amount, source_type, origin_type, plaid_transaction_ref, transaction_type, transaction_date, account_source, linked_group_id, match_status, created_at, category, source_id, vendor, notes, recommended_withholding, actual_withholding, receipt_url"
-        )
-        .in("id", transactionIds);
-      const rows = requireValidationRows(rowsRes, REQUIRED_TRANSACTION_COLUMNS);
-      if (rows.length !== transactionIds.length) {
-        throw new Error("Some transactions no longer exist. Please refresh.");
-      }
-
-      console.log("[LinkTx] selected ids:", transactionIds);
-
-      // Saved detail of every selected record: it decides which record is
-      // kept and whether two records compete to be that one.
-      const hasIncome = (rows as any[]).some((r) => r.transaction_type === "income");
-      const incomeRes = await supabase
-        .from("income_entries")
-        .select(ACCOUNTING_ENTRY_COLUMNS)
-        .in("linked_transaction_id", transactionIds);
-      // Expense-only selections have no accounting detail to protect.
-      const incomeRows = hasIncome
-        ? requireValidationRows(incomeRes, REQUIRED_ENTRY_COLUMNS)
-        : ((Array.isArray(incomeRes?.data) ? incomeRes.data : []) as any[]);
-      const entryByTx = groupEntriesByTransaction(incomeRows as any[]);
-
-      // Two records with their own amounts cannot share one link: the one not
-      // kept would stop counting. Refused before any record is changed.
-      const primary = resolveLinkPrimary(rows as any[], entryByTx);
-      if (primary.kind === "competing") throw competingRecordsError(primary.records);
-
-      // Verify "already linked" against real user-created transaction_links
-      // only. A transaction is "truly linked" ONLY if it belongs to an
-      // active linked_group_id that still references ≥2 live partner
-      // transactions. Single-sided / orphan link rows (where the other
-      // side was deleted) are stale and must NOT block re-linking.
-      const { data: directLinks, error: directLinksErr } = await supabase
-        .from("transaction_links")
-        .select("id, manual_transaction_id, plaid_transaction_record_id, linked_group_id, status, created_by_user")
-        .or(
-          `manual_transaction_id.in.(${transactionIds.join(",")}),plaid_transaction_record_id.in.(${transactionIds.join(",")})`
-        )
-        .eq("status", "linked")
-        .eq("created_by_user", true);
-      if (directLinksErr || !Array.isArray(directLinks)) throw new LinkValidationUnavailableError();
-
-      const touchedGroupIds = Array.from(
-        new Set(((directLinks || []) as any[]).map((l) => l.linked_group_id).filter(Boolean))
-      );
-
-      let groupRows: any[] = [];
-      if (touchedGroupIds.length > 0) {
-        const { data: allGroupLinks, error: groupErr } = await supabase
-          .from("transaction_links")
-          .select("id, manual_transaction_id, plaid_transaction_record_id, linked_group_id")
-          .in("linked_group_id", touchedGroupIds)
-          .eq("status", "linked")
-          .eq("created_by_user", true);
-        if (groupErr || !Array.isArray(allGroupLinks)) throw new LinkValidationUnavailableError();
-        groupRows = allGroupLinks as any[];
-      }
-
-      const allPartnerIds = Array.from(
-        new Set(groupRows.flatMap((l) => [l.manual_transaction_id, l.plaid_transaction_record_id]).filter(Boolean) as string[])
-      );
-      let livePartnerIds = new Set<string>();
-      if (allPartnerIds.length > 0) {
-        const { data: liveTxs, error: liveErr } = await supabase
-          .from("transactions")
-          .select("id")
-          .in("id", allPartnerIds);
-        if (liveErr || !Array.isArray(liveTxs)) throw new LinkValidationUnavailableError();
-        livePartnerIds = new Set(((liveTxs || []) as any[]).map((r) => r.id));
-      }
-
-      const { trulyLinked, staleLinkIds } = computeLinkEligibility({
-        selectedTxIds: transactionIds,
-        directLinks: (directLinks || []) as any[],
-        groupRows,
-        liveTxIds: livePartnerIds,
-      });
-
-      const staleTxIds: string[] = [];
-      for (const r of rows as any[]) {
-        const isActive = trulyLinked.some((t) => t.txId === r.id);
-        if (!isActive && (r.linked_group_id || r.match_status === "linked")) {
-          staleTxIds.push(r.id);
-        }
-      }
-
-      // Incremental linking: when the selection touches exactly ONE active
-      // group, the not-yet-linked transactions are added to it. Selections
-      // spanning two groups are still refused.
-      const touchedActiveGroups = Array.from(new Set(trulyLinked.map((t) => t.groupId)));
-      if (touchedActiveGroups.length > 1) {
-        console.warn("[LinkTx] BLOCKED — spans groups:", trulyLinked);
-        throw new Error("These transactions belong to different linked groups. Unlink one of them first.");
-      }
-      if (touchedActiveGroups.length === 1) {
-        const existingGroupId = touchedActiveGroups[0];
-        const existingRows = groupRows.filter((l) => l.linked_group_id === existingGroupId);
-        const existingCanonicalId = existingRows[0]?.manual_transaction_id as string | undefined;
-        const inGroup = new Set<string>(
-          existingRows.flatMap((l) => [l.manual_transaction_id, l.plaid_transaction_record_id]).filter(Boolean) as string[],
-        );
-        const newIds = transactionIds.filter((id) => !inGroup.has(id));
-        if (!existingCanonicalId || newIds.length === 0) {
-          throw new Error("These transactions are already linked together.");
-        }
-        // Everything added to a linked payment stops counting, so it must be cash only.
-        const addedAccounting = (rows as any[]).filter((r) => newIds.includes(r.id) && isAccountingRecord(r, entryByTx.get(r.id)));
-        if (addedAccounting.length > 0) {
-          // The kept record of the existing link is classified by the same rule.
-          let keptRow = (rows as any[]).find((r) => r.id === existingCanonicalId);
-          let keptEntries = entryByTx.get(existingCanonicalId);
-          if (!keptRow) {
-            const keptRes = await supabase.from("transactions").select("id, amount, transaction_date, vendor, source_type, origin_type, transaction_type").eq("id", existingCanonicalId);
-            keptRow = requireValidationRows(keptRes, REQUIRED_TRANSACTION_COLUMNS)[0];
-            const keptEntryRes = await supabase.from("income_entries").select(ACCOUNTING_ENTRY_COLUMNS).eq("linked_transaction_id", existingCanonicalId);
-            keptEntries = requireValidationRows(keptEntryRes, REQUIRED_ENTRY_COLUMNS).filter((e) => e.status !== "deleted");
-            if (!keptRow) throw new LinkValidationUnavailableError();
-          }
-          if (addedAccounting.length === 1 && !isAccountingRecord(keptRow, keptEntries)) throw primaryMismatchError(addedAccounting[0]);
-          throw competingRecordsError([keptRow, ...addedAccounting]);
-        }
-        const { error: addErr } = await supabase.from("transaction_links").insert(
-          newIds.map((txId) => ({
-            user_id: user.id,
-            organization_id: orgId,
-            linked_group_id: existingGroupId,
-            manual_transaction_id: existingCanonicalId,
-            plaid_transaction_record_id: txId,
-            status: "linked",
-            created_by_user: true,
-          })) as any,
-        );
-        if (addErr) throw friendlyLinkError(addErr);
-        const { error: mErr } = await supabase
-          .from("transactions")
-          .update({ match_status: "linked", linked_group_id: existingGroupId, status: "merged" } as any)
-          .in("id", newIds);
-        if (mErr) throw mErr;
-        await refreshLinkedDepositSummary(existingGroupId);
-        return existingGroupId;
-      }
-
-      // Clean up stale single-sided link rows so they never block again.
-      if (staleLinkIds.length > 0) {
-        console.log("[LinkTx] cleaning stale link rows:", staleLinkIds);
-        await supabase
-          .from("transaction_links")
-          .update({ status: "unlinked" } as any)
-          .in("id", staleLinkIds);
-      }
-
-      // Clear stale denormalized flags so future loads reflect reality.
-      if (staleTxIds.length > 0) {
-        console.log("[LinkTx] clearing stale tx link flags:", staleTxIds);
-        await supabase
-          .from("transactions")
-          .update({ match_status: "unmatched", linked_group_id: null } as any)
-          .in("id", staleTxIds);
-      }
-
-      // Server-side repair for stale/orphaned groups the client cannot see
-      // (e.g. auto-link rows with created_by_user = false). Uses the same
-      // "≥2 live transactions" definition of an active group as
-      // computeLinkEligibility(); genuinely active groups are left alone.
-      const { error: repairErr } = await (supabase as any).rpc(
-        "repair_stale_links_for_transactions",
-        { _tx_ids: transactionIds },
-      );
-      if (repairErr) console.warn("[LinkTx] stale link repair failed:", repairErr.message);
-
-      const enrichmentByTx = new Map<string, number>();
-      for (const ie of (incomeRows || []) as any[]) {
-        let score = 0;
-        if (Number(ie.paycheck_amount || 0) > 0) score++;
-        if (Number(ie.federal_withholding || 0) > 0) score++;
-        if (Number(ie.state_withholding || 0) > 0) score++;
-        if (Number(ie.retirement_401k || 0) > 0) score++;
-        if (Number(ie.hsa_contribution || 0) > 0) score++;
-        if (Number(ie.healthcare_deduction || 0) > 0) score++;
-        if (ie.notes && String(ie.notes).trim()) score++;
-        if (ie.company && String(ie.company).trim()) score++;
-        enrichmentByTx.set(ie.linked_transaction_id, (enrichmentByTx.get(ie.linked_transaction_id) || 0) + score);
-      }
-
-      const candidates: CanonicalCandidate[] = (rows as any[]).map((r) => ({
-        id: r.id,
-        source_type: r.source_type,
-        created_at: r.created_at,
-        category: r.category,
-        source_id: r.source_id,
-        vendor: r.vendor,
-        notes: r.notes,
-        recommended_withholding: r.recommended_withholding,
-        actual_withholding: r.actual_withholding,
-        receipt_url: r.receipt_url,
-        origin_type: r.origin_type,
-        plaid_transaction_ref: r.plaid_transaction_ref,
-        incomeEnrichmentScore: enrichmentByTx.get(r.id) || 0,
-      }));
-      // Exactly one accounting record is the primary, whatever its import
-      // origin, creation date or descriptive metadata. Ranking only chooses
-      // among records that carry no amounts of their own.
-      const canonical = primary.kind === "primary"
-        ? candidates.find((c) => c.id === primary.record.id)!
-        : pickCanonicalLinkedRow(candidates);
-      const mergedIds = candidates.filter((c) => c.id !== canonical.id).map((c) => c.id);
-
-      console.log("[LinkTx] canonical:", canonical.id, "merged:", mergedIds);
-
-      const groupId = crypto.randomUUID();
-      const linkRows = mergedIds.map((txId) => ({
+      if (addedAccounting.length === 1 && !isAccountingRecord(keptRow, keptEntries)) throw primaryMismatchError(addedAccounting[0]);
+      throw competingRecordsError([keptRow, ...addedAccounting]);
+    }
+    const { error: addErr } = await supabase.from("transaction_links").insert(
+      newIds.map((txId) => ({
         user_id: user.id,
         organization_id: orgId,
-        linked_group_id: groupId,
-        manual_transaction_id: canonical.id,
+        linked_group_id: existingGroupId,
+        manual_transaction_id: existingCanonicalId,
         plaid_transaction_record_id: txId,
         status: "linked",
         created_by_user: true,
-      }));
-      const { error: iErr } = await supabase.from("transaction_links").insert(linkRows as any);
-      if (iErr) throw friendlyLinkError(iErr);
+      })) as any,
+    );
+    if (addErr) throw friendlyLinkError(addErr);
+    const { error: mErr } = await supabase
+      .from("transactions")
+      .update({ match_status: "linked", linked_group_id: existingGroupId, status: "merged" } as any)
+      .in("id", newIds);
+    if (mErr) {
+      // Undo the half-made link: the deposits stay exactly as they were.
+      await supabase.from("transaction_links").update({ status: "unlinked" } as any)
+        .eq("linked_group_id", existingGroupId).eq("status", "linked").in("plaid_transaction_record_id", newIds);
+      throw linkNotCompletedError(mErr);
+    }
+    await refreshLinkedDepositSummary(existingGroupId);
+    return existingGroupId;
+  }
 
-      // Canonical row stays active and owns the link metadata; every other
-      // row in the group becomes status='merged' so all downstream totals
-      // (ledger, dashboard, tax, reports, exports) count the group once.
-      const canonicalUpdate: Record<string, any> = {
-        match_status: "linked",
-        linked_group_id: groupId,
-      };
-      const { error: e1 } = await supabase
-        .from("transactions")
-        .update(canonicalUpdate as any)
-        .eq("id", canonical.id);
-      if (e1) throw e1;
+  // Clean up stale single-sided link rows so they never block again.
+  if (staleLinkIds.length > 0) {
+    console.log("[LinkTx] cleaning stale link rows:", staleLinkIds);
+    await supabase
+      .from("transaction_links")
+      .update({ status: "unlinked" } as any)
+      .in("id", staleLinkIds);
+  }
 
-      if (mergedIds.length > 0) {
-        const { error: e2 } = await supabase
-          .from("transactions")
-          .update({ match_status: "linked", linked_group_id: groupId, status: "merged" } as any)
-          .in("id", mergedIds);
-        if (e2) throw e2;
-      }
+  // Clear stale denormalized flags so future loads reflect reality.
+  if (staleTxIds.length > 0) {
+    console.log("[LinkTx] clearing stale tx link flags:", staleTxIds);
+    await supabase
+      .from("transactions")
+      .update({ match_status: "unmatched", linked_group_id: null } as any)
+      .in("id", staleTxIds);
+  }
 
-      // Stored bank-deposit summary = the sum of EVERY linked deposit. The
-      // saved Net Received, gross and payroll values are never written here.
-      await refreshLinkedDepositSummary(groupId);
+  // Server-side repair for stale/orphaned groups the client cannot see
+  // (e.g. auto-link rows with created_by_user = false). Uses the same
+  // "≥2 live transactions" definition of an active group as
+  // computeLinkEligibility(); genuinely active groups are left alone.
+  const { error: repairErr } = await (supabase as any).rpc(
+    "repair_stale_links_for_transactions",
+    { _tx_ids: transactionIds },
+  );
+  if (repairErr) console.warn("[LinkTx] stale link repair failed:", repairErr.message);
 
-      return groupId;
-    },
+  const enrichmentByTx = new Map<string, number>();
+  for (const ie of (incomeRows || []) as any[]) {
+    let score = 0;
+    if (Number(ie.paycheck_amount || 0) > 0) score++;
+    if (Number(ie.federal_withholding || 0) > 0) score++;
+    if (Number(ie.state_withholding || 0) > 0) score++;
+    if (Number(ie.retirement_401k || 0) > 0) score++;
+    if (Number(ie.hsa_contribution || 0) > 0) score++;
+    if (Number(ie.healthcare_deduction || 0) > 0) score++;
+    if (ie.notes && String(ie.notes).trim()) score++;
+    if (ie.company && String(ie.company).trim()) score++;
+    enrichmentByTx.set(ie.linked_transaction_id, (enrichmentByTx.get(ie.linked_transaction_id) || 0) + score);
+  }
+
+  const candidates: CanonicalCandidate[] = (rows as any[]).map((r) => ({
+    id: r.id,
+    source_type: r.source_type,
+    created_at: r.created_at,
+    category: r.category,
+    source_id: r.source_id,
+    vendor: r.vendor,
+    notes: r.notes,
+    recommended_withholding: r.recommended_withholding,
+    actual_withholding: r.actual_withholding,
+    receipt_url: r.receipt_url,
+    origin_type: r.origin_type,
+    plaid_transaction_ref: r.plaid_transaction_ref,
+    incomeEnrichmentScore: enrichmentByTx.get(r.id) || 0,
+  }));
+  // Exactly one accounting record is the primary, whatever its import
+  // origin, creation date or descriptive metadata. Ranking only chooses
+  // among records that carry no amounts of their own.
+  const canonical = primary.kind === "primary"
+    ? candidates.find((c) => c.id === primary.record.id)!
+    : pickCanonicalLinkedRow(candidates);
+  const mergedIds = candidates.filter((c) => c.id !== canonical.id).map((c) => c.id);
+
+  console.log("[LinkTx] canonical:", canonical.id, "merged:", mergedIds);
+
+  const groupId = crypto.randomUUID();
+  const linkRows = mergedIds.map((txId) => ({
+    user_id: user.id,
+    organization_id: orgId,
+    linked_group_id: groupId,
+    manual_transaction_id: canonical.id,
+    plaid_transaction_record_id: txId,
+    status: "linked",
+    created_by_user: true,
+  }));
+  const { error: iErr } = await supabase.from("transaction_links").insert(linkRows as any);
+  if (iErr) throw friendlyLinkError(iErr);
+
+  // The deposits leave the counted set BEFORE the payment is marked linked:
+  // at no point are a payment and its deposits both counted as income. Any
+  // failure undoes the whole link.
+  const undoLink = async () => {
+    await supabase.from("transaction_links").update({ status: "unlinked" } as any).eq("linked_group_id", groupId);
+    const byId = new Map((rows as any[]).map((r) => [r.id, r]));
+    for (const id of [canonical.id, ...mergedIds]) {
+      await supabase.from("transactions")
+        .update({ match_status: byId.get(id)?.match_status ?? "unmatched", linked_group_id: byId.get(id)?.linked_group_id ?? null, status: "active" } as any)
+        .eq("id", id);
+    }
+  };
+  if (mergedIds.length > 0) {
+    const { error: e2 } = await supabase
+      .from("transactions")
+      .update({ match_status: "linked", linked_group_id: groupId, status: "merged" } as any)
+      .in("id", mergedIds);
+    if (e2) { await undoLink(); throw linkNotCompletedError(e2); }
+  }
+  // Canonical row stays active and owns the link metadata.
+  const { error: e1 } = await supabase
+    .from("transactions")
+    .update({ match_status: "linked", linked_group_id: groupId } as any)
+    .eq("id", canonical.id);
+  if (e1) { await undoLink(); throw linkNotCompletedError(e1); }
+
+  // Stored bank-deposit summary = the sum of EVERY linked deposit. The
+  // saved Net Received, gross and payroll values are never written here.
+  await refreshLinkedDepositSummary(groupId);
+
+  return groupId;
+}
+
+export function useCreateMatchGroup() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: createMatchGroupForTransactions,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["transactions"] });
       qc.invalidateQueries({ queryKey: ["match-groups"] });
@@ -1497,6 +1521,65 @@ export function useUnlinkMatchGroup() {
   });
 }
 
+/**
+ * Remove the bank deposit that is a link's PRIMARY ledger row (an older link
+ * kept the deposit active and merged the payment record behind it).
+ * The saved payment takes its place as the primary; the deposit is released as
+ * uncounted cash awaiting review, exactly like any other removed deposit; the
+ * other deposits stay linked to the payment. No record is deleted and no saved
+ * amount is edited. Order: the deposit stops counting first, then the payment
+ * starts, so income is never counted twice; a failure restores the deposit.
+ */
+export async function releasePrimaryDeposit(groupId: string, depositId: string): Promise<void> {
+  const unavailable = () => new Error("Could not check this link, so nothing was changed. Please try again.");
+  const { data: members, error: mErr } = await supabase
+    .from("transactions")
+    .select("id, source_type, origin_type, transaction_type, status, match_status, excluded_from_reports, needs_review")
+    .eq("linked_group_id", groupId);
+  if (mErr || !Array.isArray(members)) throw unavailable();
+  const deposit = (members as any[]).find((m) => m.id === depositId);
+  const paymentId = soleOwnPaymentRecord(members as any[]);
+  if (!deposit || !isBankImportTransaction(deposit) || !paymentId || paymentId === depositId) {
+    throw new Error("This deposit is the only record of this payment, so it cannot be removed from it. Unlink the whole payment instead.");
+  }
+  const remaining = (members as any[]).filter((m) => m.id !== depositId && m.id !== paymentId).map((m) => m.id as string);
+  const failed = () => new Error("The deposit could not be removed, so nothing was changed. Please try again.");
+
+  const { error: dErr } = await supabase
+    .from("transactions")
+    .update({ match_status: "unmatched", linked_group_id: null, status: "active", excluded_from_reports: true, needs_review: true } as any)
+    .eq("id", depositId);
+  if (dErr) throw failed();
+
+  const paymentUpdate = remaining.length > 0
+    ? { status: "active", match_status: "linked" }
+    : { status: "active", match_status: "unmatched", linked_group_id: null };
+  const { error: pErr } = await supabase.from("transactions").update(paymentUpdate as any).eq("id", paymentId);
+  if (pErr) {
+    await supabase.from("transactions")
+      .update({
+        match_status: deposit.match_status ?? "linked", linked_group_id: groupId, status: deposit.status ?? "active",
+        excluded_from_reports: deposit.excluded_from_reports ?? false, needs_review: deposit.needs_review ?? false,
+      } as any)
+      .eq("id", depositId);
+    throw failed();
+  }
+
+  // Links: the payment no longer hangs off the deposit; the rest point at the payment.
+  await supabase.from("transaction_links").update({ status: "unlinked" } as any)
+    .eq("linked_group_id", groupId).eq("status", "linked")
+    .or(`manual_transaction_id.eq.${paymentId},plaid_transaction_record_id.eq.${paymentId}`);
+  if (remaining.length > 0) {
+    await supabase.from("transaction_links").update({ manual_transaction_id: paymentId } as any)
+      .eq("linked_group_id", groupId).eq("status", "linked").eq("manual_transaction_id", depositId);
+    await refreshLinkedDepositSummary(groupId);
+  } else {
+    await supabase.from("transaction_links").update({ status: "unlinked" } as any).eq("linked_group_id", groupId);
+    await applyLinkedDepositSummary(paymentId, []);
+  }
+  await applyLinkedDepositSummary(depositId, []);
+}
+
 export function useUnlinkMatchGroupItem() {
   const qc = useQueryClient();
   return useMutation({
@@ -1510,6 +1593,13 @@ export function useUnlinkMatchGroupItem() {
       const beforeRows = (before || []) as any[];
       const canonicalId = (beforeRows[0]?.manual_transaction_id as string | undefined) ?? null;
       const allIds = Array.from(new Set(beforeRows.flatMap((l) => [l.manual_transaction_id, l.plaid_transaction_record_id]).filter(Boolean))) as string[];
+
+      // Removing the deposit that is the link's primary ledger row: the payment
+      // record behind it becomes the primary, the deposit is released as cash.
+      if (canonicalId && itemId === canonicalId) {
+        await releasePrimaryDeposit(groupId, itemId);
+        return;
+      }
 
       const { error } = await supabase
         .from("transaction_links")

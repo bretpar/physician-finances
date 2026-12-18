@@ -18,7 +18,7 @@ import { resolveReserveTargetEntry, nextReserveAmount } from "@/lib/reserveTarge
 import { useIncomeRecommendation, recommendationSnapshotFields } from "@/hooks/useIncomeRecommendation";
 import { taxYearOfDate, currentTaxYear } from "@/lib/taxYearContext";
 import TaxDataUnavailable from "@/components/tax/TaxDataUnavailable";
-import { useBusinessReconciliations, buildBusinessReconciliation, unresolvedDiscrepancies } from "@/hooks/useDepositReconciliation";
+import { useBusinessReconciliations, buildBusinessReconciliation, unresolvedDiscrepancies, useRawDepositMeta } from "@/hooks/useDepositReconciliation";
 import DepositReconciliationCard, { DepositDiscrepancyAlert, ReleasedDepositNotice } from "@/components/DepositReconciliationCard";
 import { fromCents } from "@/lib/depositReconciliation";
 import UnclassifiedPaymentsNote from "@/components/tax/UnclassifiedPaymentsNote";
@@ -59,6 +59,7 @@ import { useAuthoritativePayments } from "@/hooks/useAuthoritativePayments";
 import ConsolidatedPaymentDetails from "@/components/ConsolidatedPaymentDetails";
 import { isRetirementMadeSeparately, stripRetirementSeparate, withRetirementSeparate } from "@/lib/paymentCashTreatment";
 import { calculatedNetOfRecord } from "@/lib/depositReconciliation";
+import { savedForTaxesOfPayment } from "@/lib/taxRecordSelection";
 import ConnectToPaymentDialog from "@/components/ConnectToPaymentDialog";
 import { planConnectToPayment } from "@/lib/connectToPayment";
 import { buildIncomeClassifier, isInterestLikeIncome as isInterestIncomeTransaction, isUnassignedOrAutoAssignedInterest } from "@/lib/incomeTransactionClassification";
@@ -342,6 +343,10 @@ export default function Transactions() {
   // Mobile in-ledger receipt viewer
   const [mobileViewerTxId, setMobileViewerTxId] = useState<string | null>(null);
   const [detailTx, setDetailTx] = useState<DbTransaction | null>(null);
+  // The bank's own amount for a payment recorded on its imported row (not part
+  // of a link): cash received is the deposit, never the payment's gross.
+  const detailOwnDepositRef = useMemo(() => ((detailTx as any)?.plaid_transaction_ref ? [(detailTx as any).plaid_transaction_ref as string] : []), [detailTx]);
+  const { data: detailOwnDepositMeta } = useRawDepositMeta(detailOwnDepositRef);
   // Deep link from the Dashboard "Payday detected" card: open the specific transaction.
   const focusLocation = useLocation();
   const focusIncomeId = (focusLocation.state as any)?.focusIncomeId as string | undefined;
@@ -1177,6 +1182,8 @@ export default function Transactions() {
         // transaction row so it flows into Tax Overview "Saved/reserved but
         // not paid" via buildQuarterRecommendation (tx.actual_withholding).
         actual_withholding: num(incomeForm.actual_withholding),
+        // Deposits chosen in "Connect to Payment": saved and linked as one step.
+        ...(pendingConnectRef.current.length > 0 ? { connect_deposit_ids: [...pendingConnectRef.current] } : {}),
       } as any;
 
       const showModal2 = true;
@@ -1186,12 +1193,7 @@ export default function Transactions() {
         onSuccess: (result) => {
           // Flush any locally staged receipts to the new transaction.
           const newTxId = (result as { transactionId?: string | null } | undefined)?.transactionId || null;
-          // Deposits chosen in "Connect to Payment" are linked to the payment just recorded.
-          if (newTxId && pendingConnectRef.current.length > 0) {
-            const depositIds = pendingConnectRef.current;
-            pendingConnectRef.current = [];
-            createMatchGroup.mutate({ transactionIds: [newTxId, ...depositIds] });
-          }
+          pendingConnectRef.current = [];
           const newEntryId =
             (result as { incomeEntryId?: string | null } | undefined)?.incomeEntryId || null;
           setSavedEntryId(newEntryId);
@@ -2083,7 +2085,8 @@ export default function Transactions() {
                     : 0;
                   const rowReserve =
                     (Number((linked as any)?.additional_tax_reserve) || 0) +
-                    (Number((tx as any).actual_withholding) || 0);
+                    // A payment behind a linked deposit: its own saved-for-taxes amount, counted once.
+                    (rowPayment ? savedForTaxesOfPayment(rowPayment.transaction as any, tx as any) : Number((tx as any).actual_withholding) || 0);
                   const rowRetirement =
                     (Number((linked as any)?.retirement_401k) || 0) +
                     (Number((linked as any)?.employer_retirement_contribution) || 0);
@@ -3086,7 +3089,7 @@ export default function Transactions() {
         })) : undefined;
         const lSiblingAmt = linkedDepositsTotal(tx.id) ?? (plaidSibling ? Math.abs(Number(plaidSibling.transaction.amount) || 0) : 0);
         const depositRecord = isIncomeTx
-          ? depositReconByTx.get(tx.id) ?? buildBusinessReconciliation(tx as any, undefined, incomeByLinkedTx, depositAcceptances, depositMeta, undefined, cashTreatmentOf)
+          ? depositReconByTx.get(tx.id) ?? buildBusinessReconciliation(tx as any, undefined, incomeByLinkedTx, depositAcceptances, detailOwnDepositMeta ?? depositMeta, undefined, cashTreatmentOf)
           : null;
 
         const summary: SummaryRow[] = [];
@@ -3111,7 +3114,8 @@ export default function Transactions() {
           const lReserve = Number((linked as any).additional_tax_reserve) || 0;
           // Reserve saved on the canonical transaction row ("Amount you're
           // saving for taxes"). This is a reserve, NOT taxes paid.
-          const txReserve = Number((tx as any).actual_withholding) || 0;
+          // The payment's own amount when this row stands for a payment behind a linked deposit.
+          const txReserve = detailPayment ? savedForTaxesOfPayment(detailPayment.transaction as any, tx as any) : Number((tx as any).actual_withholding) || 0;
           const totalReserve = lReserve + txReserve;
           // Net Received precedence — resolved via the shared helper so the
           // edit modal, transaction detail, CSV export, and reports stay in
@@ -3127,11 +3131,6 @@ export default function Transactions() {
           calculatedNetForVariance = calcNet;
           netForSummary = lNet;
           savedForTaxes = lFed + lState + totalReserve;
-          // Saved on the payment record itself; the saved-for-taxes totals read the ledger row.
-          const paymentOwnReserve = detailPayment ? Number((detailPayment.transaction as any).actual_withholding) || 0 : 0;
-          if (detailPayment && Math.abs(paymentOwnReserve - txReserve) >= 0.005) {
-            detailSectionFields.push({ label: "Saved for taxes on the original payment record (not in your saved total)", value: fmt(paymentOwnReserve), mono: true, subtle: true });
-          }
 
           detailSectionFields.push(
             { label: "Gross", value: fmt(lGross), mono: true },

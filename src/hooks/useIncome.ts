@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { getUserOrgId } from "@/hooks/useOrgId";
 import { useMemo, useCallback } from "react";
 import { isW2FilingType, isSelfEmployedFilingType, toCanonicalIncomeType } from "@/lib/filingTypes";
+import { createMatchGroupForTransactions } from "@/hooks/useTransactionMatching";
 import { syncIncomeEntryHsa, deleteLinkedPayrollHsaForIncomeEntry } from "@/lib/incomeEntryHsaSync";
 
 export type IncomeStatus = "projected" | "expected" | "received";
@@ -59,6 +60,8 @@ export function useAddIncome() {
       if (!user) throw new Error("Not authenticated");
       const orgId = await getUserOrgId();
       const incomeDate = entry.income_date || new Date().toISOString().split("T")[0];
+      // "Connect to Payment → Record a new payment": bank deposits to link to this payment.
+      const connectDepositIds: string[] = Array.isArray((entry as any).connect_deposit_ids) ? (entry as any).connect_deposit_ids : [];
       const paycheckAmount = entry.paycheck_amount || 0;
 
       // 1. Create the transaction record (source of truth for ledger)
@@ -102,6 +105,9 @@ export function useAddIncome() {
         recommended_withholding: Math.round(recommendedWithholding * 100) / 100,
         actual_withholding: Number((entry as any).actual_withholding || 0),
         withholding_saved: Number((entry as any).actual_withholding || 0) > 0,
+        // A payment recorded for bank deposits is held out of every total
+        // until those deposits are linked to it (see step 4).
+        ...(connectDepositIds.length > 0 ? { excluded_from_reports: true } : {}),
       } as any).select("id").single();
       if (txError) throw txError;
 
@@ -168,6 +174,29 @@ export function useAddIncome() {
           }
           throw hsaErr;
         }
+      }
+
+      // 4. Link the chosen bank deposits. The payment was saved uncounted, so
+      // income is never counted twice while this runs. If the link fails the
+      // payment is removed again (and stays uncounted if even that fails), so
+      // the deposits are left exactly as they were.
+      if (transactionId && connectDepositIds.length > 0) {
+        try {
+          await createMatchGroupForTransactions({ transactionIds: [transactionId, ...connectDepositIds] });
+        } catch (linkErr: any) {
+          try {
+            if (incomeEntryId) await supabase.from("income_entries").delete().eq("id", incomeEntryId);
+            await supabase.from("transactions").delete().eq("id", transactionId).eq("excluded_from_reports", true);
+          } catch (rollbackErr) {
+            console.error("[useAddIncome] pending payment rollback failed", rollbackErr);
+          }
+          throw new Error(`${linkErr?.message || "The deposits could not be connected."} The payment was not saved and your deposits are unchanged.`);
+        }
+        let counted = await supabase.from("transactions").update({ excluded_from_reports: false } as any).eq("id", transactionId);
+        if (counted.error) counted = await supabase.from("transactions").update({ excluded_from_reports: false } as any).eq("id", transactionId);
+        if (counted.error) throw new Error("The payment and its deposits were saved and linked, but the payment is still marked as excluded from reports. Open it and save it again to count it.");
+        qc.invalidateQueries({ queryKey: ["match-groups"] });
+        qc.invalidateQueries({ queryKey: ["transaction-links"] });
       }
 
       return { transactionId, incomeEntryId };

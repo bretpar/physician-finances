@@ -196,7 +196,9 @@ export function calculatedNetOfRecord(
 /**
  * Expected net deposit of a saved paycheck / payment record.
  *   1) the saved Net Received, unless it is only the gross placeholder on a
- *      record that carries payroll detail. This is the payment's own saved
+ *      record that carries payroll detail, or only the formula estimate that
+ *      left out an employer contribution the company setting takes from pay.
+ *      An entered or bank-matched Net Received is the payment's own saved
  *      treatment: a later change to company settings never rewrites it;
  *   2) otherwise `calculatedNetOfRecord` from the saved payroll detail;
  *   3) otherwise gross.
@@ -211,6 +213,15 @@ export function expectedNetFromRecord(
   const calcNet = calculatedNetOfRecord(e, opts);
   const saved = n(e.deposited_amount);
   const hasDetail = calcNet > 0 && toCents(calcNet) < toCents(gross);
+  // A saved Net Received that is, to the cent, the record's own formula with
+  // the employer contribution NOT taken out is the estimate a conversion wrote,
+  // not an amount the user entered or the bank paid: it follows the company
+  // setting. Any other saved Net Received is the payment's own and is kept.
+  const t = opts?.treatment;
+  const formulaEstimate = !!t && (t.employerRetirementReducesPaycheck || t.employerHsaReducesPaycheck) && saved > 0 &&
+    toCents(calcNet) < toCents(saved) &&
+    toCents(saved) === toCents(calculatedNetOfRecord(e, { ...opts, treatment: { ...t, employerRetirementReducesPaycheck: false, employerHsaReducesPaycheck: false } }));
+  if (formulaEstimate) return calcNet;
   if (saved > 0 && !(hasDetail && toCents(saved) === toCents(gross))) return saved;
   if (hasDetail) return calcNet;
   return Math.max(0, gross);

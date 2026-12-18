@@ -141,6 +141,22 @@ export function isDepositMirrorEntry(e: Record<string, any>, survivor: Record<st
 }
 
 /**
+ * Money set aside for taxes on a payment whose record sits merged behind a
+ * linked bank deposit: the amount saved on the PAYMENT record. The deposit
+ * row's own amount is used only when the payment carries none, so an amount
+ * entered on the visible row before linking is never lost; the two are never
+ * added. A reserve only: it is not withholding, not an estimated payment and
+ * not part of the expected deposit.
+ */
+export function savedForTaxesOfPayment(
+  paymentTx: { actual_withholding?: unknown } | null | undefined,
+  depositTx: { actual_withholding?: unknown } | null | undefined,
+): number {
+  const own = Math.max(0, Number(paymentTx?.actual_withholding) || 0);
+  return own > 0 ? own : Math.max(0, Number(depositTx?.actual_withholding) || 0);
+}
+
+/**
  * Shared calculation selection for merge groups whose saved gross-pay entry
  * was merged away while a net bank-deposit row survived. Returns IN-MEMORY
  * copies only — no record is changed.
@@ -170,6 +186,7 @@ export function applyMergeLineageGross<T extends Record<string, any>, E extends 
     byGroup.set(tx.linked_group_id, list);
   }
   const txPatch = new Map<string, number>();
+  const savedPatch = new Map<string, number>();
   const entryRelink = new Map<string, string>();
   const dropMirror = new Set<string>();
   const findings: MergeLineageFinding[] = [];
@@ -229,6 +246,7 @@ export function applyMergeLineageGross<T extends Record<string, any>, E extends 
     const confirmed = needsConfirmation && options.confirmedGroupIds?.has(groupId) === true;
     if (missing.length === 0 && entry && survivor && (!needsConfirmation || confirmed)) {
       txPatch.set(survivor.id, gross);
+      savedPatch.set(survivor.id, savedForTaxesOfPayment(txById.get(entry.linked_transaction_id), survivor));
       entryRelink.set(entry.id, survivor.id);
       if (mirror) dropMirror.add(mirror.id);
       findings.push({ groupId, strandedEntryIds: [entry.id], survivorTransactionId: survivor.id, status: "authoritative_gross_applied", paymentTransactionId: entry.linked_transaction_id, countedBefore: deposit, countedAfter: gross, missingEvidence: [], confirmed: needsConfirmation || undefined });
@@ -246,6 +264,7 @@ export function applyMergeLineageGross<T extends Record<string, any>, E extends 
     } else {
       if (paymentRecordDecides && payment && paymentTx && survivor) {
         txPatch.set(survivor.id, paymentGross);
+        savedPatch.set(survivor.id, savedForTaxesOfPayment(paymentTx, survivor));
         entryRelink.set(payment.id, survivor.id);
         for (const e of survivorEntries) dropMirror.add(e.id);
         findings.push({
@@ -262,7 +281,14 @@ export function applyMergeLineageGross<T extends Record<string, any>, E extends 
   return {
     transactions: transactions.map((t) => {
       const g = txPatch.get(t.id);
-      return g == null ? t : ({ ...t, amount: Math.sign(Number(t.amount) || 1) * g, lineage_net_deposit: Math.abs(Number(t.amount) || 0) } as T);
+      if (g == null) return t;
+      // The payment's own "saving for taxes" amount replaces the deposit row's:
+      // one allocation per payment, never the two added together.
+      const saved = savedPatch.get(t.id);
+      return ({
+        ...t, amount: Math.sign(Number(t.amount) || 1) * g, lineage_net_deposit: Math.abs(Number(t.amount) || 0),
+        ...(saved == null ? {} : { actual_withholding: saved, lineage_deposit_saved_for_taxes: Number((t as any).actual_withholding) || 0 }),
+      } as T);
     }),
     incomeEntries: incomeEntries.filter((e) => !dropMirror.has(e.id)).map((e) => {
       const to = entryRelink.get(e.id);

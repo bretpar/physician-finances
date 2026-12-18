@@ -38,6 +38,7 @@ import { excludeIncomeEntriesLinkedToTransaction, projectWithReplacementScope } 
 import { computeFutureOccurrenceOrdinaryCoverage } from "@/lib/canonicalEventRecommendation";
 import { createSettledHold, type InputReadiness } from "@/lib/inputReadiness";
 import { buildPaymentsByJurisdiction } from "@/lib/federalCoverage";
+import { useLineageAppliedRecords } from "@/hooks/useConfirmedGrossAmounts";
 
 export type RecommendationInputStatus = "calculating" | "unavailable" | "ready";
 const holdSettledQuarterInput = createSettledHold<QuarterRecommendationSharedInput>();
@@ -220,16 +221,21 @@ export function useQuarterRecommendationInput(
   // every income entry linked to it from the quarter progress context. The
   // saved event must not count toward Paid/Saved progress or the prior
   // compliance baseline while its draft replacement is being priced.
+  // Paid / Saved progress reads each merged payment once, from its own record
+  // (its saved-for-taxes amount and reserves), not from the linked deposit row.
+  const lineageRecords = useLineageAppliedRecords();
+  const progressTransactions = (lineageRecords?.transactions ?? transactions) as typeof transactions;
+  const progressIncomeEntries = (lineageRecords?.incomeEntries ?? incomeEntries) as typeof incomeEntries;
   const scopedTransactions = useMemo(
     () =>
       excludeTransactionId
-        ? (transactions || []).filter((t) => t.id !== excludeTransactionId)
-        : transactions || [],
-    [transactions, excludeTransactionId],
+        ? (progressTransactions || []).filter((t) => t.id !== excludeTransactionId)
+        : progressTransactions || [],
+    [progressTransactions, excludeTransactionId],
   );
   const scopedIncomeEntries = useMemo(
-    () => excludeIncomeEntriesLinkedToTransaction(incomeEntries || [], excludeTransactionId),
-    [incomeEntries, excludeTransactionId],
+    () => excludeIncomeEntriesLinkedToTransaction(progressIncomeEntries || [], excludeTransactionId),
+    [progressIncomeEntries, excludeTransactionId],
   );
   const scopedPersonalEntries = useMemo(
     () => excludeIncomeEntriesLinkedToTransaction(personalEntries || [], excludeTransactionId),

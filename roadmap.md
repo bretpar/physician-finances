@@ -142,3 +142,6 @@
 - [x] Social Security and Medicare overrides on one paycheck tracked separately (Social Security typed as $100 keeps $145 Medicare + $90 Additional Medicare; total $2,335, net $7,665), same in the Planner, annual preview and both conversion paths.
 - [x] 13 focused tests pass; typecheck and function check clean.
 - [ ] Deploy `planner-convert-daily` and publish — waits on explicit authorization.
+- [x] Saved-for-taxes totals read the payment record (May 7 $1,855; Vituity Feb/Mar/Apr $7,285).
+- [x] Linking deposits is safe to fail; any linked deposit, the primary one included, can be removed.
+- [ ] Waiting on the owner: Vituity Nov 15 saved-for-taxes, $265 on the payment vs $650 on its linked deposit row (only $265 is counted).

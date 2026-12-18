@@ -117,6 +117,24 @@ describe("classification, amounts and history are preserved", () => {
   });
 });
 
+describe("a saved Net Received that is only the conversion's estimate", () => {
+  it("Vituity May 15 as saved ($12,818 estimate, setting on): expected $12,508, deposit $12,505.98, −$2.02", () => {
+    const asSaved = vituity({ deposited_amount: 12818 });
+    const r = reconcile([vituityOn], asSaved).reconciliation;
+    expect(fromCents(r.expectedCents)).toBe(12508);
+    expect(fromCents(r.differenceCents)).toBe(-2.02);
+    expect(asSaved.deposited_amount).toBe(12818);
+    // Setting off: the same saved amount is simply the expected net.
+    expect(fromCents(reconcile([vituityOff], asSaved).reconciliation.expectedCents)).toBe(12818);
+  });
+
+  it("an entered or bank-matched Net Received is never replaced", () => {
+    for (const saved of [12600, 12505.98, 12508]) {
+      expect(expectedNetFromRecord(vituity({ deposited_amount: saved }), { treatment: resolvePaymentCashTreatment(vituity(), [vituityOn]) })).toBe(saved);
+    }
+  });
+});
+
 describe("employee retirement withheld from the payment vs made separately", () => {
   it("withheld by default; the marker keeps the saved amount and only changes the expected deposit", () => {
     const separate = vituity({ notes: withRetirementSeparate("March draw", true) });
