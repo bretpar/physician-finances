@@ -23,7 +23,7 @@ export const TRANSFERRED_STREAM_FIELDS = [...UPDATABLE_STREAM_FIELDS, "company",
 
 const NULLABLE = new Set<string>(["end_date", "custom_interval_days", "ui_income_subtype", "company", "company_type", "pay_frequency", "start_date"]);
 
-export interface PlannerTransferIssue { code: "duplicate_schedule" | "duplicate_bonus"; message: string }
+export interface PlannerTransferIssue { code: "duplicate_schedule" | "overlapping_schedule" | "duplicate_bonus"; message: string }
 
 const norm = (v: unknown) => String(v ?? "").trim().toLowerCase();
 const cents = (v: unknown) => Math.round((Number(v) || 0) * 100);
@@ -34,7 +34,8 @@ const cents = (v: unknown) => Math.round((Number(v) || 0) * 100);
  * a duplicate: it is a repeat of an applied plan and is skipped.
  */
 export function plannerTransferDuplicates(plan: ActivationPlan, saved: {
-  streams: ReadonlyArray<Pick<ProjectedIncomeStream, "id" | "company" | "source_id" | "start_date" | "pay_frequency" | "is_active">>;
+  streams: ReadonlyArray<Pick<ProjectedIncomeStream, "id" | "company" | "source_id" | "start_date" | "pay_frequency" | "is_active">
+    & Partial<Pick<ProjectedIncomeStream, "end_date" | "custom_interval_days" | "ui_income_subtype">>>;
   bonuses?: ReadonlyArray<Pick<ProjectedBonusEvent, "id" | "stream_id" | "name" | "amount" | "scheduled_date">>;
 }): PlannerTransferIssue[] {
   const out: PlannerTransferIssue[] = [];
@@ -42,12 +43,39 @@ export function plannerTransferDuplicates(plan: ActivationPlan, saved: {
   const savedIds = new Set(saved.streams.map((s) => s.id));
   const taken = new Set(saved.streams.filter((s) => s.is_active !== false).map((s) => streamKey(s.source_id, s.company, s.start_date, s.pay_frequency)));
   const ids = new Set<string>();
+  // Same rule as the activation function: a new or changed schedule may not run
+  // alongside the same company's schedule of the same kind and pay frequency
+  // (the one it replaces must end first). A one-time schedule is its single date.
+  interface Span { id: string; kind: string; start: string; end: string; company: unknown }
+  const span = (id: string, r: Record<string, unknown>, sourceId: unknown): Span => {
+    const start = String(r.start_date ?? "");
+    const end = r.pay_frequency === "single" ? start : r.end_date ? (String(r.end_date) < start ? start : String(r.end_date)) : "9999-12-31";
+    return { id, kind: `${sourceId ?? ""}|${norm(r.company)}|${r.pay_frequency}|${Number(r.custom_interval_days) || 0}|${r.ui_income_subtype ?? ""}`, start, end, company: r.company };
+  };
+  const ends = new Map((plan.end_streams ?? []).map((e) => [e.id, e.end_date] as const));
+  const updates = new Map((plan.update_streams ?? []).map((u) => [u.id, u.fields ?? {}] as const));
+  const spans: Span[] = saved.streams.filter((s) => s.is_active !== false).map((s) => {
+    const row: Record<string, unknown> = { ...s, ...(ends.has(s.id) ? { end_date: ends.get(s.id) } : {}) };
+    const u = updates.get(s.id);
+    if (u) for (const k of ["pay_frequency", "custom_interval_days", "start_date"]) if (u[k] != null || (k === "custom_interval_days" && k in u)) row[k] = u[k];
+    return span(s.id, row, s.source_id);
+  });
+  const overlaps = (a: Span) => spans.find((b) => b.id !== a.id && b.kind === a.kind && a.start <= b.end && b.start <= a.end);
+  const overlapMessage = (company: unknown) => `${String(company || "This income")} already has a schedule of this kind on those dates. End that one first, or change this plan.`;
+  for (const u of plan.update_streams ?? []) {
+    const own = spans.find((x) => x.id === u.id);
+    if (own && overlaps(own)) out.push({ code: "overlapping_schedule", message: overlapMessage(own.company) });
+  }
   for (const n of plan.new_streams ?? []) {
     if (savedIds.has(n.id)) continue;
     const key = streamKey(n.source_id, n.fields?.company, n.fields?.start_date, n.fields?.pay_frequency);
+    const own = span(n.id, n.fields ?? {}, n.source_id);
     if (taken.has(key) || ids.has(n.id)) {
       out.push({ code: "duplicate_schedule", message: `An income schedule for ${String(n.fields?.company || "this income")} starting ${String(n.fields?.start_date)} already exists. Use the existing one instead of adding it again.` });
+    } else if (overlaps(own)) {
+      out.push({ code: "overlapping_schedule", message: overlapMessage(n.fields?.company) });
     }
+    spans.push(own);
     taken.add(key);
     ids.add(n.id);
   }

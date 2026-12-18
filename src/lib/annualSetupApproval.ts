@@ -19,7 +19,7 @@ export type ApprovalBlockerCode =
   | "unsaved_changes"      // what is on screen differs from what is saved
   | "stale_revision"       // the saved setup changed since this plan was reviewed
   | "blocking_issue"       // a plan problem the user must fix
-  | "earlier_year_change"  // the plan would change pay before its own year
+  | "earlier_year_change"  // the plan would change pay outside its own year
   | "recorded_paycheck"    // the plan would reach a paycheck already recorded
   | "unexpected_content"   // the plan holds something activation must never apply
   | "duplicate"            // a schedule or bonus that is already in the Planner
@@ -108,6 +108,7 @@ export function activationScopeBlockers(input: {
   const { plan, targetYear } = input;
   const out: ApprovalBlocker[] = [];
   const yearStart = `${targetYear}-01-01`;
+  const yearEnd = `${targetYear}-12-31`;
   const priorYearEnd = `${targetYear - 1}-12-31`;
   const prior = targetYear - 1;
   const saved = new Map(input.savedStreams.map((s) => [s.id, s] as const));
@@ -127,7 +128,8 @@ export function activationScopeBlockers(input: {
     if ((s.end_date ?? null) === e.end_date) continue; // already ends there: nothing changes
     if (last[e.id] && e.end_date < last[e.id]!) {
       out.push({ code: "recorded_paycheck", message: `${name(e.id)}: a paycheck dated ${last[e.id]} is already recorded. Choose a date after it.` });
-    } else if (e.end_date < priorYearEnd) {
+    } else if (e.end_date < priorYearEnd || (s.end_date != null && s.end_date < priorYearEnd)) {
+      // Also a schedule that already ended earlier: moving its end would add or remove pay in the earlier year.
       out.push({ code: "earlier_year_change", message: `${name(e.id)}: this change starts in ${prior}. A ${targetYear} plan can only change pay from January 1, ${targetYear}; change ${prior} pay in the Planner.` });
     }
   }
@@ -138,16 +140,22 @@ export function activationScopeBlockers(input: {
       out.push({ code: "recorded_paycheck", message: `${name(u.id)}: paychecks are already recorded from this schedule. Choose a change date after ${last[u.id]}.` });
     } else if (s.start_date < yearStart || String(u.fields?.start_date ?? s.start_date) < yearStart) {
       out.push({ code: "earlier_year_change", message: `${name(u.id)}: this would change paychecks in ${prior}. Choose a change date in ${targetYear}.` });
+    } else if (String(u.fields?.start_date ?? s.start_date) > yearEnd) {
+      out.push({ code: "earlier_year_change", message: `${name(u.id)}: its first pay date is after ${targetYear}. Choose a date in ${targetYear}.` });
     }
   }
   for (const n of plan.new_streams ?? []) {
     if (String(n.fields?.start_date ?? "") < yearStart) {
       out.push({ code: "earlier_year_change", message: `${name(n.id, n.fields?.company)}: its first pay date is before ${targetYear}. Choose a date in ${targetYear}.` });
+    } else if (String(n.fields?.start_date) > yearEnd) {
+      out.push({ code: "earlier_year_change", message: `${name(n.id, n.fields?.company)}: its first pay date is after ${targetYear}. Choose a date in ${targetYear}.` });
     }
   }
   for (const b of plan.new_bonuses ?? []) {
     if (String(b.scheduled_date ?? "") < yearStart) {
       out.push({ code: "earlier_year_change", message: `${String(b.name || "A bonus")}: its date is before ${targetYear}. Choose a date in ${targetYear}.` });
+    } else if (String(b.scheduled_date) > yearEnd) {
+      out.push({ code: "earlier_year_change", message: `${String(b.name || "A bonus")}: its date is after ${targetYear}. Choose a date in ${targetYear}.` });
     }
   }
   return out;
