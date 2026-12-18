@@ -7,6 +7,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import type { AnnualSetupAssumptions, AnnualSetupDraft } from "@/lib/annualSetup";
+import { approvedAssumptionsForYear } from "@/lib/annualSetupApproval";
 import { getUserOrgId } from "@/hooks/useOrgId";
 import {
   ANNUAL_SETUP_ACTIVATION_ENABLED, describeActivationFailure, prepareAnnualSetupApproval,
@@ -28,13 +29,11 @@ export function useActiveAnnualSetupAssumptions(taxYear: number, enabled = true)
       try {
         const { data: row, error } = await (supabase as any)
           .from("annual_financial_setups")
-          .select("status, active_inputs")
+          .select("target_year, status, active_inputs")
           .eq("target_year", taxYear)
           .maybeSingle();
-        if (error || !row || row.status !== "active" || !row.active_inputs) return null;
-        const inputs = row.active_inputs as Partial<AnnualSetupAssumptions>;
-        if (!inputs.taxProfile || !inputs.forecastIncome) return null;
-        return { taxProfile: inputs.taxProfile, forecastIncome: inputs.forecastIncome };
+        if (error) return null;
+        return approvedAssumptionsForYear(row, taxYear);
       } catch {
         return null;
       }

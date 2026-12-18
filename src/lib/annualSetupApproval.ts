@@ -5,15 +5,14 @@
  * looking at may be sent to `activate_annual_financial_setup`, and builds the
  * exact arguments for it from `stageAnnualSetup` / `rebaseDraftAfterActivation`.
  * It never writes anything. Final activation stays switched off
- * (`ANNUAL_SETUP_ACTIVATION_ENABLED`) until the year-specific tax
- * settings and Form W-4 integration (Phase 4F.3) are done.
+ * (`ANNUAL_SETUP_ACTIVATION_ENABLED`) until final integration.
  */
 import { W4_ELECTIONS_KEY } from "./federalWithholdingEstimate";
 import { applyActivationPlanToPlanner, plannerTransferDuplicates, plannerTransferMismatches } from "./annualSetupPlannerTransfer";
 import type { ProjectedBonusEvent, ProjectedIncomeStream } from "@/hooks/useProjectedIncome";
-import { newSetupId, rebaseDraftAfterActivation, type ActivationPlan, type AnnualSetupDraft, type StagedAnnualSetup } from "./annualSetup";
+import { newSetupId, rebaseDraftAfterActivation, type ActivationPlan, type AnnualSetupAssumptions, type AnnualSetupDraft, type StagedAnnualSetup } from "./annualSetup";
 
-/** Off until year-specific tax settings and Form W-4 integration (Phase 4F.3) are complete. Never flip it for a preview. */
+/** Off until final integration. Never flip it for a preview. */
 export const ANNUAL_SETUP_ACTIVATION_ENABLED = false;
 
 export type ApprovalBlockerCode =
@@ -33,7 +32,7 @@ export type ApprovalBlockerCode =
 export interface ApprovalBlocker { code: ApprovalBlockerCode; message: string; sourceKey?: string | null }
 
 /** Why activation is still held back even when nothing blocks approval. */
-export interface PendingActivationRequirement { code: "tax_settings_integration" | "employer_settings_timing"; message: string }
+export interface PendingActivationRequirement { code: "final_integration"; message: string }
 
 /** The saved setup record, read fresh right before approval. */
 export interface ApprovalSetupRecord {
@@ -157,10 +156,10 @@ export function activationScopeBlockers(input: {
 }
 
 /**
- * Employer settings (Form W-4 entries, extra withholding, whose job it is)
- * are not dated: applied before the plan's year begins they would change the
- * current year's withholding figures. Activation is held until they can be
- * applied from January 1.
+ * True when the plan would write Form W-4 entries, extra withholding or who
+ * works a job straight onto a company before the plan's year begins. Staging
+ * dates those to the year instead (`annual_elections`), so this never holds
+ * for a plan staged today; it guards a plan staged another way.
  */
 export function planChangesEmployerSettingsEarly(plan: ActivationPlan, targetYear: number, today: string): boolean {
   if (today >= `${targetYear}-01-01`) return false;
@@ -193,10 +192,11 @@ export function prepareAnnualSetupApproval(input: {
   const blockers: ApprovalBlocker[] = [];
 
   const pending: PendingActivationRequirement[] = [
-    { code: "tax_settings_integration", message: "Applying the approved tax details to the plan's own year is not switched on yet." },
+    { code: "final_integration", message: "Approving a plan is not switched on yet." },
   ];
+  // Safeguard: employer elections reach a company's own values only once the plan's year has begun.
   if (planChangesEmployerSettingsEarly(staged.plan, year, today)) {
-    pending.push({ code: "employer_settings_timing", message: `Form W-4 and employer details in this plan must wait until January 1, ${year}, so ${year - 1} withholding figures do not change.` });
+    blockers.push({ code: "earlier_year_change", message: `Form W-4 and employer details in this plan would change ${year - 1}. Reload the setup and review the plan again.` });
   }
 
   const alreadyApplied = !!record && record.status === "active" && record.active_revision != null && record.active_revision === record.revision;
@@ -292,3 +292,24 @@ export function describeActivationFailure(error: unknown): ActivationFailure {
   if (code === "P0001" && text) return { code: "rejected", message: `${text} ${unchanged}`, retryable: false, reload: /reload/i.test(text) };
   return { code: "unknown", message: `Your plan could not be approved. ${unchanged} Please try again.`, retryable: true, reload: false };
 }
+
+/**
+ * The tax profile and anticipated income of an APPROVED setup, for the tax
+ * year it was approved for and no other. A draft, another year's setup or an
+ * incomplete record gives null: the saved Tax Profile applies.
+ */
+export function approvedAssumptionsForYear(row: unknown, taxYear: number): AnnualSetupAssumptions | null {
+  const r = (row ?? {}) as { target_year?: unknown; status?: unknown; active_inputs?: unknown };
+  if (Number(r.target_year) !== taxYear || r.status !== "active" || !r.active_inputs || typeof r.active_inputs !== "object") return null;
+  const inputs = r.active_inputs as Partial<AnnualSetupAssumptions>;
+  if (!inputs.taxProfile || !inputs.forecastIncome) return null;
+  return { taxProfile: inputs.taxProfile, forecastIncome: inputs.forecastIncome };
+}
+
+/**
+ * Estimated payments planned in a setup are projections. They stay in the
+ * setup's own inputs and are never written as payments: activation has no
+ * step that creates a tax payment.
+ */
+export const plannedPaymentsCreateNoRecords = (plan: ActivationPlan): boolean =>
+  Object.keys(plan).every((k) => PLAN_KEYS.includes(k as keyof ActivationPlan));

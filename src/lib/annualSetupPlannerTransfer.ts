@@ -154,3 +154,25 @@ export function plannerTransferMismatches(staged: StagedAnnualSetup, transferred
   if (wantBonuses.size > 0) out.push("bonus missing");
   return out;
 }
+
+/**
+ * Employer settings once the plan is applied (the activation function's
+ * company step): the patch is merged into the company's settings, and a
+ * role or extra-withholding change is written to the company only when the
+ * plan carries one directly. Saved rows are copied, never changed.
+ */
+export function applyActivationPlanToCompanies<T extends { id: string; employeeRole?: unknown; currentExtraW4Withholding?: unknown; advancedFieldVisibility?: unknown }>(
+  plan: ActivationPlan, companies: ReadonlyArray<T>,
+): T[] {
+  const metaById = new Map((plan.company_meta ?? []).map((m) => [m.id, m] as const));
+  return companies.map((c) => {
+    const m = metaById.get(c.id);
+    if (!m) return { ...c };
+    return {
+      ...c,
+      advancedFieldVisibility: { ...((c.advancedFieldVisibility as Record<string, unknown> | null) ?? {}), ...(m.patch ?? {}) },
+      ...(m.employee_role ? { employeeRole: m.employee_role } : {}),
+      ...(m.current_extra_w4_withholding != null ? { currentExtraW4Withholding: m.current_extra_w4_withholding } : {}),
+    };
+  });
+}

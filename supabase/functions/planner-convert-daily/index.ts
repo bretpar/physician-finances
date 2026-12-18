@@ -5,6 +5,7 @@
 // using the service role key. Idempotent: the planner_conversions unique
 // constraints prevent double-conversion if cron fires more than once per day.
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { resolveElectionRole } from "../_shared/companyYearElectionsCore.ts";
 import { resolveOccurrence, ledgerFields, applyFsa, applyPayrollTax, healthcarePretax, recordedFicaWages, findLikelyRecordedMatch, recordNotes } from "./calc.ts";
 import {
   nextRecurringPayDate, addRecurringMonths, buildPayrollEmployerIdentity, resolvePayrollTaxpayer,
@@ -338,7 +339,8 @@ Deno.serve(async (req) => {
     // the same employer has their own (same rule as buildPlannerPayrollIdentity).
     const companyRows = (coRes.data || []) as Array<{ id: string; name: string | null; advanced_field_visibility: Record<string, unknown> | null; employee_role: string | null }>;
     const employerIdentity = buildPayrollEmployerIdentity([
-      ...companyRows.map((c) => ({ id: c.id, name: c.name, role: c.employee_role })),
+      // Who works the job this year: an election approved for a later year does not apply yet.
+      ...companyRows.map((c) => ({ id: c.id, name: c.name, role: resolveElectionRole(c.advanced_field_visibility, c.employee_role, Number(String(today).slice(0, 4))) })),
       ...streams.map((st) => ({ id: st.source_id, name: st.company })),
     ]);
     const plannedTaxpayers = new Map<string, Set<PayrollTaxpayer>>();

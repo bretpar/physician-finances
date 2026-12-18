@@ -1,4 +1,5 @@
 import { buildConfirmMatchPatch } from "@/lib/confirmMatchPatch";
+import { resolveElectionRole } from "@/lib/companyYearElections";
 import { fsaTotal, projectFsa, readPlannerFsa, readFsaConfigs, type FsaConfigs, type FsaKind } from "@/lib/fsaDeductions";
 import { isW2CompanyType } from "@/lib/employerMatchPaycheck";
 import { estimatePaycheckEmployerMatch, plannerEmployerMode } from "@/lib/employerMatchPaycheck";
@@ -2001,6 +2002,24 @@ export interface PlannerPayrollCompany {
   name?: string | null;
   employeeRole?: string | null;
   employee_role?: string | null;
+  /** Company settings; carries elections that start with a tax year. */
+  advancedFieldVisibility?: unknown;
+  advanced_field_visibility?: unknown;
+  electionBase?: { employeeRole: unknown } | null;
+}
+
+/** Who works each job in one calendar year (an election approved for a later year does not reach back). */
+export function payrollCompaniesForYear(companies: ReadonlyArray<PlannerPayrollCompany>, year: number): ReadonlyArray<PlannerPayrollCompany> {
+  let changed = false;
+  const next = companies.map((c) => {
+    const meta = c.advancedFieldVisibility ?? c.advanced_field_visibility;
+    const saved = c.electionBase ? c.electionBase.employeeRole : c.employeeRole ?? c.employee_role;
+    const role = resolveElectionRole(meta, saved, year);
+    if (role === (c.employeeRole ?? c.employee_role ?? null)) return c;
+    changed = true;
+    return { ...c, employeeRole: role, employee_role: role };
+  });
+  return changed ? next : companies;
 }
 
 /**
@@ -2081,7 +2100,7 @@ export function plannedPayrollBaselines(
   healthcarePretaxStreams: Record<string, boolean> = {},
   companies: ReadonlyArray<PlannerPayrollCompany> = [],
 ): PayrollWalkEmployer[] {
-  const identity = buildPlannerPayrollIdentity(streams, companies);
+  const identity = buildPlannerPayrollIdentity(streams, payrollCompaniesForYear(companies, year));
   const pretaxSources = new Set(streams.filter((s) => s.source_id && healthcarePretaxStreams[s.id]).map((s) => s.source_id as string));
   const out = new Map<string, PayrollWalkEmployer>();
   for (const e of incomeEntries ?? []) {
@@ -2119,7 +2138,6 @@ export function applyPlannedPayrollTax(
   companies: ReadonlyArray<PlannerPayrollCompany> = [],
 ): ProjectedPaycheck[] {
   if (paychecks.some((p) => p.payrollTax)) return paychecks;
-  const identity = buildPlannerPayrollIdentity(streams, companies);
   const streamById = new Map(streams.map((s) => [s.id, s] as const));
   const cents = (x: number) => Math.round(x * 100) / 100;
   const num = (v: unknown) => Number(v) || 0;
@@ -2138,6 +2156,8 @@ export function applyPlannedPayrollTax(
     // A year without published rules is left on its saved amounts, never substituted.
     const wageBase = socialSecurityWageBaseFor(year);
     if (!wageBase) continue;
+    // Employer and person for this calendar year.
+    const identity = buildPlannerPayrollIdentity(streams, payrollCompaniesForYear(companies, year));
     const walkInput = indexes.map((i) => {
       const p = paychecks[i];
       const stream = streamById.get(p.streamId);

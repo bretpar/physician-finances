@@ -1,4 +1,5 @@
 import { currentTaxYear } from "@/lib/taxYearContext";
+import { companiesForTaxYear } from "@/lib/companyYearElections";
 /**
  * useW4Calculation
  *
@@ -161,7 +162,9 @@ export function useW4Calculation(options?: { taxYear?: number }): W4CalculationR
   const { data: plannerConversions, isLoading: conversionsLoading } = usePlannerConversions();
   const { data: incomeEntries, isLoading: incomeLoading } = useIncomeEntries();
   const { data: transactions, isLoading: transactionsLoading } = useTransactions();
-  const { companies, closureLookup, loading: companiesLoading } = useCompanies();
+  const { companies: savedCompanies, closureLookup, loading: companiesLoading } = useCompanies();
+  // Step 4(c) and the other W-4 entries as they stand in the year being calculated.
+  const companies = useMemo(() => companiesForTaxYear(savedCompanies, taxYear), [savedCompanies, taxYear]);
   // No amount is actionable until every saved input has loaded once.
   const isCalculating = !!(estimateLoading || settingsLoading || paymentsLoading || streamsLoading || bonusesLoading
     || overridesLoading || conversionsLoading || incomeLoading || transactionsLoading

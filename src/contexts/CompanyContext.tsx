@@ -10,6 +10,7 @@ import { mergeCompanies as mergeCompaniesApi } from "@/lib/mergeCompanies";
 import type { K1TaxTreatment } from "@/lib/k1TaxTreatment";
 import { closedCompanyIdsOn, type ClosurePeriod, type ClosureLookup } from "@/lib/companyClosure";
 import { getTodayLocalDateString } from "@/lib/localDate";
+import { ANNUAL_ELECTIONS_KEY, companyForTaxYear, dropElectionFields } from "@/lib/companyYearElections";
 
 export type SetasideMethod = "recommended" | "flat_percentage" | "none";
 
@@ -51,6 +52,8 @@ export interface Company {
   currentExtraW4Withholding: number;
   /** K-1 entity tax treatment. Null = unset (UI should warn). Only meaningful for K-1 companies. */
   k1TaxTreatment: K1TaxTreatment | null;
+  /** Set when a year-specific election is shown over the saved values (see companyYearElections). */
+  electionBase?: { employeeRole: unknown; currentExtraW4Withholding: unknown; w4: unknown } | null;
 }
 
 export const DEFAULT_COMPANIES: Company[] = [];
@@ -154,7 +157,8 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
         expectedFederalWithholdingPerPaycheck: (c as any).expected_federal_withholding_per_paycheck != null ? Number((c as any).expected_federal_withholding_per_paycheck) : null,
         currentExtraW4Withholding: Number((c as any).current_extra_w4_withholding) || 0,
         k1TaxTreatment: ((c as any).k1_tax_treatment ?? null) as K1TaxTreatment | null,
-      }))
+      // Elections approved for a tax year apply once that year has begun; saved values are kept alongside.
+      })).map((c) => companyForTaxYear(c as Company, Number(getTodayLocalDateString().slice(0, 4))))
     );
     setLoading(false);
     qc.invalidateQueries({ queryKey: ["income_sources"] });
@@ -229,7 +233,13 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
     if (updates.defaultSetasideMethod !== undefined) dbUpdates.default_setaside_method = updates.defaultSetasideMethod;
     if (updates.defaultSetasidePct !== undefined) dbUpdates.default_setaside_pct = updates.defaultSetasidePct;
     if (updates.notes !== undefined) dbUpdates.notes = updates.notes;
-    if (updates.advancedFieldVisibility !== undefined) dbUpdates.advanced_field_visibility = updates.advancedFieldVisibility;
+    if (updates.advancedFieldVisibility !== undefined) {
+      // The shown settings carry this year's W-4 election; the saved entries stay as they were.
+      const base = companies.find((c) => c.id === id)?.electionBase;
+      const next = { ...(updates.advancedFieldVisibility as Record<string, unknown>) };
+      if (base) { if (base.w4 === undefined) delete next.w4_elections; else next.w4_elections = base.w4; }
+      dbUpdates.advanced_field_visibility = next;
+    }
     if (updates.applyBusinessStateTax !== undefined) dbUpdates.apply_business_state_tax = updates.applyBusinessStateTax;
     if (updates.includeSETaxInRecommendation !== undefined) dbUpdates.include_se_tax_in_recommendation = updates.includeSETaxInRecommendation;
     if (updates.payFrequency !== undefined) dbUpdates.pay_frequency = updates.payFrequency;
@@ -239,12 +249,22 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
     if (updates.expectedFederalWithholdingPerPaycheck !== undefined) dbUpdates.expected_federal_withholding_per_paycheck = updates.expectedFederalWithholdingPerPaycheck;
     if (updates.currentExtraW4Withholding !== undefined) dbUpdates.current_extra_w4_withholding = updates.currentExtraW4Withholding ?? 0;
     if (updates.k1TaxTreatment !== undefined) dbUpdates.k1_tax_treatment = updates.k1TaxTreatment;
+    // A direct change to who works the job or the extra withholding replaces an election already in force.
+    const directEdits = [
+      ...(updates.employeeRole !== undefined ? ["employeeRole" as const] : []),
+      ...(updates.currentExtraW4Withholding !== undefined ? ["extraW4" as const] : []),
+    ];
+    if (directEdits.length > 0) {
+      const meta = (dbUpdates.advanced_field_visibility ?? companies.find((c) => c.id === id)?.advancedFieldVisibility ?? {}) as Record<string, unknown>;
+      const remaining = dropElectionFields(meta, directEdits, Number(getTodayLocalDateString().slice(0, 4)));
+      if (remaining) dbUpdates.advanced_field_visibility = { ...meta, [ANNUAL_ELECTIONS_KEY]: remaining };
+    }
 
     const { data, error } = await supabase.from("companies").update(dbUpdates as any).eq("id", id).select("id").single();
     if (error) { toast.error(error.message); throw error; }
     if (!data) throw new Error("Company settings were not saved.");
     await loadCompanies();
-  }, [loadCompanies, closedCompanyIds]);
+  }, [loadCompanies, closedCompanyIds, companies]);
 
   const closeCompany = useCallback(async (id: string, closedOn: string) => {
     const { error } = await (supabase as any).rpc("close_company", { _company_id: id, _closed_on: closedOn });

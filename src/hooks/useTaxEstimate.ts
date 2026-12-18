@@ -73,6 +73,7 @@ import { resolveIncomeEarnerFor } from "@/lib/incomeEarner";
 import { payrollTaxpayerOfKey } from "../../supabase/functions/_shared/payrollTaxCore";
 import { applyAnnualTaxProfile, remainingForecastIncome, type AnnualSetupAssumptions } from "@/lib/annualSetup";
 import { useActiveAnnualSetupAssumptions } from "@/hooks/useAnnualSetup";
+import { companiesForTaxYear } from "@/lib/companyYearElections";
 import { readPayrollDetail, splitEmployeeDeferral } from "@/lib/payrollDetail";
 import { ytdDeferralResidual, type YtdDeferralResidual } from "@/lib/ytdClassifiedPayroll";
 import type { ProjectedIncomeStream, ProjectedBonusEvent } from "@/hooks/useProjectedIncome";
@@ -375,7 +376,11 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   const hoQ = useHomeOfficeDeductions(currentYear);
   const { data: homeOfficeDeductions = [], isLoading: hoLoading } = hoQ;
   const { companies: savedCompanies, closureLookup, loading: companiesLoading, loadFailed: companiesLoadFailed, reload: reloadCompanies } = useCompanies();
-  const companies = (planOverride?.companies ?? savedCompanies) as typeof savedCompanies;
+  // Employer elections (who works a job, W-4 entries) as they stand in the year being calculated.
+  const companies = useMemo(
+    () => companiesForTaxYear((planOverride?.companies ?? savedCompanies) as typeof savedCompanies, currentYear),
+    [planOverride?.companies, savedCompanies, currentYear],
+  );
   const ytdQ = useYtdCatchupEntries();
   const { data: ytdCatchups, isLoading: ytdLoading } = ytdQ;
   // Local calendar date (not UTC) so the year does not roll over early.

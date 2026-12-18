@@ -35,7 +35,7 @@ function base(): AnnualSetupDraft {
 const raise = (draft: AnnualSetupDraft, effectiveDate: string) =>
   updateSetupSource(draft, draft.sources[0].key, (s) => ({ ...s, action: "modify" as const, effectiveDate, grossPerPaycheck: 21000 }));
 const stage = (draft: AnnualSetupDraft, lastRecordedDateByStream?: Record<string, string>) =>
-  stageAnnualSetup(draft, { streams: [structuredClone(hospital)], bonuses: [], companies, lastRecordedDateByStream });
+  stageAnnualSetup(draft, { streams: [structuredClone(hospital)], bonuses: [], companies, lastRecordedDateByStream, today: TODAY });
 /** The saved copy as the database returns it. */
 const saved = (draft: AnnualSetupDraft, over: Partial<ApprovalSetupRecord> = {}): ApprovalSetupRecord => ({
   id: "setup-0001", target_year: 2027, status: "draft", revision: 4, draft_inputs: JSON.parse(JSON.stringify(draft)), ...over,
@@ -74,15 +74,17 @@ describe("Phase 4F.1: valid approval preparation", () => {
     const p = prepare(raise(base(), "2027-01-01"));
     expect(ANNUAL_SETUP_ACTIVATION_ENABLED).toBe(false);
     expect(p.canActivate).toBe(false);
-    expect(p.pending.map((r) => r.code)).toEqual(["tax_settings_integration", "employer_settings_timing"]);
+    expect(p.pending.map((r) => r.code)).toEqual(["final_integration"]);
     const result = await submitAnnualSetupActivation(p);
     expect(result.ok).toBe(false);
     expect(rpc).not.toHaveBeenCalled();
   });
 
-  it("holds Form W-4 changes only while the plan's year has not started", () => {
+  it("refuses a plan that would write employer elections onto the company before its year begins", () => {
     const draft = raise(base(), "2027-01-01");
-    expect(prepare(draft, { today: "2027-01-02" }).pending.map((r) => r.code)).not.toContain("employer_settings_timing");
+    // Staged as if the year had begun, then approved in December.
+    const staged = stageAnnualSetup(draft, { streams: [structuredClone(hospital)], bonuses: [], companies, today: "2027-01-02" });
+    expect(codes(prepare(draft, { staged }))).toEqual(["earlier_year_change"]);
   });
 
   it("never replaces the first approved baseline", () => {

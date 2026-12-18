@@ -27,6 +27,8 @@ import { getFederalIncomeTaxWithheld } from "./federalWithholding";
 import { normalizeFilingType, resolveHealthcarePretaxPayroll, toCanonicalIncomeType, type FilingType } from "./filingTypes";
 import { readPayrollDetail, section125Detail, splitEmployeeDeferral, stripPayrollDetail, withPayrollDetail, type Pension415Treatment, type RetirementFunding, type RetirementKind } from "./payrollDetail";
 import { readRetirementFunding } from "./paymentCashTreatment";
+import { ANNUAL_ELECTIONS_KEY, companiesForTaxYear, dropElectionFields, mergeCompanyYearElection } from "./companyYearElections";
+import { getTodayLocalDateString } from "./localDate";
 import { previousPaycheckPlanSource } from "./plannerPaycheckDetail";
 import { defaultW4Elections, estimateFederalWithholding, readW4Elections, W4_ELECTIONS_KEY, type W4Elections } from "./federalWithholdingEstimate";
 import type { PreviewAmounts, AnnualFinancialPreview } from "./annualFinancialPreview";
@@ -389,7 +391,9 @@ export function prefillAnnualSetupDraft(input: {
   priorYearEstimate?: { tax: number | null; agi: number | null } | null;
 }): AnnualSetupDraft {
   const ts = input.taxSettings ?? {};
-  const companyById = new Map(input.companies.map((c) => [c.id, c] as const));
+  // Employer elections are read as they stand in the target year.
+  const yearCompanies = companiesForTaxYear(input.companies, input.targetYear);
+  const companyById = new Map(yearCompanies.map((c) => [c.id, c] as const));
   const sources: SetupSource[] = [];
   const withSchedule = new Set<string>();
   for (const s of input.streams) {
@@ -399,7 +403,7 @@ export function prefillAnnualSetupDraft(input: {
     if (s.source_id) withSchedule.add(s.source_id);
   }
   // Saved employers and businesses with no recurring schedule are listed too, so nothing is retyped.
-  for (const c of input.companies) {
+  for (const c of yearCompanies) {
     if (withSchedule.has(c.id)) continue;
     sources.push({ ...newSetupSource({ targetYear: input.targetYear, company: c, filingStatus: ts.filingStatus }), key: `company:${c.id}`, action: "none" });
   }
@@ -836,13 +840,18 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
   companies: ReadonlyArray<SetupCompany>;
   /** Latest pay date already recorded from each schedule (a change may not start on or before it). */
   lastRecordedDateByStream?: Record<string, string | undefined>;
+  /** Today (local). Before January 1 of the target year, employer elections are dated to that year. */
+  today?: string;
 }): StagedAnnualSetup {
   const year = draft.targetYear;
   const issues: SetupIssue[] = [];
   const streams = ctx.streams.map((s) => ({ ...s }));
   const streamById = new Map(streams.map((s) => [s.id, s] as const));
   const bonuses: ProjectedBonusEvent[] = ctx.bonuses.map((b) => ({ ...b }));
-  const companies: SetupCompany[] = ctx.companies.map((c) => ({ ...c }));
+  // Each saved employer as it stands in the target year (elections already approved for it included).
+  const companies: SetupCompany[] = companiesForTaxYear(ctx.companies, year).map((c) => ({ ...c }));
+  // Approved before its year begins: W-4 entries, extra withholding and who works the job start on January 1.
+  const datedElections = (ctx.today ?? getTodayLocalDateString()) < `${year}-01-01`;
   const companyById = new Map(companies.map((c) => [c.id, c] as const));
   const plan: ActivationPlan = { new_companies: [], end_streams: [], update_streams: [], new_streams: [], new_bonuses: [], company_meta: [], prior_year_tax_input: null };
   const paychecks: Record<string, SetupPaycheckPreview> = {};
@@ -1005,15 +1014,34 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
     const existingCompany = companyById.get(sourceId);
     if (existingCompany) {
       const patch: Record<string, unknown> = { ...approvedFieldPreferences(src) };
-      if (src.incomeType === "w2") patch[W4_ELECTIONS_KEY] = { ...src.w4 };
       const meta: ActivationPlan["company_meta"][number] = { id: sourceId, patch };
-      if (src.incomeType === "w2" && src.taxpayer !== (existingCompany.employeeRole === "spouse" ? "spouse" : "primary")) meta.employee_role = src.taxpayer;
-      if (src.incomeType === "w2" && pos(src.step4cExtra) !== pos(existingCompany.currentExtraW4Withholding)) meta.current_extra_w4_withholding = pos(src.step4cExtra);
+      const isW2 = src.incomeType === "w2";
+      const roleChange = isW2 && src.taxpayer !== (existingCompany.employeeRole === "spouse" ? "spouse" : "primary") ? src.taxpayer : undefined;
+      const extraChange = isW2 && pos(src.step4cExtra) !== pos(existingCompany.currentExtraW4Withholding) ? pos(src.step4cExtra) : undefined;
+      const savedMeta = existingCompany.advancedFieldVisibility ?? {};
+      if (datedElections) {
+        // Nothing about the running year changes: the elections are saved for the target year only.
+        if (isW2) {
+          patch[ANNUAL_ELECTIONS_KEY] = mergeCompanyYearElection(savedMeta, year, {
+            w4: { ...src.w4 }, ...(roleChange ? { employeeRole: roleChange } : {}), ...(extraChange != null ? { extraW4: extraChange } : {}),
+          });
+        }
+      } else {
+        if (isW2) patch[W4_ELECTIONS_KEY] = { ...src.w4 };
+        if (roleChange) meta.employee_role = roleChange;
+        if (extraChange != null) meta.current_extra_w4_withholding = extraChange;
+        // A change made during the year replaces what an earlier approval set for it.
+        const changed = [...(isW2 ? ["w4" as const] : []), ...(roleChange ? ["employeeRole" as const] : []), ...(extraChange != null ? ["extraW4" as const] : [])];
+        const remaining = changed.length ? dropElectionFields(savedMeta, changed, year) : null;
+        if (remaining) patch[ANNUAL_ELECTIONS_KEY] = remaining;
+      }
       if (Object.keys(patch).length || meta.employee_role || meta.current_extra_w4_withholding != null) {
         plan.company_meta.push(meta);
-        existingCompany.advancedFieldVisibility = { ...(existingCompany.advancedFieldVisibility ?? {}), ...patch };
-        if (meta.employee_role) existingCompany.employeeRole = src.taxpayer;
-        if (meta.current_extra_w4_withholding != null) existingCompany.currentExtraW4Withholding = meta.current_extra_w4_withholding;
+        // The staged company shows the target year, whichever way the elections are saved.
+        existingCompany.advancedFieldVisibility = { ...savedMeta, ...patch, ...(isW2 ? { [W4_ELECTIONS_KEY]: { ...src.w4 } } : {}) };
+        if (roleChange) existingCompany.employeeRole = src.taxpayer;
+        if (extraChange != null) existingCompany.currentExtraW4Withholding = extraChange;
+        if (!datedElections) delete (existingCompany as Record<string, unknown>).electionBase;
       }
     } else if (newCompany && !companyById.has(newCompany.id)) {
       const meta: Record<string, unknown> = { ...approvedFieldPreferences(src) };
