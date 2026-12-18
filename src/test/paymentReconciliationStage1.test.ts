@@ -64,8 +64,10 @@ function payment(id: string, date: string, gross: number, savedNet: number, depo
 }
 
 describe("historical conflicts appear in Link Review", () => {
-  it("WWEP May 7: $3,660 income-record conflict and $750 unverified retirement, records untouched", () => {
+  it("WWEP May 7 with a second record carrying its own amounts: $3,660 income-record conflict and $750 unverified retirement, records untouched", () => {
     const { txs, entries } = may7();
+    // The counted deposit's own entry has withholding saved on it: two records compete.
+    entries[1] = { ...entries[1], federal_withholding: 400 } as any;
     const r = applyMergeLineageGross(txs, entries);
     expect(r.findings[0].status).toBe("ambiguous");
     expect(r.transactions).toBe(txs);
@@ -104,8 +106,11 @@ describe("historical conflicts appear in Link Review", () => {
     const r = applyMergeLineageGross(txs, entries);
     expect(r.findings[0].status).toBe("ambiguous");
     expect(buildLineageConflictItems({ findings: r.findings, incomeEntries: entries, transactionHistory: txs })).toEqual([]);
-    // May 7 is still a conflict with the history supplied.
+    // May 7 with a competing record is still a conflict with the history supplied; on its own it is simply the payment.
+    const plain = may7();
+    expect(buildLineageConflictItems({ findings: applyMergeLineageGross(plain.txs, plain.entries).findings, incomeEntries: plain.entries, transactionHistory: plain.txs })).toEqual([]);
     const m = may7();
+    m.entries[1] = { ...m.entries[1], federal_withholding: 400 } as any;
     expect(buildLineageConflictItems({ findings: applyMergeLineageGross(m.txs, m.entries).findings, incomeEntries: m.entries, transactionHistory: m.txs })).toHaveLength(1);
   });
 

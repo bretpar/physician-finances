@@ -91,15 +91,14 @@ async function load(confirmed: boolean) {
 describe("useTaxEstimate — merge lineage on the real loading path", () => {
   beforeEach(() => { for (const k of Object.keys(db)) delete db[k]; });
 
-  it("pending: proposal is visible, deposit counted as-is, no link warnings for merged partners", async () => {
+  it("unconfirmed: the saved payment record is counted as saved, with no confirmation and no link warnings for merged partners", async () => {
     const { result } = await load(false);
     const f = result.current.mergeLineageFindings[0];
-    expect(f.status).toBe("proposed_pending_confirmation");
-    expect(f.proposedMapping).toMatchObject({ gross: 17770, survivorDeposit: 14542.98, mirrorEntryId: "mirror" });
+    expect(f).toMatchObject({ status: "authoritative_gross_applied", source: "payment_record" });
     const inp: any = result.current.canonicalInputs!.actualOnlyTaxInputs;
-    expect(inp.businessIncome).toBeCloseTo(14542.98, 2);
-    expect(inp.businessRetirement).toBe(0);
-    expect(inp.ownerHealthcare).toBe(0);
+    expect(inp.businessIncome).toBeCloseTo(17770, 2);
+    expect(inp.businessRetirement).toBeCloseTo(181.25 + 351.85, 2);
+    expect(inp.ownerHealthcare).toBe(2493);
     expect(result.current.linkIssues.filter((i) => i.kind !== "incomplete_metadata")).toEqual([]);
   });
 
@@ -112,9 +111,9 @@ describe("useTaxEstimate — merge lineage on the real loading path", () => {
     expect(inp.ownerHealthcare).toBe(2493);
   });
 
-  it("recalculates after confirmation is recorded", async () => {
+  it("recording or removing a confirmation does not change what is counted", async () => {
     const { result, qc } = await load(false);
-    expect((result.current.canonicalInputs!.actualOnlyTaxInputs as any).businessIncome).toBeCloseTo(14542.98, 2);
+    expect((result.current.canonicalInputs!.actualOnlyTaxInputs as any).businessIncome).toBeCloseTo(17770, 2);
     db.link_review_dismissals = [{ item_key: "lineage-confirm:g1" }];
     await qc.invalidateQueries({ queryKey: ["link-review-dismissals"] });
     await waitFor(() => expect((result.current.canonicalInputs!.actualOnlyTaxInputs as any).businessIncome).toBeCloseTo(17770, 2));

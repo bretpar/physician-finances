@@ -15,6 +15,8 @@ import {
 } from "@/hooks/useIncomeMatching";
 import { useMatchGroups, type MatchGroupItem } from "@/hooks/useTransactionMatching";
 import { getCanonicalTotalFederalPayrollTaxes } from "@/lib/federalWithholding";
+import { useAuthoritativePayments } from "@/hooks/useAuthoritativePayments";
+import type { AuthoritativePayment } from "@/lib/authoritativePayment";
 import {
   buildAcceptance,
   computeReconciliation,
@@ -58,6 +60,10 @@ export interface RecordReconciliation {
   deposits: ReconciliationDeposit[];
   /** Combined deposit this paycheck is a share of (opens the allocation review). */
   combinedDepositEntryId?: string;
+  /** business: the saved payment this ledger row stands for, when that record sits behind the linked deposit. */
+  paymentEntry?: Record<string, any>;
+  paymentGross?: number;
+  paymentTransactionId?: string;
 }
 
 /** Bank facts for a raw deposit, shared by the personal and business routes. */
@@ -280,11 +286,17 @@ export function buildBusinessReconciliation(
   mirrorByTxId: Map<string, any> | undefined,
   acceptances: Map<string, DifferenceAcceptance> | undefined,
   meta: Map<string, RawDepositMeta> | undefined,
+  /**
+   * `tx` is the active bank deposit of a link whose saved payment record was
+   * merged behind it: the expected net comes from that payment, and every
+   * deposit of the link, this one included, is cash received for it.
+   */
+  payment?: AuthoritativePayment,
 ): RecordReconciliation | null {
   if ((tx.transaction_type || "expense") !== "income") return null;
   // A plain bank import is not an accounting record to reconcile against.
-  if (tx.source_type === "plaid" && tx.origin_type !== "planner_converted") return null;
-  const members = (items || []).filter((it) => it.transaction.id !== tx.id);
+  if (!payment && tx.source_type === "plaid" && tx.origin_type !== "planner_converted") return null;
+  const members = (items || []).filter((it) => it.transaction.id !== tx.id && it.transaction.id !== payment?.transaction.id);
   const isDeposit = (t: any) => t.source_type === "plaid";
   const expectedOf = (t: any) => {
     const mirror = mirrorByTxId?.get(t.id);
@@ -294,17 +306,19 @@ export function buildBusinessReconciliation(
       : gross;
   };
   const accounting = [tx, ...members.map((it) => it.transaction as any).filter((t) => !isDeposit(t) && t.transaction_type === "income")];
-  const expectedNet = accounting.reduce((s, t) => s + expectedOf(t), 0);
+  const expectedNet = payment
+    ? expectedNetFromRecord(payment.entry, { fallbackGross: payment.gross, federalTotal: getCanonicalTotalFederalPayrollTaxes(payment.entry as any) })
+    : accounting.reduce((s, t) => s + expectedOf(t), 0);
   const deposits: ReconciliationDeposit[] = [];
   // The payment's own bank deposit (a payment recorded on the imported row).
-  if (tx.plaid_transaction_ref) {
+  if (tx.plaid_transaction_ref || payment) {
     const raw = meta?.get(tx.plaid_transaction_ref);
     deposits.push({
-      id: tx.plaid_transaction_ref,
+      id: tx.plaid_transaction_ref || tx.id,
       amount: raw?.amount ?? Math.abs(Number(tx.amount) || 0),
       date: raw?.date ?? tx.transaction_date ?? null,
       account: raw?.account ?? tx.account_source ?? null,
-      label: "Bank deposit",
+      label: payment ? tx.vendor || "Bank deposit" : "Bank deposit",
       pending: raw?.pending ?? false,
     });
   }
@@ -331,8 +345,9 @@ export function buildBusinessReconciliation(
     canonicalId: tx.id,
     groupId: tx.linked_group_id ?? null,
     acceptanceKey,
-    label: tx.vendor || "Payment",
-    date: tx.transaction_date ?? null,
+    label: payment?.transaction.vendor || tx.vendor || "Payment",
+    date: payment?.transaction.transaction_date ?? tx.transaction_date ?? null,
+    ...(payment ? { paymentEntry: payment.entry, paymentGross: payment.gross, paymentTransactionId: String(payment.transaction.id) } : {}),
     reconciliation,
     deposits: dedupeForDisplay(deposits, counted),
   };
@@ -416,6 +431,7 @@ export function usePersonalReconciliations() {
 export function useBusinessReconciliations(mirrorByTxId: Map<string, any> | undefined) {
   const { data: groups } = useMatchGroups();
   const { data: acceptances } = useDepositDifferenceAcceptances();
+  const payments = useAuthoritativePayments();
   const refIds = useMemo(() => {
     const ids: string[] = [];
     for (const items of groups?.values() || []) for (const it of items) {
@@ -430,12 +446,12 @@ export function useBusinessReconciliations(mirrorByTxId: Map<string, any> | unde
     for (const items of groups?.values() || []) {
       const canonical = items.find((it) => it.isCanonical) ?? items.find((it) => (it.transaction as any).status === "active");
       if (!canonical) continue;
-      const r = buildBusinessReconciliation(canonical.transaction as any, items, mirrorByTxId, acceptances, meta);
+      const r = buildBusinessReconciliation(canonical.transaction as any, items, mirrorByTxId, acceptances, meta, payments.get(canonical.transaction.id));
       if (r) map.set(canonical.transaction.id, r);
     }
     return map;
-  }, [groups, acceptances, meta, mirrorByTxId]);
-  return { byCanonical, groups, acceptances, meta };
+  }, [groups, acceptances, meta, mirrorByTxId, payments]);
+  return { byCanonical, groups, acceptances, meta, payments };
 }
 
 /** Records the Income pages must surface: an unaccepted mismatch that is not simply still open. */

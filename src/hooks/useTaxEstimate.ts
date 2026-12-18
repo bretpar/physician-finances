@@ -612,7 +612,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   // request is a required input like every other one below.
   const invDupQ = useInvestmentDuplicateConfirmationsQuery();
   const investmentDuplicateKeys = invDupQ.data ?? NO_DUPLICATE_KEYS;
-  const { confirmedGroupIds: lineageConfirmations, resolutions: lineageResolutions } = useMemo(
+  const { confirmedGroupIds: lineageConfirmations } = useMemo(
     () => parseLineageConfirmations(lineageConfirmationKeys),
     [lineageConfirmationKeys],
   );
@@ -945,7 +945,6 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       allIncomeEntries: (incomeEntries || []) as any[],
       countedIncomeEntries: (reconciledIncomeEntries || []) as any[],
       confirmedGroupIds: lineageConfirmations,
-      resolutions: lineageResolutions,
     }) as { transactions: any[]; incomeEntries: NonNullable<typeof reconciledIncomeEntries>; findings: MergeLineageFinding[] };
     const replacementContext = excludeIncomeTransactionFromTaxContext(
       lineage.transactions as typeof matchingTxs,
@@ -1032,7 +1031,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         matchingTransactions: matchingTxs,
       },
     };
-  }, [currentYear, transactions, reconciledIncomeEntries, personalEntries, stockTxs, investmentEntries, companies, rates?.businessStateTaxApplicationMode, rates?.businessStateTaxCompanyIds, todayStr, currentYear, options.excludeTransactionId, options.excludeInvestmentEntryId, lineageConfirmations, lineageResolutions, transactionHistory, incomeEntries, incomeClassifier, ytdBusinessReconciliation, ytdBusinessReconciliationActual]);
+  }, [currentYear, transactions, reconciledIncomeEntries, personalEntries, stockTxs, investmentEntries, companies, rates?.businessStateTaxApplicationMode, rates?.businessStateTaxCompanyIds, todayStr, currentYear, options.excludeTransactionId, options.excludeInvestmentEntryId, lineageConfirmations, transactionHistory, incomeEntries, incomeClassifier, ytdBusinessReconciliation, ytdBusinessReconciliationActual]);
 
   // Every saved input the calculation reads must have loaded once before any
   // estimate is produced: a Planner override or conversion arriving late used

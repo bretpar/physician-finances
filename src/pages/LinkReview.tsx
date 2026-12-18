@@ -25,11 +25,9 @@ import { useNavigate } from "react-router-dom";
 import ReviewPaymentDialog from "@/components/ReviewPaymentDialog";
 import { reviewOfRecord } from "@/components/DepositReconciliationCard";
 import { usePaymentConflictReviews, PaymentConflictReviewDialog } from "@/components/PaymentConflictReview";
-import { useUndoPaymentResolution } from "@/hooks/useLineageConfirmations";
 import { useDepositDifferenceAcceptances } from "@/hooks/useDepositReconciliation";
 import { useUnlinkMatchGroupItem } from "@/hooks/useTransactionMatching";
 import { useUnlinkIncomeMatchGroupItem } from "@/hooks/useIncomeMatching";
-import { RETIREMENT_OUTCOME_LABEL } from "@/lib/paymentResolution";
 
 const KIND_LABEL: Record<LinkReviewItem["kind"], string> = {
   suggested: "Suggested match",
@@ -103,7 +101,6 @@ export default function LinkReview() {
   const [busy, setBusy] = useState<string | null>(null);
   const navigate = useNavigate();
   const conflictReviews = usePaymentConflictReviews();
-  const undoResolution = useUndoPaymentResolution();
   const unlinkBusinessDeposit = useUnlinkMatchGroupItem();
   const unlinkPersonalDeposit = useUnlinkIncomeMatchGroupItem();
   const { data: differenceAcceptances } = useDepositDifferenceAcceptances();
@@ -200,7 +197,8 @@ export default function LinkReview() {
     const grossById = new Map<string, number>();
     for (const r of business.byCanonical.values()) {
       const t = txById.get(r.canonicalId);
-      if (t) grossById.set(r.canonicalId, Math.abs(Number(t.amount) || 0));
+      if (r.paymentGross != null) grossById.set(r.canonicalId, r.paymentGross);
+      else if (t) grossById.set(r.canonicalId, Math.abs(Number(t.amount) || 0));
     }
     for (const group of personal.groups?.values() ?? []) for (const it of group) {
       const e: any = it.entry;
@@ -210,14 +208,13 @@ export default function LinkReview() {
   }, [reconciliations, business.byCanonical, personal.groups, txById]);
   const entryByCanonical = useMemo(() => {
     const map = new Map<string, any>();
-    for (const r of business.byCanonical.values()) map.set(r.canonicalId, mirrorByTx.get(r.canonicalId));
+    for (const r of business.byCanonical.values()) map.set(r.canonicalId, r.paymentEntry ?? mirrorByTx.get(r.canonicalId));
     for (const group of personal.groups?.values() ?? []) for (const it of group) map.set((it.entry as any).id, it.entry);
     return map;
   }, [business.byCanonical, personal.groups, mirrorByTx]);
   const grossOf = (rec: RecordReconciliation) =>
-    rec.kind === "business" ? Math.abs(Number(txById.get(rec.canonicalId)?.amount) || 0) : undefined;
+    rec.kind === "business" ? rec.paymentGross ?? Math.abs(Number(txById.get(rec.canonicalId)?.amount) || 0) : undefined;
   const differenceRecord = differenceKey ? reconByKey.get(differenceKey) : undefined;
-  const resolvedConflicts = Array.from(conflictReviews.entries()).filter(([, r]) => r.resolution && !r.resolutionStale);
   const openFindings = [...conflictItems, ...netItems.filter((i) => !i.confirmed)].sort((a, b) => String(b.date ?? "").localeCompare(String(a.date ?? "")));
   const confirmedDifferences = netItems.filter((i) => i.confirmed);
 
@@ -239,10 +236,7 @@ export default function LinkReview() {
           <p className="break-words rounded-md bg-muted p-3 text-sm text-muted-foreground">{item.howCounted}</p>
           {item.kind === "income_conflict" ? (
             <div className="space-y-2">
-              {item.groupId && conflictReviews.get(item.groupId)?.resolutionStale && (
-                <p className="text-xs text-destructive">The records changed after you confirmed this payment, so that confirmation is no longer used.</p>
-              )}
-              <p className="text-xs text-muted-foreground">This stays listed until you confirm the payment. Nothing is changed until you do.</p>
+              <p className="text-xs text-muted-foreground">This stays listed until only one record in the link carries its own amounts. Nothing is changed until you do that.</p>
               {item.groupId && conflictReviews.has(item.groupId) && (
                 <Button size="sm" onClick={() => setConflictGroupId(item.groupId!)}>Review payment</Button>
               )}
@@ -400,35 +394,6 @@ export default function LinkReview() {
         <div className="space-y-3">
           <p className="text-sm font-medium text-foreground">Payment conflicts to resolve ({openFindings.length})</p>
           {openFindings.map(findingCard)}
-        </div>
-      )}
-      {resolvedConflicts.length > 0 && (
-        <div className="space-y-3">
-          <p className="text-sm font-medium text-foreground">Payments you confirmed ({resolvedConflicts.length})</p>
-          {resolvedConflicts.map(([groupId, r]) => (
-            <Card key={groupId} data-testid="finding-resolved_conflict">
-              <CardContent className="space-y-3 p-4">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <Badge variant="secondary">Confirmed payment</Badge>
-                    <p className="mt-2 break-words font-medium text-foreground">{r.title}</p>
-                    <p className="text-xs text-muted-foreground">{r.date ?? "No date"}</p>
-                  </div>
-                  <p className="font-semibold tabular-nums text-foreground">{money(r.countedNow)}</p>
-                </div>
-                <p className="break-words rounded-md bg-muted p-3 text-sm text-muted-foreground">
-                  Counted once at {money(r.countedNow)} gross, as you confirmed{r.resolution?.confirmedAt ? ` on ${r.resolution.confirmedAt.slice(0, 10)}` : ""}.
-                  {" "}{r.deposits.length} linked deposit{r.deposits.length === 1 ? "" : "s"} totaling {money(r.depositsTotal)}.
-                  {r.details.employeeRetirement + r.details.employerRetirement > 0 ? ` Retirement of ${money(r.details.employeeRetirement + r.details.employerRetirement)}: ${RETIREMENT_OUTCOME_LABEL[r.resolution!.retirement].toLowerCase()}.` : ""}
-                  {r.resolution?.explanation ? ` Note: ${r.resolution.explanation}` : ""} Your saved records are unchanged.
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  <Button size="sm" variant="outline" onClick={() => setConflictGroupId(groupId)}>Review payment</Button>
-                  <Button size="sm" variant="ghost" disabled={undoResolution.isPending} onClick={() => undoResolution.mutate(groupId)}>Undo</Button>
-                </div>
-              </CardContent>
-            </Card>
-          ))}
         </div>
       )}
       <PaymentConflictReviewDialog groupId={conflictGroupId} onClose={() => setConflictGroupId(null)} />

@@ -116,13 +116,13 @@ describe("merge lineage: gross pay vs bank deposit", () => {
     expect(r.incomeEntries[0].linked_transaction_id).toBe("d");
     expect(txs[1].amount).toBe(8000); // inputs never mutated
   });
-  it("flags a split-deposit group with no saved Net Received and changes nothing", () => {
+  it("a split-deposit group counts the saved payment once, whatever its deposits add up to", () => {
     const txs = [tx("m", 6000, "merged", "manual"), tx("d1", 3000, "active", "plaid"), tx("d2", 2700, "merged", "plaid"), tx("d3", 300, "merged", "plaid")];
     const entries = [{ id: "e", linked_transaction_id: "m", paycheck_amount: 6000, deposited_amount: 0 }];
     const r = applyMergeLineageGross(txs, entries);
-    expect(r.findings[0].status).toBe("ambiguous");
-    expect(r.findings[0].missingEvidence.length).toBeGreaterThan(0);
-    expect(r.transactions).toBe(txs);
+    expect(r.findings[0]).toMatchObject({ status: "authoritative_gross_applied", source: "payment_record" });
+    expect(r.transactions.filter((t) => t.status === "active").map((t) => [t.id, t.amount])).toEqual([["d1", 6000]]);
+    expect(txs[1].amount).toBe(3000); // inputs never mutated
   });
 });
 

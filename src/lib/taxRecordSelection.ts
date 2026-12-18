@@ -87,15 +87,11 @@ export interface MergeLineageFinding {
   groupId: string | null;
   strandedEntryIds: string[];
   survivorTransactionId: string | null;
-  /** `user_resolved`: an ambiguous group settled by the user's saved payment resolution. */
-  status: "authoritative_gross_applied" | "proposed_pending_confirmation" | "ambiguous" | "user_resolved";
-  /** Ambiguous group with one entry, one survivor and no competing detail: the user can settle it. */
-  resolvable?: boolean;
-  /** State of the records a resolution is confirmed against. */
-  fingerprint?: string;
-  resolution?: PaymentResolution;
-  /** A saved resolution exists but the records changed since: not applied, review again. */
-  resolutionStale?: boolean;
+  status: "authoritative_gross_applied" | "proposed_pending_confirmation" | "ambiguous";
+  /** `payment_record`: the merged payment record itself is counted, exactly as saved, with its linked deposits as evidence. */
+  source?: "payment_record";
+  /** The merged record whose saved amounts are counted (the payment the ledger row stands for). */
+  paymentTransactionId?: string;
   /**
    * Set when the group has the "truncated Net Received + imported deposit
    * mirror" shape. Nothing is applied until the user confirms the mapping.
@@ -117,8 +113,11 @@ export interface MergeLineageFinding {
   missingEvidence: string[];
 }
 
-import { lineageFingerprint, type PaymentResolution } from "@/lib/paymentResolution";
-import { entryHasAccountingDetail } from "@/lib/linkCompetingRecords";
+import { entryHasAccountingDetail, isBankImportTransaction } from "@/lib/linkCompetingRecords";
+
+/** A bank-import row, including one stored as "merged" after an earlier link. */
+const isBankDepositRow = (t: Record<string, any>) =>
+  isBankImportTransaction(t) || (t.source_type === "merged" && !!t.plaid_transaction_ref && t.origin_type !== "planner_converted");
 
 const near = (a: number, b: number) => Math.abs(a - b) < 0.01;
 
@@ -159,7 +158,7 @@ export function isDepositMirrorEntry(e: Record<string, any>, survivor: Record<st
 export function applyMergeLineageGross<T extends Record<string, any>, E extends Record<string, any>>(
   transactions: T[],
   incomeEntries: E[],
-  options: { confirmedGroupIds?: ReadonlySet<string>; resolutions?: ReadonlyMap<string, PaymentResolution> } = {},
+  options: { confirmedGroupIds?: ReadonlySet<string> } = {},
 ): { transactions: T[]; incomeEntries: E[]; findings: MergeLineageFinding[] } {
   const txById = new Map(transactions.map((t) => [t.id as string, t]));
   const byGroup = new Map<string, E[]>();
@@ -173,7 +172,6 @@ export function applyMergeLineageGross<T extends Record<string, any>, E extends 
   const txPatch = new Map<string, number>();
   const entryRelink = new Map<string, string>();
   const dropMirror = new Set<string>();
-  const entryPatch = new Map<string, Record<string, any>>();
   const findings: MergeLineageFinding[] = [];
   for (const [groupId, stranded] of byGroup) {
     const survivors = transactions.filter((t) => t.linked_group_id === groupId && t.status === "active");
@@ -202,6 +200,24 @@ export function applyMergeLineageGross<T extends Record<string, any>, E extends 
     const components = otherMembers.map((t) => ({ transactionId: t.id as string, amount: Math.abs(Number(t.amount) || 0) }));
     if (otherMembers.length > 1) missing.push(`${otherMembers.length} additional merged deposits need confirmation as components`);
 
+    // The payment record is the source of truth; linked bank deposits are
+    // only evidence of cash received. When the group holds exactly ONE
+    // record with its own amounts (the merged payment) and every other
+    // member is a bare bank deposit, the payment counts once, exactly as
+    // saved: gross, withholding, retirement and deductions. Nothing is
+    // taken from the deposits and nothing needs confirming; whether the
+    // deposits add up to its expected net is deposit reconciliation's job.
+    const txOf = (e: E) => txById.get(e.linked_transaction_id)!;
+    const own = stranded.filter((e) => !isBankDepositRow(txOf(e)) || entryHasAccountingDetail(e, txOf(e)));
+    const payment = own.length === 1 ? own[0] : null;
+    const paymentTx = payment ? txOf(payment) : null;
+    const paymentGross = payment ? num(payment.paycheck_amount) : 0;
+    const others = transactions.filter((t) => t.linked_group_id === groupId && t.id !== paymentTx?.id);
+    const cashOnly = (t: T) =>
+      isBankDepositRow(t) && !entryHasAccountingDetail(incomeEntries.filter((e) => e.linked_transaction_id === t.id), t);
+    const deposits = others.filter((t) => t.status !== "active").map((t) => ({ transactionId: t.id as string, amount: Math.abs(num(t.amount)) }));
+    const paymentRecordDecides = !!payment && !!paymentTx && !!survivor && paymentGross > 0 && others.every(cashOnly);
+
     // Proof is complete only with an exact Net Received and no survivor entry.
     // A mirror entry or a truncated Net Received is strong evidence but not
     // proof: it needs the user's confirmation before it is applied.
@@ -211,8 +227,8 @@ export function applyMergeLineageGross<T extends Record<string, any>, E extends 
       txPatch.set(survivor.id, gross);
       entryRelink.set(entry.id, survivor.id);
       if (mirror) dropMirror.add(mirror.id);
-      findings.push({ groupId, strandedEntryIds: [entry.id], survivorTransactionId: survivor.id, status: "authoritative_gross_applied", countedBefore: deposit, countedAfter: gross, missingEvidence: [], confirmed: needsConfirmation || undefined });
-    } else if (missing.length === 0 && entry && survivor && needsConfirmation) {
+      findings.push({ groupId, strandedEntryIds: [entry.id], survivorTransactionId: survivor.id, status: "authoritative_gross_applied", paymentTransactionId: entry.linked_transaction_id, countedBefore: deposit, countedAfter: gross, missingEvidence: [], confirmed: needsConfirmation || undefined });
+    } else if (missing.length === 0 && entry && survivor && needsConfirmation && !paymentRecordDecides) {
       findings.push({
         groupId, strandedEntryIds: [entry.id], survivorTransactionId: survivor.id, status: "proposed_pending_confirmation",
         countedBefore: deposit, countedAfter: deposit,
@@ -224,29 +240,18 @@ export function applyMergeLineageGross<T extends Record<string, any>, E extends 
         proposedMapping: { strandedEntryId: entry.id, survivorTransactionId: survivor.id, mirrorEntryId: mirror?.id ?? null, gross, savedNetReceived: savedDeposit, survivorDeposit: deposit, confirmationKey: lineageConfirmationKey(groupId) },
       });
     } else {
-      // Not provable from the records. The user may settle it explicitly: one
-      // gross-pay entry, one surviving deposit, and nothing on the deposit's
-      // own entries that would be lost. Applied only while those records are
-      // exactly as they were when the answer was saved.
-      const resolvable = !!entry && !!survivor && gross > 0 && survivors.length === 1 && stranded.length === 1 &&
-        !survivorEntries.some((e) => entryHasAccountingDetail(e, survivor));
-      const fingerprint = resolvable ? lineageFingerprint(entry!, survivor!, otherMembers) : undefined;
-      const saved = options.resolutions?.get(groupId);
-      if (saved && resolvable && saved.fingerprint === fingerprint) {
-        const confirmedGross = saved.grossCents / 100;
-        txPatch.set(survivor!.id, confirmedGross);
-        entryRelink.set(entry!.id, survivor!.id);
+      if (paymentRecordDecides && payment && paymentTx && survivor) {
+        txPatch.set(survivor.id, paymentGross);
+        entryRelink.set(payment.id, survivor.id);
         for (const e of survivorEntries) dropMirror.add(e.id);
-        const keepRetirement = saved.retirement === "withheld";
-        entryPatch.set(entry!.id, {
-          paycheck_amount: confirmedGross,
-          ...(keepRetirement ? {} : { retirement_401k: 0, employer_retirement_contribution: 0 }),
-          lineage_retirement_outcome: saved.retirement,
+        findings.push({
+          groupId, strandedEntryIds: [payment.id], survivorTransactionId: survivor.id, paymentTransactionId: paymentTx.id as string,
+          status: "authoritative_gross_applied", source: "payment_record", countedBefore: deposit, countedAfter: paymentGross,
+          missingEvidence: [], components: deposits.length ? deposits : undefined,
         });
-        findings.push({ groupId, strandedEntryIds: [entry!.id], survivorTransactionId: survivor!.id, status: "user_resolved", countedBefore: deposit, countedAfter: confirmedGross, missingEvidence: [], components: components.length ? components : undefined, resolvable, fingerprint, resolution: saved, confirmed: true });
         continue;
       }
-      findings.push({ resolvable, fingerprint, resolution: saved, resolutionStale: saved ? true : undefined, groupId, strandedEntryIds: stranded.map((e) => e.id), survivorTransactionId: survivor?.id ?? null, status: "ambiguous", countedBefore: deposit, countedAfter: deposit, missingEvidence: missing, components: components.length ? components : undefined });
+      findings.push({ groupId, strandedEntryIds: stranded.map((e) => e.id), survivorTransactionId: survivor?.id ?? null, status: "ambiguous", countedBefore: deposit, countedAfter: deposit, missingEvidence: missing, components: components.length ? components : undefined });
     }
   }
   if (txPatch.size === 0) return { transactions, incomeEntries, findings };
@@ -257,7 +262,7 @@ export function applyMergeLineageGross<T extends Record<string, any>, E extends 
     }),
     incomeEntries: incomeEntries.filter((e) => !dropMirror.has(e.id)).map((e) => {
       const to = entryRelink.get(e.id);
-      return to == null ? e : ({ ...e, ...(entryPatch.get(e.id) ?? {}), linked_transaction_id: to, lineage_original_transaction_id: e.linked_transaction_id } as E);
+      return to == null ? e : ({ ...e, linked_transaction_id: to, lineage_original_transaction_id: e.linked_transaction_id } as E);
     }),
     findings,
   };
@@ -289,12 +294,8 @@ export function findUncountedRetirementRecords(args: {
   countedTransactions: ReadonlyArray<Record<string, any>>;
   taxYear: number;
 }): UncountedRetirementRecord[] {
-  // Counted entries, except ones the user resolved as "retirement still
-  // unverified": the payment counts, its retirement stays held and uncounted.
   const counted = new Set(
-    selectLinkedEnrichmentEntries(args.countedIncomeEntries as any[], args.countedTransactions as any[])
-      .filter((e: any) => e.lineage_retirement_outcome !== "unverified")
-      .map((e: any) => String(e.id)),
+    selectLinkedEnrichmentEntries(args.countedIncomeEntries as any[], args.countedTransactions as any[]).map((e: any) => String(e.id)),
   );
   const history = new Map(args.transactionHistory.map((t) => [String(t.id), t]));
   const out: UncountedRetirementRecord[] = [];

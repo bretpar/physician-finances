@@ -7,7 +7,7 @@ import type { DbTransaction } from "@/hooks/useTransactions";
 import type { IncomeEntry } from "@/hooks/useIncome";
 import { getTotalFederalPaid } from "@/lib/federalWithholding";
 import { findExpenseAutoLinkPairs, type AutoLinkCandidate } from "@/lib/expenseAutoLink";
-import { competingRecordsError, isAccountingRecord, resolveLinkPrimary, groupEntriesByTransaction, requireValidationRows, primaryMismatchError, LinkValidationUnavailableError, ACCOUNTING_ENTRY_COLUMNS, REQUIRED_ENTRY_COLUMNS, REQUIRED_TRANSACTION_COLUMNS } from "@/lib/linkCompetingRecords";
+import { competingRecordsError, isAccountingRecord, isBankImportTransaction, resolveLinkPrimary, groupEntriesByTransaction, requireValidationRows, primaryMismatchError, LinkValidationUnavailableError, ACCOUNTING_ENTRY_COLUMNS, REQUIRED_ENTRY_COLUMNS, REQUIRED_TRANSACTION_COLUMNS } from "@/lib/linkCompetingRecords";
 
 export type ConfidenceLabel = "Strong match" | "Possible match" | "Review needed";
 
@@ -587,6 +587,12 @@ export async function applyLinkedDepositSummary(canonicalId: string, deposits: a
     .eq("id", canonicalId);
 }
 
+/** The one income record in a link that is not a bare bank import, or null when there is none or more than one. */
+export function soleOwnPaymentRecord(members: ReadonlyArray<{ id: string; source_type?: string | null; origin_type?: string | null; transaction_type?: string | null }>): string | null {
+  const own = members.filter((m) => m.transaction_type === "income" && !isBankImportTransaction(m));
+  return own.length === 1 ? own[0].id : null;
+}
+
 /**
  * Detach transactions from a link group.
  *
@@ -604,13 +610,23 @@ export async function detachFromGroup(transactionIds: string[], canonicalId: str
     .in("id", transactionIds);
   const all = (rows || []) as any[];
   const canonicalRow = canonicalId
-    ? ((await supabase.from("transactions").select("id, source_type").eq("id", canonicalId).maybeSingle()).data as any)
+    ? ((await supabase.from("transactions").select("id, source_type, linked_group_id").eq("id", canonicalId).maybeSingle()).data as any)
     : null;
   // The canonical record of a confirmed pair is stored as "merged"; a bank
   // import is "plaid". Anything else is a manual / Planner accounting record.
-  const paymentHasOwnRecord = !!canonicalRow && canonicalRow.source_type !== "plaid";
+  let paymentId: string | null = canonicalRow && canonicalRow.source_type !== "plaid" ? (canonicalRow.id as string) : null;
+  // Older links kept a bank deposit as their primary row while the payment
+  // record sits merged behind it. That payment is still the payment: its
+  // deposits are released as cash, never restored as income beside it.
+  if (!paymentId && canonicalRow?.linked_group_id) {
+    const { data: members } = await supabase
+      .from("transactions")
+      .select("id, source_type, origin_type, transaction_type")
+      .eq("linked_group_id", canonicalRow.linked_group_id);
+    paymentId = soleOwnPaymentRecord((members || []) as any[]);
+  }
   const released = all
-    .filter((r) => paymentHasOwnRecord && r.id !== canonicalId && r.source_type === "plaid" && r.transaction_type === "income")
+    .filter((r) => !!paymentId && r.id !== paymentId && r.source_type === "plaid" && r.transaction_type === "income")
     .map((r) => r.id);
   const restored = transactionIds.filter((id) => !released.includes(id));
   if (released.length > 0) {

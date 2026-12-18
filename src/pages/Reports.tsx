@@ -164,7 +164,7 @@ export default function Reports() {
 
   // Merge-lineage mappings confirmed in Link Review (same keys the tax estimate reads).
   const { data: lineageRows } = useLineageConfirmationsQuery();
-  const { confirmedGroupIds: lineageConfirmations, resolutions: lineageResolutions } = useMemo(() => parseLineageConfirmations(lineageRows), [lineageRows]);
+  const { confirmedGroupIds: lineageConfirmations } = useMemo(() => parseLineageConfirmations(lineageRows), [lineageRows]);
 
   // One recorded-actuals dataset for the summary, worksheets, PDF and CSV.
   const dataset = useMemo(
@@ -177,14 +177,13 @@ export default function Reports() {
         transactionHistory,
         incomeEntries,
         lineageConfirmedGroupIds: lineageConfirmations,
-        lineageResolutions,
         companies,
         mileageEntries: reportMileage,
         homeOfficeDeductions,
         ytdMirrorAmounts,
         ytdSummaries: reconciledYtdSummaries,
       }),
-    [taxYearNum, cutoff, taxCompany, transactions, transactionHistory, incomeEntries, lineageConfirmations, lineageResolutions, companies, reportMileage, homeOfficeDeductions, ytdMirrorAmounts, reconciledYtdSummaries],
+    [taxYearNum, cutoff, taxCompany, transactions, transactionHistory, incomeEntries, lineageConfirmations, companies, reportMileage, homeOfficeDeductions, ytdMirrorAmounts, reconciledYtdSummaries],
   );
   /** Active transactions with the confirmed gross applied (in memory only). */
   const reportTransactions = dataset.lineageTransactions as typeof transactions;

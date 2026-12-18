@@ -1,6 +1,6 @@
 import { useFinancialYear } from "@/lib/financialYearStore";
 import { isInTaxYear } from "@/lib/taxYearScope";
-import { useState, useMemo, useEffect, useCallback } from "react";
+import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import type { CoverageStatus } from "@/lib/catchUpRecommendation";
 import { ExpenseCategoryCombobox, mapLegacyCategory } from "@/components/ExpenseCategoryCombobox";
 import { useTransactions, useDeleteTransaction, useAddTransaction, useUpdateTransaction, useBulkUpdateTransactions, useBulkDeleteTransactions, TRANSFER_SUBTYPES, type DbTransaction } from "@/hooks/useTransactions";
@@ -55,6 +55,10 @@ import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { computeBusinessSummary, BUSINESS_COMPANY_TYPES } from "@/lib/businessSummary";
 import { useConfirmedGrossAmounts } from "@/hooks/useConfirmedGrossAmounts";
 import { usePaymentConflictReviews, PaymentConflictReviewDialog } from "@/components/PaymentConflictReview";
+import { useAuthoritativePayments } from "@/hooks/useAuthoritativePayments";
+import ConsolidatedPaymentDetails from "@/components/ConsolidatedPaymentDetails";
+import ConnectToPaymentDialog from "@/components/ConnectToPaymentDialog";
+import { planConnectToPayment } from "@/lib/connectToPayment";
 import { buildIncomeClassifier, isInterestLikeIncome as isInterestIncomeTransaction, isUnassignedOrAutoAssignedInterest } from "@/lib/incomeTransactionClassification";
 import { isConfirmedRecordedReceipt, reconcileBusinessYtdSummaries } from "@/lib/ytdBusinessReconciliation";
 import { useYtdCatchupEntries } from "@/hooks/useYtdCatchup";
@@ -211,6 +215,18 @@ export default function Transactions() {
   // Merged payments count at their confirmed gross, as in the tax estimate.
   const confirmedGrossAmounts = useConfirmedGrossAmounts();
   const conflictReviews = usePaymentConflictReviews();
+  // Payments whose saved record sits behind a linked bank deposit, keyed by the ledger row that shows them.
+  const authoritativePayments = useAuthoritativePayments();
+  /** The saved payment entry a ledger row stands for. */
+  const ledgerEntryOf = (txId: string) => (authoritativePayments.get(txId)?.entry as IncomeEntry | undefined) ?? incomeByLinkedTx.get(txId);
+  /** Gross counted for a ledger row: the saved payment's gross, never a deposit amount. */
+  const ledgerGrossOf = (tx: { id: string; amount: number }) => confirmedGrossAmounts.get(tx.id) ?? Math.abs(Number(tx.amount) || 0);
+  /** The record the payment form edits: the saved payment itself. */
+  const editTargetOf = (tx: DbTransaction) => (authoritativePayments.get(tx.id)?.transaction as DbTransaction | undefined) ?? tx;
+  const [expandedPayments, setExpandedPayments] = useState<Set<string>>(new Set());
+  const [connectOpen, setConnectOpen] = useState(false);
+  /** Deposits waiting to be connected to the payment being recorded in the Add Income form. */
+  const pendingConnectRef = useRef<string[]>([]);
   const [conflictGroupId, setConflictGroupId] = useState<string | null>(null);
   const ytdMirrorAmounts = useMemo(() => {
     return reconcileBusinessYtdSummaries({
@@ -356,9 +372,15 @@ export default function Transactions() {
   // Business income is priced from the tax year of its OWN date, not the
   // year the page header shows.
   const incomeEntryTaxYear = taxYearOfDate(incomeForm.date) ?? currentTaxYear();
+  // A payment behind a linked deposit is counted on that deposit's ledger row,
+  // so that row is what leaves the estimate while the payment is being edited.
+  const editScopeTxId = useMemo(() => {
+    for (const p of authoritativePayments.values()) if (p.transaction.id === editingIncomeTxId) return p.ledgerTransactionId;
+    return editingIncomeTxId;
+  }, [authoritativePayments, editingIncomeTxId]);
   const { getRecommendation: getIncomeRec, getCatchUpExcludingEntry, status: incomeRecStatus } = useIncomeRecommendation({
     // Same replacement context as the preview hook below.
-    excludeTransactionId: editingIncomeTxId,
+    excludeTransactionId: editScopeTxId,
     taxYear: incomeEntryTaxYear,
   });
   // Advanced dynamic reserve recommendations are Premium; the income entry
@@ -501,11 +523,24 @@ export default function Transactions() {
     const rec = depositReconByTx.get(txId);
     return rec && rec.reconciliation.deposits.length > 0 ? fromCents(rec.reconciliation.receivedCents) : null;
   };
+  /** The current selection read as "payment + its bank deposits" (Connect to Payment). */
+  const connectSelection = useMemo(() => {
+    const ids = mobileSelectionMode ? mobileSelectedOrder : [...selectedIds];
+    const rows = ids.map((id) => (transactions || []).find((t) => t.id === id)).filter(Boolean) as DbTransaction[];
+    const plan = planConnectToPayment({
+      selected: rows as any[],
+      ledger: (transactions || []) as any[],
+      entriesByTransactionId: incomeByLinkedTx as any,
+      consolidatedPaymentIds: new Set(authoritativePayments.keys()),
+      grossOf: (t) => confirmedGrossAmounts.get(String(t.id)) ?? Math.abs(Number(t.amount) || 0),
+    });
+    return { rows, plan, allIncome: rows.length >= 2 && rows.every((t) => (t.transaction_type || "expense") === "income") };
+  }, [mobileSelectionMode, mobileSelectedOrder, selectedIds, transactions, incomeByLinkedTx, authoritativePayments, confirmedGrossAmounts]);
   /** Start linking from one payment: desktop uses the checkbox selection, phones the selection bar. */
   const startLinkingFrom = (txId: string) => {
     if (typeof window !== "undefined" && window.matchMedia?.("(min-width: 640px)").matches) setSelectedIds(new Set([txId]));
     else enterMobileSelectionWith(txId);
-    toast.info("Select the bank deposit to add, then choose Link.");
+    toast.info("Select the bank deposit to add, then choose Connect to Payment.");
   };
 
 
@@ -611,7 +646,7 @@ export default function Transactions() {
 
   // --- Smart withholding recommendation engine ---
   const reservePreview = useWithholdingRecommendation({
-    excludeTransactionId: editingIncomeTxId,
+    excludeTransactionId: editScopeTxId,
     taxYear: incomeEntryTaxYear,
   });
   const getRecommendation = reservePreview.getRecommendation;
@@ -757,6 +792,7 @@ export default function Transactions() {
 
   // ─── Open Income Add ───
   function openAddIncome() {
+    pendingConnectRef.current = [];
     setIncomeForm(emptyIncomeForm);
     setEditingIncomeTxId(null);
     setEditingIncomeEntryId(null);
@@ -798,7 +834,7 @@ export default function Transactions() {
     })) : undefined;
     // A payment being reconciled against linked deposits keeps its Net
     // Received field as the EXPECTED net: partial deposits never fill it in.
-    const reconciling = depositReconByTx.has(tx.id);
+    const reconciling = depositReconByTx.has(tx.id) || (tx as any).status === "merged";
     const siblingAmt = reconciling ? 0 : plaidSibling ? Math.abs(Number(plaidSibling.transaction.amount) || 0) : 0;
     const linkedPlaidAmt = reconciling ? 0 : Math.abs(Number((tx as any).linked_plaid_amount) || 0);
     // Treat a deposited_amount that exactly equals gross as a planner placeholder,
@@ -1150,6 +1186,12 @@ export default function Transactions() {
         onSuccess: (result) => {
           // Flush any locally staged receipts to the new transaction.
           const newTxId = (result as { transactionId?: string | null } | undefined)?.transactionId || null;
+          // Deposits chosen in "Connect to Payment" are linked to the payment just recorded.
+          if (newTxId && pendingConnectRef.current.length > 0) {
+            const depositIds = pendingConnectRef.current;
+            pendingConnectRef.current = [];
+            createMatchGroup.mutate({ transactionIds: [newTxId, ...depositIds] });
+          }
           const newEntryId =
             (result as { incomeEntryId?: string | null } | undefined)?.incomeEntryId || null;
           setSavedEntryId(newEntryId);
@@ -1700,13 +1742,14 @@ export default function Transactions() {
                 className="h-7 text-xs gap-1"
                 disabled={createMatchGroup.isPending}
                 onClick={() => {
+                  if (connectSelection.allIncome) { setConnectOpen(true); return; }
                   createMatchGroup.mutate(
                     { transactionIds: [...selectedIds] },
                     { onSuccess: () => setSelectedIds(new Set()) },
                   );
                 }}
               >
-                <Link2 className="h-3 w-3" /> Link {selectedIds.size}
+                <Link2 className="h-3 w-3" /> {connectSelection.allIncome ? "Connect to Payment" : `Link ${selectedIds.size}`}
               </Button>
             )}
           </div>
@@ -1841,9 +1884,13 @@ export default function Transactions() {
               ? TRANSFER_SUBTYPES.find((s) => s.value === tx.transfer_subtype)?.label || "Transfer"
               : "Transfer";
             const isRefundTx = isExpenseRefund({ ...tx, transaction_type: type });
-            const displayAmount = isIncomeTx ? Math.abs(tx.amount) : isTransferTx ? Math.abs(tx.amount) : -Math.abs(tx.amount);
-            const source = tx.source_type || "manual";
+            const displayAmount = isIncomeTx ? ledgerGrossOf(tx) : isTransferTx ? Math.abs(tx.amount) : -Math.abs(tx.amount);
+            const rowPayment = authoritativePayments.get(tx.id);
+            const source = rowPayment ? "merged" : tx.source_type || "manual";
             const isSelected = selectedIds.has(tx.id);
+            const rowRecon = isIncomeTx ? depositReconByTx.get(tx.id) : undefined;
+            const rowDepositCount = rowRecon?.reconciliation.deposits.length ?? 0;
+            const rowExpanded = expandedPayments.has(tx.id);
 
             return (
               <div key={tx.id}>
@@ -1867,7 +1914,26 @@ export default function Transactions() {
                 </span>
                 <div className="truncate">
                   <span className="text-sm font-medium text-foreground truncate flex items-center gap-1.5">
-                    {tx.vendor}
+                    {rowPayment?.transaction.vendor || tx.vendor}
+                    {rowDepositCount > 0 && (
+                      <button
+                        type="button"
+                        aria-expanded={rowExpanded}
+                        aria-label={`${rowExpanded ? "Hide" : "Show"} linked deposits`}
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded border border-border px-1 text-[10px] font-normal text-muted-foreground hover:bg-muted"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setExpandedPayments((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(tx.id)) next.delete(tx.id); else next.add(tx.id);
+                            return next;
+                          });
+                        }}
+                      >
+                        <ChevronDown className={`h-3 w-3 transition-transform ${rowExpanded ? "rotate-180" : ""}`} />
+                        {rowDepositCount} deposit{rowDepositCount === 1 ? "" : "s"}
+                      </button>
+                    )}
                     {(attachmentCounts?.get(tx.id) ?? 0) > 0 && (
                       <span title={`${attachmentCounts!.get(tx.id)} attachment${attachmentCounts!.get(tx.id)! > 1 ? "s" : ""}`} className="inline-flex items-center gap-0.5 text-muted-foreground">
                         <Paperclip className="h-3 w-3" />
@@ -1934,7 +2000,7 @@ export default function Transactions() {
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    <DropdownMenuItem onClick={() => openEdit(tx)}>
+                    <DropdownMenuItem onClick={() => openEdit(editTargetOf(tx))}>
                       <Pencil className="h-4 w-4 mr-2" /> Edit
                     </DropdownMenuItem>
                     <DropdownMenuItem onClick={() => confirmDelete(tx.id)} className="text-destructive focus:text-destructive">
@@ -1943,6 +2009,17 @@ export default function Transactions() {
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
+              {rowExpanded && rowRecon && (
+                <div className="border-t border-border bg-muted/20 py-3 pl-12 pr-4">
+                  <ConsolidatedPaymentDetails
+                    className="max-w-xl"
+                    record={rowRecon}
+                    gross={ledgerGrossOf(tx)}
+                    entry={ledgerEntryOf(tx.id) as any}
+                    federalTotal={ledgerEntryOf(tx.id) ? getCanonicalTotalFederalPayrollTaxes(ledgerEntryOf(tx.id) as any) : undefined}
+                  />
+                </div>
+              )}
               {/* match suggestion banner removed — use long-press multi-select instead */}
               </div>
             );
@@ -1968,7 +2045,7 @@ export default function Transactions() {
                     ? TRANSFER_SUBTYPES.find((s) => s.value === tx.transfer_subtype)?.label || "Transfer"
                     : "Transfer";
                   const displayAmount = isIncomeTx
-                    ? Math.abs(tx.amount)
+                    ? ledgerGrossOf(tx)
                     : isTransferTx
                       ? Math.abs(tx.amount)
                       : -Math.abs(tx.amount);
@@ -1987,13 +2064,15 @@ export default function Transactions() {
                   const isCatchupOrigin = (tx as any).origin_type === "ytd_catchup";
                   if (isCatchupOrigin) badges.push({ label: "YTD catch-up", tone: "info" });
                   const linkedGroupItems = tx.linked_group_id ? matchGroupsMap?.get(tx.linked_group_id) : undefined;
-                  const linkedSiblings = (linkedGroupItems || []).filter((it) => it.transaction.id !== tx.id);
+                  const rowPayment = authoritativePayments.get(tx.id);
+                  const rowRecon = isIncomeTx ? depositReconByTx.get(tx.id) : undefined;
+                  const linkedSiblings = (linkedGroupItems || []).filter((it) => it.transaction.id !== tx.id && it.transaction.id !== rowPayment?.transaction.id);
                   
 
                   // Secondary metadata (behind expand toggle)
                   const attCount = attachmentCounts?.get(tx.id) ?? 0;
                   const categoryLabel = isIncomeTx ? "Income" : mapLegacyCategory(tx.category) || "Uncategorized";
-                  const linked = incomeByLinkedTx.get(tx.id);
+                  const linked = ledgerEntryOf(tx.id);
                   const deposited = Number(linked?.deposited_amount || 0);
                   const showDeposited = isIncomeTx && deposited > 0 && Math.abs(deposited - Math.abs(tx.amount)) > 0.5;
                   // Presentation only — surfaces already-stored financial fields.
@@ -2045,6 +2124,15 @@ export default function Transactions() {
                         <div className="flex justify-between gap-3"><span>Healthcare / insurance</span><span className="text-foreground text-right tabular-nums">{fmt(rowHealthcare)}</span></div>
                       )}
 
+                      {rowRecon && rowRecon.reconciliation.deposits.length > 0 && (
+                        <ConsolidatedPaymentDetails
+                          className="border-t border-border pt-2"
+                          record={rowRecon}
+                          gross={ledgerGrossOf(tx)}
+                          entry={linked as any}
+                          federalTotal={linked ? getCanonicalTotalFederalPayrollTaxes(linked as any) : undefined}
+                        />
+                      )}
                       {tx.excluded_from_reports && (
                         <div className="flex justify-between gap-3"><span>Status</span><span className="text-foreground text-right">Excluded from reports</span></div>
                       )}
@@ -2153,7 +2241,7 @@ export default function Transactions() {
                     <LedgerRow
                       key={tx.id}
                       kind={kind}
-                      title={tx.vendor || "(No payee)"}
+                      title={rowPayment?.transaction.vendor || tx.vendor || "(No payee)"}
                       subtitle={null}
                       meta={null}
                       date={dateStr}
@@ -2218,18 +2306,44 @@ export default function Transactions() {
                 disabled={!canLink || createMatchGroup.isPending}
                 onClick={() => {
                   if (!canLink) return;
+                  if (connectSelection.allIncome) { setConnectOpen(true); return; }
                   createMatchGroup.mutate(
                     { transactionIds: [...mobileSelectedOrder] },
                     { onSuccess: () => exitMobileSelection() },
                   );
                 }}
               >
-                <Link2 className="h-4 w-4" /> Link
+                <Link2 className="h-4 w-4" /> {connectSelection.allIncome ? "Connect" : "Link"}
               </Button>
             </div>
           </div>
         );
       })()}
+
+      <ConnectToPaymentDialog
+        open={connectOpen}
+        onOpenChange={setConnectOpen}
+        plan={connectSelection.plan}
+        selected={connectSelection.rows as any}
+        pending={createMatchGroup.isPending}
+        onConnect={(paymentId) => {
+          createMatchGroup.mutate(
+            { transactionIds: [paymentId, ...connectSelection.plan.depositIds] },
+            { onSuccess: () => { setConnectOpen(false); setSelectedIds(new Set()); if (mobileSelectionMode) exitMobileSelection(); } },
+          );
+        }}
+        onRecordNew={() => {
+          const deposits = connectSelection.rows.filter((t) => connectSelection.plan.depositIds.includes(t.id));
+          const date = deposits.map((t) => t.transaction_date).filter(Boolean).sort().pop();
+          setConnectOpen(false);
+          setSelectedIds(new Set());
+          if (mobileSelectionMode) exitMobileSelection();
+          openAddIncome();
+          pendingConnectRef.current = connectSelection.plan.depositIds;
+          setIncomeForm((f) => ({ ...f, ...(date ? { date } : {}), gross_amount: String(connectSelection.plan.depositsTotal) }));
+          toast.info("Record the payment. The selected deposits are connected to it when you save.");
+        }}
+      />
 
       {/* Spacer so the last row isn't hidden behind the sticky mobile selection bar */}
       {mobileSelectionMode && <div className="sm:hidden h-20" aria-hidden />}
@@ -2904,10 +3018,11 @@ export default function Transactions() {
         const txType = (tx.transaction_type || "expense") as string;
         const isIncomeTx = txType === "income";
         const isTransferTx = txType === "transfer";
-        const linked = isIncomeTx ? incomeByLinkedTx.get(tx.id) : null;
+        const detailPayment = authoritativePayments.get(tx.id);
+        const linked = isIncomeTx ? ledgerEntryOf(tx.id) : null;
         const linkedGroupItems = tx.linked_group_id ? matchGroupsMap?.get(tx.linked_group_id) : undefined;
-        const linkedSiblings = (linkedGroupItems || []).filter((it) => it.transaction.id !== tx.id);
-        const source = tx.source_type || "manual";
+        const linkedSiblings = (linkedGroupItems || []).filter((it) => it.transaction.id !== tx.id && it.transaction.id !== detailPayment?.transaction.id);
+        const source = detailPayment ? "merged" : tx.source_type || "manual";
         const catLabel = isIncomeTx ? "Income" : isTransferTx ? "Transfer" : (mapLegacyCategory(tx.category) || "");
         const companyLabel = getTransactionCompanyLabel(tx);
         const hasCompany = !!companyLabel && companyLabel !== "—" && companyLabel !== "Unassigned";
@@ -2981,6 +3096,11 @@ export default function Transactions() {
           calculatedNetForVariance = calcNet;
           netForSummary = lNet;
           savedForTaxes = lFed + lState + totalReserve;
+          // Saved on the payment record itself; the saved-for-taxes totals read the ledger row.
+          const paymentOwnReserve = detailPayment ? Number((detailPayment.transaction as any).actual_withholding) || 0 : 0;
+          if (detailPayment && Math.abs(paymentOwnReserve - txReserve) >= 0.005) {
+            detailSectionFields.push({ label: "Saved for taxes on the original payment record (not in your saved total)", value: fmt(paymentOwnReserve), mono: true, subtle: true });
+          }
 
           detailSectionFields.push(
             { label: "Gross", value: fmt(lGross), mono: true },
@@ -3118,10 +3238,10 @@ export default function Transactions() {
             open={!!detailTx}
             onOpenChange={(o) => { if (!o) setDetailTx(null); }}
             header={{
-              title: tx.vendor || "(No payee)",
+              title: detailPayment?.transaction.vendor || tx.vendor || "(No payee)",
               subtitle: getTransactionCompanyLabel(tx),
               date: formatDate(tx.transaction_date),
-              amount: Math.abs(Number(tx.amount) || 0),
+              amount: isIncomeTx ? ledgerGrossOf(tx) : Math.abs(Number(tx.amount) || 0),
               amountTone: isIncomeTx ? "income" : isTransferTx ? "neutral" : "expense",
               typeChip: shortTypeChip(incomeTypeRaw || txType, isIncomeTx ? "Income" : "Expense"),
               badges,
@@ -3151,9 +3271,7 @@ export default function Transactions() {
               ) : tx.linked_group_id && conflictReviews.has(tx.linked_group_id) ? (
                 <div className="space-y-2 rounded-lg border border-border p-3" data-testid="payment-conflict-notice">
                   <p className="text-xs text-foreground">
-                    {conflictReviews.get(tx.linked_group_id)!.resolution && !conflictReviews.get(tx.linked_group_id)!.resolutionStale
-                      ? "You confirmed the gross income for this payment. Your saved records were not changed."
-                      : "Two income records exist for this payment and only one is counted."}
+                    More than one saved record in this link carries its own amounts, and only one is counted.
                   </p>
                   <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setConflictGroupId(tx.linked_group_id!)}>Review payment</Button>
                   <PaymentConflictReviewDialog groupId={conflictGroupId} onClose={() => setConflictGroupId(null)} />
@@ -3161,12 +3279,12 @@ export default function Transactions() {
               ) : depositRecord ? (
                 <DepositReconciliationCard
                   record={depositRecord}
-                  gross={confirmedGrossAmounts.get(tx.id) ?? Math.abs(Number(tx.amount) || 0)}
-                  details={incomeByLinkedTx.get(tx.id) as any}
+                  gross={ledgerGrossOf(tx)}
+                  details={ledgerEntryOf(tx.id) as any}
                   unlinkPending={unlinkMatchGroupItem.isPending}
                   onAddDeposit={() => { const id = tx.id; setDetailTx(null); startLinkingFrom(id); }}
                   onUnlinkDeposit={tx.linked_group_id ? (itemId) => unlinkMatchGroupItem.mutate({ itemId, groupId: tx.linked_group_id! }) : undefined}
-                  onReviewDetails={() => { const t = tx; setDetailTx(null); openEdit(t); }}
+                  onReviewDetails={() => { const t = editTargetOf(tx); setDetailTx(null); openEdit(t); }}
                 />
               ) : undefined
             }
@@ -3199,7 +3317,7 @@ export default function Transactions() {
                 : undefined,
               onLink: () => { setDetailTx(null); enterMobileSelectionWith(tx.id); },
             }}
-            onEdit={() => { const t = tx; setDetailTx(null); openEdit(t); }}
+            onEdit={() => { const t = editTargetOf(tx); setDetailTx(null); openEdit(t); }}
             onDelete={() => { setDetailTx(null); confirmDelete(tx.id); }}
             needsReview={!!tx.needs_review}
             markReviewedPending={updateMutation.isPending}

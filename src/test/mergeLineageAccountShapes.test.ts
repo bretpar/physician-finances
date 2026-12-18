@@ -12,13 +12,14 @@ function vituityGroup(gid: string, date: string, gross: number, deposit: number,
 }
 
 describe("merge lineage — real account shapes", () => {
-  it("truncated Net Received + imported mirror is proposed, not applied, until confirmed", () => {
+  it("truncated Net Received + imported mirror: the saved payment is counted without a confirmation, inputs untouched", () => {
     const g = vituityGroup("g1", "2026-02-17", 17770, 14542.98, 14542);
+    const before = JSON.stringify([g.txs, g.entries]);
     const r = applyMergeLineageGross(g.txs, g.entries);
-    expect(r.findings[0].status).toBe("proposed_pending_confirmation");
-    expect(r.findings[0].proposedMapping).toMatchObject({ gross: 17770, survivorDeposit: 14542.98, savedNetReceived: 14542, mirrorEntryId: "g1-mirror" });
-    expect(r.transactions).toBe(g.txs); // nothing changed
-    expect(r.incomeEntries).toBe(g.entries);
+    expect(r.findings[0]).toMatchObject({ status: "authoritative_gross_applied", source: "payment_record", countedAfter: 17770 });
+    expect(r.transactions.find((t) => t.id === "g1-plaid")!.amount).toBe(17770);
+    expect(r.incomeEntries.map((e) => e.id)).toEqual(["g1-stub"]);
+    expect(JSON.stringify([g.txs, g.entries])).toBe(before);
   });
 
   it("after confirmation counts gross once and drops only the mirror copy", () => {
@@ -32,11 +33,11 @@ describe("merge lineage — real account shapes", () => {
     expect(g.txs[0].amount).toBe(14542.98); // originals untouched
   });
 
-  it("does not widen tolerance: a Net Received off by more than the dropped cents stays ambiguous", () => {
+  it("a Net Received that does not match the deposit never decides income: the payment's saved gross is counted", () => {
     const g = vituityGroup("g2", "2026-03-16", 24228.52, 20807.74, 20806);
-    const r = applyMergeLineageGross(g.txs, g.entries, { confirmedGroupIds: new Set(["g2"]) });
-    expect(r.findings[0].status).toBe("ambiguous");
-    expect(r.transactions.find((t) => t.id === "g2-plaid")!.amount).toBe(20807.74);
+    const r = applyMergeLineageGross(g.txs, g.entries);
+    expect(r.findings[0]).toMatchObject({ status: "authoritative_gross_applied", source: "payment_record" });
+    expect(r.transactions.find((t) => t.id === "g2-plaid")!.amount).toBe(24228.52);
   });
 
   it("a survivor entry with its own deductions is not treated as a mirror", () => {
