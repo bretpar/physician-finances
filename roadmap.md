@@ -4,7 +4,9 @@
 - [x] "Connect to Payment" for selected rows: an existing payment, or a new payment recorded in the usual form; refuses two payments or a deposit already used.
 - [x] Deposits compared with the payment's expected net; differences stay in Link Review (edit payment, add/remove deposits, confirm with explanation, review later).
 - [x] Focused tests, build, read-only check on the account. Unpublished.
-- [ ] Waiting on the owner: whether to still build linking a separately made retirement contribution to a payment (the "Contributed separately" choice no longer exists).
+- [x] Owner decided: no separate retirement contribution linking for now (deferred to a future release).
+- [x] Expected net respects the company setting "Employer retirement contribution reduces my paycheck"; history keeps the treatment saved on each payment.
+- [x] Expected net distinguishes employee retirement withheld from the payment vs made separately, without erasing or duplicating the saved amount.
 - [ ] Waiting on the owner: money saved for taxes on four payment records ($9,140) and one enriched deposit ($650) is still read from the ledger row, not the payment record.
 
 # Investment release blockers (Codex QA)

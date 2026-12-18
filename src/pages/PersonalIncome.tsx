@@ -370,7 +370,7 @@ export default function PersonalIncome() {
   const [linkModalEntry, setLinkModalEntry] = useState<PersonalIncomeEntry | null>(null);
   // Bank reconciliation of linked paychecks (expected net vs. linked deposits).
   const classifyReleasedDeposit = useClassifyReleasedIncomeDeposit();
-  const { byCanonical: depositReconByEntry, acceptances: depositAcceptances, allocations: depositAllocations } = usePersonalReconciliations();
+  const { byCanonical: depositReconByEntry, acceptances: depositAcceptances, allocations: depositAllocations, treatmentOf: cashTreatmentOf } = usePersonalReconciliations();
   // Combined payment: one bank deposit split across several paychecks.
   const [allocationDeposit, setAllocationDeposit] = useState<PersonalIncomeEntry | null>(null);
   const openAllocationFor = (depositEntryId: string) => {
@@ -2344,7 +2344,7 @@ export default function PersonalIncome() {
         // Cash received = every linked deposit, each once (never a single sibling).
         const depositRecord =
           depositReconByEntry.get(e.id) ??
-          buildPersonalReconciliation(e as any, null, undefined, depositAcceptances, detailOwnDepositMeta);
+          buildPersonalReconciliation(e as any, null, undefined, depositAcceptances, detailOwnDepositMeta, cashTreatmentOf);
         const depositsCounted = depositRecord ? depositRecord.reconciliation.deposits.length : 0;
         const bankDeposit =
           depositRecord && depositsCounted > 0

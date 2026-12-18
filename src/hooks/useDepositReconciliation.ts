@@ -17,6 +17,8 @@ import { useMatchGroups, type MatchGroupItem } from "@/hooks/useTransactionMatch
 import { getCanonicalTotalFederalPayrollTaxes } from "@/lib/federalWithholding";
 import { useAuthoritativePayments } from "@/hooks/useAuthoritativePayments";
 import type { AuthoritativePayment } from "@/lib/authoritativePayment";
+import { useCompanies } from "@/contexts/CompanyContext";
+import { cashTreatmentResolver, type CashTreatmentOf } from "@/lib/paymentCashTreatment";
 import {
   buildAcceptance,
   computeReconciliation,
@@ -193,6 +195,8 @@ export function buildPersonalReconciliation(
   items: ReadonlyArray<IncomeMatchGroupItem> | undefined,
   acceptances: Map<string, DifferenceAcceptance> | undefined,
   meta: Map<string, RawDepositMeta> | undefined,
+  /** Company setting + payment marker deciding which retirement amounts reduce the deposit. */
+  treatmentOf?: CashTreatmentOf,
 ): RecordReconciliation | null {
   if (isImportedCashIncomeRow(entry as any)) return null;
   const members = (items || []).filter((it) => it.entry.id !== entry.id);
@@ -203,7 +207,7 @@ export function buildPersonalReconciliation(
   const accounting = perPaycheck
     ? [entry]
     : [entry, ...members.filter((it) => !isImportedCashIncomeRow(it.entry)).map((it) => it.entry)];
-  const expectedNet = accounting.reduce((s, r) => s + expectedNetFromRecord(r), 0);
+  const expectedNet = accounting.reduce((s, r) => s + expectedNetFromRecord(r, { treatment: treatmentOf?.(r) }), 0);
   const deposits: ReconciliationDeposit[] = [];
   let allocatedShares = 0;
   let expectedAtAllocation: number | null = null;
@@ -292,6 +296,8 @@ export function buildBusinessReconciliation(
    * deposit of the link, this one included, is cash received for it.
    */
   payment?: AuthoritativePayment,
+  /** Company setting + payment marker deciding which retirement amounts reduce the deposit. */
+  treatmentOf?: CashTreatmentOf,
 ): RecordReconciliation | null {
   if ((tx.transaction_type || "expense") !== "income") return null;
   // A plain bank import is not an accounting record to reconcile against.
@@ -302,12 +308,12 @@ export function buildBusinessReconciliation(
     const mirror = mirrorByTxId?.get(t.id);
     const gross = Math.abs(Number(t.amount) || 0);
     return mirror
-      ? expectedNetFromRecord(mirror, { fallbackGross: gross, federalTotal: getCanonicalTotalFederalPayrollTaxes(mirror) })
+      ? expectedNetFromRecord(mirror, { fallbackGross: gross, federalTotal: getCanonicalTotalFederalPayrollTaxes(mirror), treatment: treatmentOf?.(mirror, t) })
       : gross;
   };
   const accounting = [tx, ...members.map((it) => it.transaction as any).filter((t) => !isDeposit(t) && t.transaction_type === "income")];
   const expectedNet = payment
-    ? expectedNetFromRecord(payment.entry, { fallbackGross: payment.gross, federalTotal: getCanonicalTotalFederalPayrollTaxes(payment.entry as any) })
+    ? expectedNetFromRecord(payment.entry, { fallbackGross: payment.gross, federalTotal: getCanonicalTotalFederalPayrollTaxes(payment.entry as any), treatment: treatmentOf?.(payment.entry, payment.transaction) })
     : accounting.reduce((s, t) => s + expectedOf(t), 0);
   const deposits: ReconciliationDeposit[] = [];
   // The payment's own bank deposit (a payment recorded on the imported row).
@@ -408,6 +414,8 @@ export function usePersonalReconciliations() {
     return ids;
   }, [groups]);
   const { data: meta } = useRawDepositMeta(linkIds);
+  const { companies } = useCompanies();
+  const treatmentOf = useMemo(() => cashTreatmentResolver(companies as any), [companies]);
   const byCanonical = useMemo(() => {
     const map = new Map<string, RecordReconciliation>();
     for (const [groupId, items] of groups?.entries() || []) {
@@ -417,14 +425,14 @@ export function usePersonalReconciliations() {
         : [items.find((it) => it.isCanonical) ?? items.find((it) => !isImportedCashIncomeRow(it.entry))];
       for (const target of targets) {
         if (!target) continue;
-        const r = buildPersonalReconciliation(target.entry as any, groupId, items, acceptances, meta);
+        const r = buildPersonalReconciliation(target.entry as any, groupId, items, acceptances, meta, treatmentOf);
         if (r) map.set(target.entry.id, r);
       }
     }
     return map;
-  }, [groups, acceptances, meta]);
+  }, [groups, acceptances, meta, treatmentOf]);
   const allocations = useMemo(() => listDepositAllocations(groups), [groups]);
-  return { byCanonical, groups, acceptances, meta, allocations };
+  return { byCanonical, groups, acceptances, meta, allocations, treatmentOf };
 }
 
 /** Every linked Business Activity payment, keyed by its canonical transaction id. */
@@ -441,17 +449,19 @@ export function useBusinessReconciliations(mirrorByTxId: Map<string, any> | unde
     return ids;
   }, [groups]);
   const { data: meta } = useRawDepositMeta(refIds);
+  const { companies } = useCompanies();
+  const treatmentOf = useMemo(() => cashTreatmentResolver(companies as any), [companies]);
   const byCanonical = useMemo(() => {
     const map = new Map<string, RecordReconciliation>();
     for (const items of groups?.values() || []) {
       const canonical = items.find((it) => it.isCanonical) ?? items.find((it) => (it.transaction as any).status === "active");
       if (!canonical) continue;
-      const r = buildBusinessReconciliation(canonical.transaction as any, items, mirrorByTxId, acceptances, meta, payments.get(canonical.transaction.id));
+      const r = buildBusinessReconciliation(canonical.transaction as any, items, mirrorByTxId, acceptances, meta, payments.get(canonical.transaction.id), treatmentOf);
       if (r) map.set(canonical.transaction.id, r);
     }
     return map;
-  }, [groups, acceptances, meta, mirrorByTxId, payments]);
-  return { byCanonical, groups, acceptances, meta, payments };
+  }, [groups, acceptances, meta, mirrorByTxId, payments, treatmentOf]);
+  return { byCanonical, groups, acceptances, meta, payments, treatmentOf };
 }
 
 /** Records the Income pages must surface: an unaccepted mismatch that is not simply still open. */

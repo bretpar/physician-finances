@@ -11,6 +11,7 @@
  * Amounts are compared to the cent — there is no percentage tolerance.
  */
 import { getTotalFederalPaid } from "@/lib/federalWithholding";
+import type { PaymentCashTreatment } from "./paymentCashTreatment";
 
 export const toCents = (n: unknown): number => Math.round((Number(n) || 0) * 100);
 export const fromCents = (c: number): number => Math.round(c) / 100;
@@ -168,22 +169,46 @@ export function isOpenForDeposits(r: Reconciliation): boolean {
 const n = (v: unknown) => Number(v) || 0;
 
 /**
+ * Net cash a saved record's own figures produce: gross − taxes withheld −
+ * deductions. Employee retirement is left out when the payment paid it
+ * separately; employer retirement / HSA come out only when the company's
+ * "reduces my paycheck" setting is on (`treatment`). A future tax reserve is
+ * never part of it: money set aside is not money withheld.
+ */
+export function calculatedNetOfRecord(
+  e: Record<string, any> | null | undefined,
+  opts?: { fallbackGross?: number; federalTotal?: number; treatment?: PaymentCashTreatment },
+): number {
+  const gross = n(e?.gross_amount) || n(e?.paycheck_amount) || n(opts?.fallbackGross);
+  if (!e) return Math.max(0, gross);
+  const t = opts?.treatment;
+  const federal = opts?.federalTotal ?? getTotalFederalPaid(e as any);
+  return Math.max(
+    0,
+    gross - n(federal) - n(e.state_withholding) - n(e.pre_tax_deductions)
+      - (t?.retirementMadeSeparately ? 0 : n(e.retirement_401k))
+      - n(e.hsa_contribution) - n(e.healthcare_deduction) - n(e.other_deductions)
+      - (t?.employerRetirementReducesPaycheck ? Math.max(0, n(e.employer_retirement_contribution)) : 0)
+      - (t?.employerHsaReducesPaycheck ? Math.max(0, n(e.employer_hsa_contribution)) : 0),
+  );
+}
+
+/**
  * Expected net deposit of a saved paycheck / payment record.
  *   1) the saved Net Received, unless it is only the gross placeholder on a
- *      record that carries payroll detail;
- *   2) otherwise gross − taxes − deductions from the saved payroll detail;
+ *      record that carries payroll detail. This is the payment's own saved
+ *      treatment: a later change to company settings never rewrites it;
+ *   2) otherwise `calculatedNetOfRecord` from the saved payroll detail;
  *   3) otherwise gross.
  * `federalTotal` lets a caller supply the federal total its own page uses.
  */
-export function expectedNetFromRecord(e: Record<string, any> | null | undefined, opts?: { fallbackGross?: number; federalTotal?: number }): number {
+export function expectedNetFromRecord(
+  e: Record<string, any> | null | undefined,
+  opts?: { fallbackGross?: number; federalTotal?: number; treatment?: PaymentCashTreatment },
+): number {
   const gross = n(e?.gross_amount) || n(e?.paycheck_amount) || n(opts?.fallbackGross);
   if (!e) return Math.max(0, gross);
-  const federal = opts?.federalTotal ?? getTotalFederalPaid(e as any);
-  const calcNet = Math.max(
-    0,
-    gross - n(federal) - n(e.state_withholding) - n(e.pre_tax_deductions) - n(e.retirement_401k)
-      - n(e.hsa_contribution) - n(e.healthcare_deduction) - n(e.other_deductions),
-  );
+  const calcNet = calculatedNetOfRecord(e, opts);
   const saved = n(e.deposited_amount);
   const hasDetail = calcNet > 0 && toCents(calcNet) < toCents(gross);
   if (saved > 0 && !(hasDetail && toCents(saved) === toCents(gross))) return saved;

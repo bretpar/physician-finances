@@ -2,6 +2,7 @@ import { cn } from "@/lib/utils";
 import { formatDateShort } from "@/lib/localDate";
 import { fromCents, RECONCILIATION_STATUS_LABEL } from "@/lib/depositReconciliation";
 import { paymentInputRows } from "@/lib/authoritativePayment";
+import type { PaymentCashTreatment } from "@/lib/paymentCashTreatment";
 import type { RecordReconciliation } from "@/hooks/useDepositReconciliation";
 
 const usd = (n: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(n);
@@ -11,11 +12,13 @@ const usd = (n: number) => new Intl.NumberFormat("en-US", { style: "currency", c
  * input come from the payment record; the deposits are listed underneath as
  * cash received and are never counted as income of their own. Display only.
  */
-export default function ConsolidatedPaymentDetails({ record, gross, entry, federalTotal, className }: {
+export default function ConsolidatedPaymentDetails({ record, gross, entry, federalTotal, treatment, className }: {
   record: RecordReconciliation;
   gross: number;
   entry?: Record<string, any> | null;
   federalTotal?: number;
+  /** Which saved retirement amounts come out of the expected deposit (labels only). */
+  treatment?: PaymentCashTreatment;
   className?: string;
 }) {
   const r = record.reconciliation;
@@ -25,8 +28,8 @@ export default function ConsolidatedPaymentDetails({ record, gross, entry, feder
     <div className={cn("min-w-0 space-y-2 text-xs", className)} data-testid="consolidated-payment-details">
       <dl className="space-y-1">
         <div className="flex justify-between gap-3"><dt className="text-muted-foreground">Gross income (counted)</dt><dd className="shrink-0 font-semibold tabular-nums text-foreground">{usd(gross)}</dd></div>
-        {paymentInputRows(entry, federalTotal).map((row) => (
-          <div key={row.label} className="flex justify-between gap-3"><dt className="min-w-0 text-muted-foreground">{row.label}</dt><dd className="shrink-0 tabular-nums text-foreground">{usd(row.amount)}</dd></div>
+        {paymentInputRows(entry, federalTotal, treatment).map((row) => (
+          <div key={row.label} className="flex justify-between gap-3"><dt className="min-w-0 break-words text-muted-foreground">{row.label}</dt><dd className="shrink-0 tabular-nums text-foreground">{usd(row.amount)}</dd></div>
         ))}
         <div className="flex justify-between gap-3"><dt className="text-muted-foreground">Expected net</dt><dd className="shrink-0 tabular-nums text-foreground">{usd(fromCents(r.expectedCents))}</dd></div>
         <div className="flex justify-between gap-3">

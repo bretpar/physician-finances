@@ -19,6 +19,8 @@ import { expectedNetFromRecord, fromCents, toCents } from "@/lib/depositReconcil
 import { checkAllocation, parseDollarsToCents, suggestAllocation } from "@/lib/depositAllocation";
 import type { DepositAllocationSummary } from "@/hooks/useDepositReconciliation";
 import { formatDateShort } from "@/lib/localDate";
+import { useCompanies } from "@/contexts/CompanyContext";
+import { cashTreatmentResolver } from "@/lib/paymentCashTreatment";
 
 const usd = (n: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(n);
 const signed = (cents: number) => `${cents > 0 ? "+" : cents < 0 ? "−" : ""}${usd(fromCents(Math.abs(cents)))}`;
@@ -56,6 +58,8 @@ export function DepositAllocationModal({ deposit, open, onOpenChange }: {
   onOpenChange: (open: boolean) => void;
 }) {
   const { data: allEntries = [] } = usePersonalIncomeEntries();
+  const { companies } = useCompanies();
+  const treatmentOf = useMemo(() => cashTreatmentResolver(companies as any), [companies]);
   const { data: groups } = useIncomeMatchGroups();
   const depositYear = deposit ? Number(String(deposit.income_date).slice(0, 4)) : null;
   const { candidates: planned, buildConvertInput } = usePlannerAllocationCandidates(open ? depositYear : null);
@@ -107,7 +111,7 @@ export function DepositAllocationModal({ deposit, open, onOpenChange }: {
         isBonus,
         gross: Number(e.gross_amount) || 0,
         grossConfirmed: !!a.reviewed_at,
-        expectedCents: toCents(expectedNetFromRecord(a)),
+        expectedCents: toCents(expectedNetFromRecord(a, { treatment: treatmentOf(a) })),
         originalExpectedCents: claim?.expectedAtAllocation != null ? toCents(claim.expectedAtAllocation) : null,
         netKnown: !a.needs_review || !!a.reviewed_at,
       });
@@ -132,7 +136,7 @@ export function DepositAllocationModal({ deposit, open, onOpenChange }: {
       });
     }
     return out.sort((x, y) => Math.abs(new Date(x.date).getTime() - dTime) - Math.abs(new Date(y.date).getTime() - dTime));
-  }, [deposit, allEntries, planned, current]);
+  }, [deposit, allEntries, planned, current, treatmentOf]);
 
   // Opening: start from the saved allocation, if there is one.
   useEffect(() => {

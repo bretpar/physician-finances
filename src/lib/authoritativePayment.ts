@@ -49,7 +49,12 @@ export function buildAuthoritativePayments(
 const num = (v: unknown) => Number(v) || 0;
 
 /** Every saved financial input of a payment, in display order; zero rows are left out. */
-export function paymentInputRows(entry: Row | null | undefined, federalTotal?: number): Array<{ label: string; amount: number }> {
+export function paymentInputRows(
+  entry: Row | null | undefined,
+  federalTotal?: number,
+  /** Labels only: which saved retirement amounts come out of the expected deposit. */
+  treatment?: { employerRetirementReducesPaycheck?: boolean; employerHsaReducesPaycheck?: boolean; retirementMadeSeparately?: boolean },
+): Array<{ label: string; amount: number }> {
   if (!entry) return [];
   const split = num(entry.federal_withholding) + num(entry.ss_withholding) + num(entry.medicare_withholding);
   const rows: Array<[string, number]> = split > 0
@@ -57,11 +62,11 @@ export function paymentInputRows(entry: Row | null | undefined, federalTotal?: n
     : [["Federal taxes withheld", federalTotal ?? num(entry.taxes_withheld)]];
   rows.push(
     ["State withholding", num(entry.state_withholding)],
-    ["Employee retirement", num(entry.retirement_401k)],
-    ["Employer retirement", num(entry.employer_retirement_contribution)],
+    [treatment?.retirementMadeSeparately ? "Employee retirement (made separately, not taken from this payment)" : "Employee retirement", num(entry.retirement_401k)],
+    [treatment ? (treatment.employerRetirementReducesPaycheck ? "Employer retirement (reduces this payment)" : "Employer retirement (does not reduce this payment)") : "Employer retirement", num(entry.employer_retirement_contribution)],
     ["Healthcare", num(entry.healthcare_deduction)],
     ["HSA", num(entry.hsa_contribution)],
-    ["Employer HSA", num(entry.employer_hsa_contribution)],
+    [treatment ? (treatment.employerHsaReducesPaycheck ? "Employer HSA (reduces this payment)" : "Employer HSA (does not reduce this payment)") : "Employer HSA", num(entry.employer_hsa_contribution)],
     ["Other pre-tax deductions", num(entry.pre_tax_deductions)],
     ["Other deductions", num(entry.other_deductions)],
   );
