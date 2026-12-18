@@ -1,3 +1,9 @@
+# Stage 3 — consolidated payments and separate retirement verification
+- [ ] Business ledger shows a confirmed multi-deposit payment as one expandable row at confirmed gross, with deposits as child rows and reconciliation details.
+- [ ] "Connect to Payment" for several selected transactions: existing payment or new consolidated payment; duplicate allocation and stale-confirmation protection.
+- [ ] "Contributed separately": link an existing contribution or bank transaction, or record one; pending until verified; unlink/correct; no duplicate counting.
+- [ ] Focused tests (May 7 fixture), build; unpublished, no personal records changed.
+
 # Investment release blockers (Codex QA)
 - [x] Normalize nonnegative quarterly allocation weights; preserve frozen caps and payment handling.
 - [x] Block new positive investment gains when the household recommendation is unavailable; retain calculated zero and edit snapshots.
