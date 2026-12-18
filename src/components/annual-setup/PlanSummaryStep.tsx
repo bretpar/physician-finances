@@ -3,7 +3,7 @@
  * shows the same staged year pages 2 and 3 use, priced with the shared tax
  * estimate. Nothing is saved or applied from here.
  */
-import { useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { AlertTriangle, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -12,8 +12,9 @@ import { useTaxPayments } from "@/hooks/useTaxPayments";
 import { useProjectedBonuses, useProjectedStreams } from "@/hooks/useProjectedIncome";
 import { plannerTransferDuplicates } from "@/lib/annualSetupPlannerTransfer";
 import { activationScopeBlockers } from "@/lib/annualSetupApproval";
-import { annualSetupAssumptions, type AnnualSetupDraft, type SetupCompany } from "@/lib/annualSetup";
-import { buildSetupPlanView, setupForecastIncomeFromInputs, setupMonthName, setupPlanEstimate, setupTaxFiguresFromEstimate, type SetupPlanSourceRow } from "@/lib/annualSetupSummary";
+import { annualSetupAssumptions, type AnnualSetupDraft, type SetupCompany, type StagedAnnualSetup } from "@/lib/annualSetup";
+import { getTodayLocalDateString } from "@/lib/localDate";
+import { buildSetupPlanView, prepareSetupBaseline, setupForecastIncomeFromInputs, setupMonthName, setupPlanEstimate, setupTaxFiguresFromEstimate, type SetupPlanSourceRow } from "@/lib/annualSetupSummary";
 import { cn } from "@/lib/utils";
 import { PreviewRow, SETUP_INCOME_TYPE_LABEL, setupMoney, SourceSection } from "./SetupFields";
 import { useStagedSetupYear } from "./useStagedSetupYear";
@@ -82,8 +83,19 @@ function SourceBreakdown({ row }: { row: SetupPlanSourceRow }) {
   );
 }
 
-export function PlanSummaryStep({ draft, companies, onEditStep }: {
+/** The plan exactly as shown on this page, for the Approve button. */
+export interface PlanApprovalContext {
+  draft: AnnualSetupDraft;
+  staged: StagedAnnualSetup;
+  /** Null until the tax estimate has finished calculating. */
+  baseline: unknown | null;
+  /** Problems shown on the page that the user must fix first. */
+  blockingCount: number;
+}
+
+export function PlanSummaryStep({ draft, companies, onEditStep, onApprovalContext }: {
   draft: AnnualSetupDraft; companies: ReadonlyArray<SetupCompany>; onEditStep: (step: number) => void;
+  onApprovalContext?: (context: PlanApprovalContext | null) => void;
 }) {
   const year = draft.targetYear;
   const [params, setParams] = useSearchParams();
@@ -108,14 +120,12 @@ export function PlanSummaryStep({ draft, companies, onEditStep }: {
     [payments, year],
   );
 
-  const plan = useMemo(() => {
+  const tax = useMemo(() => {
     if (!preview) return null;
     const recordedTotal = recordedPayments.reduce((s, p) => s + p.amount, 0);
-    return buildSetupPlanView({
-      draft, staged, preview,
-      tax: setupTaxFiguresFromEstimate(estimate, preview, recordedTotal, { recordedPayments, forecastIncome: estimate ? forecastIncome : null }),
-    });
-  }, [draft, staged, preview, estimate, recordedPayments, forecastIncome]);
+    return setupTaxFiguresFromEstimate(estimate, preview, recordedTotal, { recordedPayments, forecastIncome: estimate ? forecastIncome : null });
+  }, [preview, estimate, recordedPayments, forecastIncome]);
+  const plan = useMemo(() => (preview && tax ? buildSetupPlanView({ draft, staged, preview, tax }) : null), [draft, staged, preview, tax]);
 
   const { data: savedStreams } = useProjectedStreams();
   const { data: savedBonuses } = useProjectedBonuses();
@@ -128,6 +138,16 @@ export function PlanSummaryStep({ draft, companies, onEditStep }: {
       ...plannerTransferDuplicates(staged.plan, { streams: savedStreams ?? [], bonuses: savedBonuses ?? [] }),
     ].filter((i) => (seen.has(i.message) ? false : (seen.add(i.message), true)));
   }, [staged, year, savedStreams, savedBonuses]);
+
+  // What approval keeps as the first baseline: this page's own figures, once the estimate is in.
+  const baseline = useMemo(() => {
+    if (!preview || !tax || !estimate || taxLoading) return null;
+    try { return prepareSetupBaseline({ draft, staged, preview, tax, approvedOn: getTodayLocalDateString() }); } catch { return null; }
+  }, [draft, staged, preview, tax, estimate, taxLoading]);
+  useEffect(() => {
+    onApprovalContext?.(plan ? { draft, staged, baseline, blockingCount: blocking.length } : null);
+  }, [onApprovalContext, plan, draft, staged, baseline, blocking.length]);
+  useEffect(() => () => onApprovalContext?.(null), [onApprovalContext]);
 
   if (!plan) {
     return <div className="glass-card rounded-xl p-4 text-sm text-muted-foreground">The plan summary could not be calculated. Go back and review the earlier steps.</div>;

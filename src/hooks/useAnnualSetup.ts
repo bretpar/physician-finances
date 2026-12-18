@@ -10,7 +10,7 @@ import type { AnnualSetupAssumptions, AnnualSetupDraft } from "@/lib/annualSetup
 import { approvedAssumptionsForYear } from "@/lib/annualSetupApproval";
 import { getUserOrgId } from "@/hooks/useOrgId";
 import {
-  ANNUAL_SETUP_ACTIVATION_ENABLED, describeActivationFailure, prepareAnnualSetupApproval,
+  describeActivationFailure, prepareAnnualSetupApproval,
   type ActivationRequest, type ApprovalPreparation, type ApprovalSetupRecord,
 } from "@/lib/annualSetupApproval";
 import type { StagedAnnualSetup } from "@/lib/annualSetup";
@@ -95,7 +95,7 @@ export function useSaveAnnualSetupDraft() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (input: { existingId: string | null; targetYear: number; currentStep: number; draft: AnnualSetupDraft }) => {
+    mutationFn: async (input: { existingId: string | null; targetYear: number; currentStep: number; draft: AnnualSetupDraft }): Promise<{ id: string; revision: number } | null> => {
       if (!user) throw new Error("Not signed in");
       const step = Math.min(5, Math.max(1, Math.round(input.currentStep)));
       const table = (supabase as any).from("annual_financial_setups");
@@ -103,28 +103,29 @@ export function useSaveAnnualSetupDraft() {
         const { data, error } = await table
           .update({ current_step: step, draft_version: input.draft.version, draft_inputs: input.draft })
           .eq("id", input.existingId)
-          .select("id");
+          .select("id, revision");
         if (error) throw error;
         if (!data || data.length === 0) throw new Error("Your progress could not be saved.");
-        return;
+        return { id: String(data[0].id), revision: Number(data[0].revision) };
       }
       let organizationId: string | null = null;
       try { organizationId = await getUserOrgId(); } catch { organizationId = null; }
-      const { error } = await table.insert({
+      const { data: created, error } = await table.insert({
         user_id: user.id,
         organization_id: organizationId,
         target_year: input.targetYear,
         current_step: step,
         draft_version: input.draft.version,
         draft_inputs: input.draft,
-      });
+      }).select("id, revision");
       if (error) throw error;
+      return created?.[0] ? { id: String(created[0].id), revision: Number(created[0].revision) } : null;
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: [RECORDS_KEY] }),
   });
 }
 
-/* ───────────── Approval (Phase 4F.1: preparation only) ───────────── */
+/* ───────────── Approval ───────────── */
 
 /** The saved setup and the latest recorded pay date of each schedule the plan touches, read fresh. */
 export async function loadApprovalSnapshot(setupId: string, streamIds: ReadonlyArray<string>): Promise<{
@@ -170,7 +171,8 @@ export function usePrepareAnnualSetupApproval() {
     }): Promise<ApprovalPreparation> => {
       const touched = [...input.staged.plan.end_streams, ...input.staged.plan.update_streams].map((s) => s.id);
       const snapshot = input.setupId ? await loadApprovalSnapshot(input.setupId, touched) : { record: null, lastRecordedDateByStream: {} };
-      return prepareAnnualSetupApproval({ ...input, ...snapshot, today: getTodayLocalDateString() });
+      // The snapshot reads the activation columns added by database change 0012 (it throws without them).
+      return prepareAnnualSetupApproval({ ...input, ...snapshot, activationAvailable: !!snapshot.record, today: getTodayLocalDateString() });
     },
   });
 }
@@ -178,12 +180,12 @@ export function usePrepareAnnualSetupApproval() {
 let activationInFlight: Promise<unknown> | null = null;
 
 /**
- * Send a prepared approval to the activation function. Refuses while final
- * activation is switched off, and never runs twice at once; a repeat with the
- * same key is answered by the function from its saved result.
+ * Send a prepared approval to the activation function. Refuses a plan that
+ * is blocked or cannot be activated, and never runs twice at once; a repeat
+ * with the same key is answered by the function from its saved result.
  */
 export async function submitAnnualSetupActivation(prepared: ApprovalPreparation): Promise<{ ok: true; result: unknown } | { ok: false; message: string; retryable: boolean; reload: boolean }> {
-  if (!ANNUAL_SETUP_ACTIVATION_ENABLED || !prepared.canActivate || !prepared.request) {
+  if (!prepared.canActivate || !prepared.request) {
     return { ok: false, message: prepared.blockers[0]?.message ?? "Approving a plan isn't available yet. Nothing was changed.", retryable: false, reload: false };
   }
   if (activationInFlight) return { ok: false, message: "Your plan is already being approved.", retryable: false, reload: false };
@@ -199,4 +201,33 @@ export async function submitAnnualSetupActivation(prepared: ApprovalPreparation)
   } finally {
     activationInFlight = null;
   }
+}
+
+
+/** Everything that shows Planner schedules, tax figures or the setup's own status. */
+export const ANNUAL_SETUP_APPROVAL_REFRESH_KEYS: ReadonlyArray<ReadonlyArray<string>> = [
+  [RECORDS_KEY],
+  ["projected_income_streams"], ["projected_bonus_events"], ["projected_income_overrides"],
+  ["planner_conversions"], ["planner_conversions_full"],
+  ["tax_settings"], ["income_sources"], ["tax_estimate"], ["dashboard_summary"],
+];
+
+/**
+ * Approve a prepared plan. One transaction applies it or nothing; after a
+ * success the Planner, tax estimates and the setup's status are re-read.
+ */
+export function useApproveAnnualSetup(options: { reloadCompanies?: () => Promise<unknown> } = {}) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (prepared: ApprovalPreparation) => {
+      const outcome = await submitAnnualSetupActivation(prepared);
+      if (outcome.ok === true || outcome.reload) {
+        await Promise.all([
+          ...ANNUAL_SETUP_APPROVAL_REFRESH_KEYS.map((queryKey) => queryClient.invalidateQueries({ queryKey: [...queryKey] })),
+          options.reloadCompanies?.().catch(() => undefined),
+        ]);
+      }
+      return outcome;
+    },
+  });
 }

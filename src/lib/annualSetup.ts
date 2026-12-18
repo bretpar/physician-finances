@@ -20,7 +20,7 @@
 import type { ProjectedBonusEvent, ProjectedIncomeStream } from "@/hooks/useProjectedIncome";
 import { planCompensationChange, planEndEmployment } from "./annualEmploymentPlan";
 import { planFromAnnualCompensation, planFromPreviousPaycheck, isRepresentativePaycheck, type ConfirmedPaycheckRow, type PaycheckPlanMethod, type AmountProvenance } from "./paycheckPlanMethods";
-import { fullYearPayDates } from "./paySchedule";
+import { firstPayDateOnOrAfter, fullYearPayDates } from "./paySchedule";
 import { EMPLOYEE_SOCIAL_SECURITY_RATE } from "./annualPayrollTax";
 import { REGULAR_MEDICARE_TAX_RATE } from "./additionalMedicare";
 import { getFederalIncomeTaxWithheld } from "./federalWithholding";
@@ -369,7 +369,9 @@ export function sourceFromStream(stream: ProjectedIncomeStream, company: SetupCo
 function continuesInto(stream: ProjectedIncomeStream, year: number): boolean {
   if (!stream.is_active) return false;
   if (stream.pay_frequency === "single" || stream.pay_frequency === "irregular") return false;
-  return !stream.end_date || stream.end_date >= `${year}-01-01`;
+  if (!stream.end_date) return true;
+  // A schedule that ends before its first pay date of the year (one a new schedule took over from) has nothing left to plan.
+  return stream.end_date >= `${year}-01-01` && firstPayDateOnOrAfter(stream, `${year}-01-01`) != null;
 }
 
 export interface SetupTaxSettings {

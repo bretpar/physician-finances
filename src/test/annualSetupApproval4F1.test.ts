@@ -1,6 +1,6 @@
 /**
  * Phase 4F.1: approval preparation safeguards. Pure checks plus the gate that
- * keeps final activation switched off.
+ * keeps activation off until its database change is in place.
  */
 import { describe, expect, it, vi } from "vitest";
 
@@ -12,7 +12,7 @@ vi.mock("@/hooks/useOrgId", () => ({ getUserOrgId: async () => null }));
 import { prefillAnnualSetupDraft, stageAnnualSetup, type AnnualSetupDraft, type SetupCompany } from "@/lib/annualSetup";
 import { addSetupIncomeSource, updateSetupSource } from "@/lib/annualSetupEdits";
 import {
-  ANNUAL_SETUP_ACTIVATION_ENABLED, activationKeyFor, describeActivationFailure, prepareAnnualSetupApproval, type ApprovalSetupRecord,
+  activationKeyFor, describeActivationFailure, prepareAnnualSetupApproval, type ApprovalSetupRecord,
 } from "@/lib/annualSetupApproval";
 import { submitAnnualSetupActivation } from "@/hooks/useAnnualSetup";
 
@@ -70,11 +70,11 @@ describe("Phase 4F.1: valid approval preparation", () => {
     expect(activationKeyFor("setup-0001", 5)).not.toBe(prepare(draft).request!._activation_key);
   });
 
-  it("keeps final activation off and never calls the activation function", async () => {
+  it("stays off and never calls the activation function while the activation database change is not in place", async () => {
     const p = prepare(raise(base(), "2027-01-01"));
-    expect(ANNUAL_SETUP_ACTIVATION_ENABLED).toBe(false);
+    expect(p.ready).toBe(true);
     expect(p.canActivate).toBe(false);
-    expect(p.pending.map((r) => r.code)).toEqual(["final_integration"]);
+    expect(p.pending.map((r) => r.code)).toEqual(["not_available"]);
     const result = await submitAnnualSetupActivation(p);
     expect(result.ok).toBe(false);
     expect(rpc).not.toHaveBeenCalled();

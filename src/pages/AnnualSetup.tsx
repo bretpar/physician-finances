@@ -1,19 +1,24 @@
 /**
  * Annual Financial Setup wizard. Pages 1 to 4 are editable (draft only);
- * page 5 is the combined plan summary. Approval stays switched off. Five steps over the saved
+ * page 5 is the combined plan summary, where the plan is approved. Five steps over the saved
  * draft model in src/lib/annualSetup.ts. Progress is saved to the setup
- * record's draft columns; active companies, schedules, paychecks and tax
- * settings are never changed here. Separate from first-time onboarding.
+ * record's draft columns; active companies, schedules and tax settings change
+ * only through the approval request on page 5, never from editing. Separate from first-time onboarding.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { Check, Info, Loader2 } from "lucide-react";
+import { AlertTriangle, Check, Info, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useCompanies } from "@/contexts/CompanyContext";
-import { useProjectedStreams } from "@/hooks/useProjectedIncome";
+import { useProjectedBonuses, useProjectedStreams } from "@/hooks/useProjectedIncome";
 import { useTaxSettings } from "@/hooks/useTaxSettings";
-import { useAnnualSetupRecords, useSaveAnnualSetupDraft } from "@/hooks/useAnnualSetup";
+import { useAnnualSetupRecords, useApproveAnnualSetup, usePrepareAnnualSetupApproval, useSaveAnnualSetupDraft } from "@/hooks/useAnnualSetup";
+import { stableJson, type ApprovalPreparation } from "@/lib/annualSetupApproval";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import {
   ANNUAL_SETUP_STEPS,
   normalizeAnnualSetupDraft,
@@ -27,7 +32,7 @@ import { CompaniesStep } from "@/components/annual-setup/CompaniesStep";
 import { IncomeStep } from "@/components/annual-setup/IncomeStep";
 import { RetirementStep } from "@/components/annual-setup/RetirementStep";
 import { TaxProfileStep } from "@/components/annual-setup/TaxProfileStep";
-import { PlanSummaryStep } from "@/components/annual-setup/PlanSummaryStep";
+import { PlanSummaryStep, type PlanApprovalContext } from "@/components/annual-setup/PlanSummaryStep";
 
 const TOTAL = ANNUAL_SETUP_STEPS.length;
 const STEP_TITLES = ANNUAL_SETUP_STEPS.map((s) => s.replace(" and ", " & "));
@@ -41,6 +46,21 @@ const STEP_INTRO = [
   "Your whole year in one place. Go back to any step to change something; this summary updates.",
 ];
 
+/** What approval will do in the Income Planner, in one sentence. */
+function approvalSummary(prepared: ApprovalPreparation | null, year: number): string {
+  const t = prepared?.transfer;
+  const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const parts = t ? [
+    t.createdStreams > 0 ? `add ${count(t.createdStreams, "income schedule", "income schedules")}` : "",
+    t.updatedStreams > 0 ? `update ${count(t.updatedStreams, "income schedule", "income schedules")}` : "",
+    t.endedStreams > 0 ? `end ${count(t.endedStreams, "income schedule", "income schedules")}` : "",
+    t.createdBonuses > 0 ? `add ${count(t.createdBonuses, "bonus", "bonuses")}` : "",
+  ].filter(Boolean) : [];
+  return parts.length > 0
+    ? `This will ${parts.join(", ")} in your Income Planner and apply your ${year} tax details.`
+    : `This will apply your ${year} tax details. Your Income Planner schedules stay as they are.`;
+}
+
 export default function AnnualSetup() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
@@ -48,10 +68,18 @@ export default function AnnualSetup() {
   const thisYear = Number(today.slice(0, 4));
 
   const { available, records, isLoading: recordsLoading } = useAnnualSetupRecords();
-  const { companies } = useCompanies();
+  const { companies, reload: reloadCompanies } = useCompanies();
+  const { data: savedBonuses } = useProjectedBonuses();
   const { data: streams, isLoading: streamsLoading } = useProjectedStreams();
   const { data: taxSettings, isLoading: settingsLoading } = useTaxSettings();
   const save = useSaveAnnualSetupDraft();
+  const prepareApproval = usePrepareAnnualSetupApproval();
+  const approvePlan = useApproveAnnualSetup({ reloadCompanies });
+  // The plan as page 5 shows it; approval sends exactly this.
+  const [planContext, setPlanContext] = useState<PlanApprovalContext | null>(null);
+  const onApprovalContext = useCallback((context: PlanApprovalContext | null) => setPlanContext(context), []);
+  const [prepared, setPrepared] = useState<ApprovalPreparation | null>(null);
+  const [approvalIssues, setApprovalIssues] = useState<string[]>([]);
 
   const requestedYear = Number(params.get("year"));
   const targetYear = requestedYear === thisYear || requestedYear === thisYear + 1
@@ -120,6 +148,50 @@ export default function AnnualSetup() {
     }
   };
 
+  const approving = save.isPending || prepareApproval.isPending || approvePlan.isPending;
+  const unsaved = !record || stableJson(record.draft_inputs) !== stableJson(draft);
+  const alreadyApproved = record?.status === "active" && !unsaved;
+  // Approval needs the saved setup (database change 0012), a finished summary and nothing left to fix.
+  const canApprove = available && !!planContext && planContext.draft === draft && planContext.blockingCount === 0
+    && (planContext.baseline != null || record?.status === "active") && !alreadyApproved && !approving;
+
+  /** Save what is on screen, then check it against every safeguard. Nothing is applied yet. */
+  const reviewApproval = async () => {
+    if (!canApprove || !planContext) return;
+    setApprovalIssues([]);
+    try {
+      // The revision the user is looking at; saving their latest changes makes a new one.
+      const savedNow = unsaved
+        ? await save.mutateAsync({ existingId: record?.id ?? null, targetYear, currentStep: TOTAL, draft })
+        : { id: record!.id, revision: record!.revision };
+      if (!savedNow) throw new Error("not saved");
+      const result = await prepareApproval.mutateAsync({
+        setupId: savedNow.id, reviewedRevision: savedNow.revision, draft, staged: planContext.staged, baseline: planContext.baseline,
+        savedStreams: streams ?? [], savedBonuses: savedBonuses ?? [],
+      });
+      if (!result.canActivate) {
+        setApprovalIssues([...result.blockers, ...(result.ready ? result.pending : [])].map((b) => b.message));
+        return;
+      }
+      setPrepared(result);
+    } catch {
+      setApprovalIssues(["Your plan could not be checked. Nothing was changed. Please try again."]);
+    }
+  };
+
+  const confirmApproval = async () => {
+    const request = prepared;
+    setPrepared(null);
+    if (!request) return;
+    const outcome = await approvePlan.mutateAsync(request);
+    if (outcome.ok === true) {
+      setEdited(null);
+      toast.success(`Your ${targetYear} plan is approved. Your Income Planner and tax estimates are updated.`);
+      return;
+    }
+    setApprovalIssues([outcome.message]);
+  };
+
   if (recordsLoading || streamsLoading || settingsLoading) {
     return (
       <div className="flex min-h-[40vh] items-center justify-center text-muted-foreground">
@@ -177,7 +249,11 @@ export default function AnnualSetup() {
       {record?.status === "active" && (
         <div className="flex gap-3 rounded-lg border border-primary/20 bg-primary/5 p-3 text-sm">
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden />
-          <p>Your {targetYear} plan is already approved. This shows the details saved with it.</p>
+          <p>
+            {unsaved
+              ? `Your ${targetYear} plan is approved. Changes you make here apply once you approve the plan again.`
+              : `Your ${targetYear} plan is already approved. This shows the details saved with it.`}
+          </p>
         </div>
       )}
 
@@ -186,7 +262,7 @@ export default function AnnualSetup() {
         <p>
           {step <= 4
             ? "These details are filled in from what you already have. Changes you make here stay in this setup; your current income, paychecks and settings are not changed."
-            : "This summary is built from your earlier answers. Nothing in your current income, paychecks or tax settings changes until you approve a plan, and approval isn't switched on yet."}
+            : "This summary is built from your earlier answers. Nothing in your current income, paychecks or tax settings changes until you approve the plan."}
         </p>
       </div>
 
@@ -195,7 +271,7 @@ export default function AnnualSetup() {
         {step === 2 && <IncomeStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} />}
         {step === 3 && <RetirementStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} />}
         {step === 4 && <TaxProfileStep draft={draft} onChange={setEdited} />}
-        {step > 4 && <PlanSummaryStep draft={draft} companies={(companies ?? []) as any} onEditStep={move} />}
+        {step > 4 && <PlanSummaryStep draft={draft} companies={(companies ?? []) as any} onEditStep={move} onApprovalContext={onApprovalContext} />}
       </section>
 
       {step === TOTAL && (
@@ -203,6 +279,16 @@ export default function AnnualSetup() {
           Feel free to update your responses or financial information before January 1, {targetYear}, by visiting Settings → Annual
           Financial Setup. You can also make adjustments throughout the year as your financial situation changes.
         </p>
+      )}
+
+      {step === TOTAL && approvalIssues.length > 0 && (
+        <div className="flex gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm" role="alert" data-testid="annual-setup-approval-issues">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden />
+          <div>
+            <p className="font-medium text-foreground">Your plan was not approved</p>
+            <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted-foreground">{approvalIssues.map((m, n) => <li key={n}>{m}</li>)}</ul>
+          </div>
+        </div>
       )}
 
       <footer className="flex flex-col-reverse gap-2 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
@@ -219,13 +305,35 @@ export default function AnnualSetup() {
             </Button>
           )}
           {step === TOTAL && (
-            // Approval stays off until its safeguards are verified; the summary above is what will be kept as the baseline.
-            <Button className="flex-1 sm:flex-none" disabled title="Approving a plan isn't available yet" data-testid="annual-setup-approve">
+            // Enabled only when the setup can be saved and the summary shows nothing to fix; every safeguard runs again on click.
+            <Button
+              className="flex-1 sm:flex-none"
+              disabled={!canApprove}
+              title={!available ? "Approving a plan isn't available yet" : alreadyApproved ? "This plan is already approved" : undefined}
+              onClick={reviewApproval}
+              data-testid="annual-setup-approve"
+            >
+              {approving && <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden />}
               Approve {targetYear} plan
             </Button>
           )}
         </div>
       </footer>
+
+      <AlertDialog open={!!prepared} onOpenChange={(open) => { if (!open) setPrepared(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Approve your {targetYear} plan?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {approvalSummary(prepared, targetYear)} Paychecks already recorded and earlier years are not changed.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={confirmApproval} data-testid="annual-setup-approve-confirm">Approve plan</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

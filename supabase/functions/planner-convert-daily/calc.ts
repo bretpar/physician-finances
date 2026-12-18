@@ -2,7 +2,8 @@
 // Pure calculation helpers for the daily conversion job (unit-tested from src/test).
 // deno-lint-ignore no-explicit-any
 type Row = Record<string, any>;
-import { occurrenceFicaWages, pricePlannedPaycheck, socialSecurityWageBaseFor, automaticPayrollParts, hasPayrollTreatmentNotes } from "../_shared/payrollTaxCore.ts";
+import { occurrenceFicaWages, pricePlannedPaycheck, socialSecurityWageBaseFor, automaticPayrollParts, hasPayrollTreatmentNotes, buildPayrollEmployerIdentity, payrollAccumulatorKey, resolvePayrollTaxpayer, type PayrollTaxpayer } from "../_shared/payrollTaxCore.ts";
+import { resolveElectionRole } from "../_shared/companyYearElectionsCore.ts";
 import { occurrencePayrollDetail, postTaxTotal, retirementCashSplit, section125Detail, readPayrollDetail, withPayrollDetail } from "../_shared/payrollDetailCore.ts";
 import { scoreRecordedIncomeMatch, scoreRecordedBusinessMatch, pickLikelyMatch } from "../_shared/plannerMatchCore.ts";
 // ── Mirrors src/hooks/useProjectedIncome.ts resolveOccurrenceDetail and
@@ -231,4 +232,48 @@ export function findLikelyRecordedMatch(
   if (!best) return null;
   opts.used.add(best.row.id);
   return best.row;
+}
+
+
+/**
+ * Employer + person identity for paychecks dated in ONE calendar year.
+ * Who works a job follows the election in force in the paycheck's own year,
+ * never the day the job runs: a December 31 paycheck recorded by a January
+ * run keeps December's assignment, and an election approved for next year
+ * does not reach back. Mirrors payrollCompaniesForYear + buildPlannerPayrollIdentity.
+ */
+export function payrollIdentityForYear(
+  companies: ReadonlyArray<{ id: string; name?: string | null; advanced_field_visibility?: unknown; employee_role?: string | null }>,
+  streams: ReadonlyArray<{ source_id?: string | null; company?: string | null; ui_income_subtype?: string | null }>,
+  year: number,
+) {
+  const identity = buildPayrollEmployerIdentity([
+    ...companies.map((c) => ({ id: c.id, name: c.name, role: resolveElectionRole(c.advanced_field_visibility, c.employee_role, year) })),
+    ...streams.map((st) => ({ id: st.source_id, name: st.company })),
+  ]);
+  const planned = new Map<string, Set<PayrollTaxpayer>>();
+  for (const st of streams) {
+    const id = identity.employerId(st.source_id, st.company);
+    if (!planned.has(id)) planned.set(id, new Set());
+    planned.get(id)!.add(resolvePayrollTaxpayer(identity.role(id), st.ui_income_subtype));
+  }
+  return {
+    year,
+    employerId: (sourceId: unknown, name: unknown) => identity.employerId(sourceId, name),
+    taxpayerForStream(st: { source_id?: string | null; company?: string | null; ui_income_subtype?: string | null }): PayrollTaxpayer {
+      return resolvePayrollTaxpayer(identity.role(identity.employerId(st.source_id, st.company)), st.ui_income_subtype);
+    },
+    keyForStream(st: { source_id?: string | null; company?: string | null; ui_income_subtype?: string | null }): string {
+      return payrollAccumulatorKey(identity.employerId(st.source_id, st.company), this.taxpayerForStream(st));
+    },
+    keyForEntry(r: { source_id?: string | null; company?: string | null; ui_income_subtype?: string | null; income_type?: string | null }): string {
+      const id = identity.employerId(r.source_id, r.company);
+      const role = identity.role(id);
+      const p = planned.get(id);
+      const taxpayer: PayrollTaxpayer = role === "primary" || role === "spouse"
+        ? role
+        : p && p.size === 1 ? [...p][0] : resolvePayrollTaxpayer(null, r.ui_income_subtype ?? r.income_type);
+      return payrollAccumulatorKey(id, taxpayer);
+    },
+  };
 }

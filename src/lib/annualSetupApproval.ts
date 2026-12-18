@@ -4,16 +4,14 @@
  * Pure. `prepareAnnualSetupApproval` decides whether the plan the user is
  * looking at may be sent to `activate_annual_financial_setup`, and builds the
  * exact arguments for it from `stageAnnualSetup` / `rebaseDraftAfterActivation`.
- * It never writes anything. Final activation stays switched off
- * (`ANNUAL_SETUP_ACTIVATION_ENABLED`) until final integration.
+ * It never writes anything. Activation is allowed only when the activation
+ * function's database change is in place (`activationAvailable`) and no
+ * safeguard blocks the plan.
  */
 import { W4_ELECTIONS_KEY } from "./federalWithholdingEstimate";
 import { applyActivationPlanToPlanner, plannerTransferDuplicates, plannerTransferMismatches } from "./annualSetupPlannerTransfer";
 import type { ProjectedBonusEvent, ProjectedIncomeStream } from "@/hooks/useProjectedIncome";
 import { newSetupId, rebaseDraftAfterActivation, type ActivationPlan, type AnnualSetupAssumptions, type AnnualSetupDraft, type StagedAnnualSetup } from "./annualSetup";
-
-/** Off until final integration. Never flip it for a preview. */
-export const ANNUAL_SETUP_ACTIVATION_ENABLED = false;
 
 export type ApprovalBlockerCode =
   | "not_saved"            // no saved setup record to approve
@@ -32,7 +30,7 @@ export type ApprovalBlockerCode =
 export interface ApprovalBlocker { code: ApprovalBlockerCode; message: string; sourceKey?: string | null }
 
 /** Why activation is still held back even when nothing blocks approval. */
-export interface PendingActivationRequirement { code: "final_integration"; message: string }
+export interface PendingActivationRequirement { code: "not_available"; message: string }
 
 /** The saved setup record, read fresh right before approval. */
 export interface ApprovalSetupRecord {
@@ -59,7 +57,7 @@ export interface ActivationRequest {
 export interface ApprovalPreparation {
   /** No blocker: the reviewed plan is the saved one and is safe to approve. */
   ready: boolean;
-  /** `ready` and activation is switched on. False for now. */
+  /** `ready` and the activation function is available. */
   canActivate: boolean;
   blockers: ApprovalBlocker[];
   pending: PendingActivationRequirement[];
@@ -184,16 +182,20 @@ export function prepareAnnualSetupApproval(input: {
   lastRecordedDateByStream?: Record<string, string | undefined>;
   today: string;
   idFactory?: () => string;
-  /** Tests only; the app uses the switch above. */
-  activationEnabled?: boolean;
+  /**
+   * The setup record was read with the activation columns of database change
+   * 0012, which also adds the activation function. Absent = not available.
+   */
+  activationAvailable?: boolean;
 }): ApprovalPreparation {
   const { record, draft, staged, today } = input;
   const year = draft.targetYear;
   const blockers: ApprovalBlocker[] = [];
 
-  const pending: PendingActivationRequirement[] = [
-    { code: "final_integration", message: "Approving a plan is not switched on yet." },
-  ];
+  const available = input.activationAvailable === true;
+  const pending: PendingActivationRequirement[] = available
+    ? []
+    : [{ code: "not_available", message: "Approving a plan isn't available yet. Nothing was changed." }];
   // Safeguard: employer elections reach a company's own values only once the plan's year has begun.
   if (planChangesEmployerSettingsEarly(staged.plan, year, today)) {
     blockers.push({ code: "earlier_year_change", message: `Form W-4 and employer details in this plan would change ${year - 1}. Reload the setup and review the plan again.` });
@@ -251,7 +253,7 @@ export function prepareAnnualSetupApproval(input: {
 
   return {
     ready,
-    canActivate: ready && (input.activationEnabled ?? ANNUAL_SETUP_ACTIVATION_ENABLED),
+    canActivate: ready && available,
     blockers: unique,
     pending,
     alreadyApplied,

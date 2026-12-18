@@ -5,11 +5,9 @@
 // using the service role key. Idempotent: the planner_conversions unique
 // constraints prevent double-conversion if cron fires more than once per day.
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { resolveElectionRole } from "../_shared/companyYearElectionsCore.ts";
-import { resolveOccurrence, ledgerFields, applyFsa, applyPayrollTax, healthcarePretax, recordedFicaWages, findLikelyRecordedMatch, recordNotes } from "./calc.ts";
+import { resolveOccurrence, ledgerFields, applyFsa, applyPayrollTax, healthcarePretax, recordedFicaWages, findLikelyRecordedMatch, recordNotes, payrollIdentityForYear } from "./calc.ts";
 import {
-  nextRecurringPayDate, addRecurringMonths, buildPayrollEmployerIdentity, resolvePayrollTaxpayer,
-  payrollAccumulatorKey, createPayrollConversionSequence, type PayrollTaxpayer,
+  nextRecurringPayDate, addRecurringMonths, createPayrollConversionSequence,
 } from "../_shared/payrollTaxCore.ts";
 
 const corsHeaders = {
@@ -338,30 +336,13 @@ Deno.serve(async (req) => {
     // person: every schedule of that person there shares it, and a spouse at
     // the same employer has their own (same rule as buildPlannerPayrollIdentity).
     const companyRows = (coRes.data || []) as Array<{ id: string; name: string | null; advanced_field_visibility: Record<string, unknown> | null; employee_role: string | null }>;
-    const employerIdentity = buildPayrollEmployerIdentity([
-      // Who works the job this year: an election approved for a later year does not apply yet.
-      ...companyRows.map((c) => ({ id: c.id, name: c.name, role: resolveElectionRole(c.advanced_field_visibility, c.employee_role, Number(String(today).slice(0, 4))) })),
-      ...streams.map((st) => ({ id: st.source_id, name: st.company })),
-    ]);
-    const plannedTaxpayers = new Map<string, Set<PayrollTaxpayer>>();
-    for (const st of streams) {
-      const id = employerIdentity.employerId(st.source_id, st.company);
-      if (!plannedTaxpayers.has(id)) plannedTaxpayers.set(id, new Set());
-      plannedTaxpayers.get(id)!.add(resolvePayrollTaxpayer(employerIdentity.role(id), st.ui_income_subtype));
-    }
-    const employerKeyForStream = (st: Stream): string => {
-      const id = employerIdentity.employerId(st.source_id, st.company);
-      return payrollAccumulatorKey(id, resolvePayrollTaxpayer(employerIdentity.role(id), st.ui_income_subtype));
+    // Who works the job follows each paycheck's own year, not the day this job runs.
+    const identityByYear = new Map<number, ReturnType<typeof payrollIdentityForYear>>();
+    const identityFor = (year: number) => {
+      if (!identityByYear.has(year)) identityByYear.set(year, payrollIdentityForYear(companyRows, streams, year));
+      return identityByYear.get(year)!;
     };
-    const employerKeyForEntry = (r: { source_id?: string | null; company?: string | null; ui_income_subtype?: string | null; income_type?: string | null }): string => {
-      const id = employerIdentity.employerId(r.source_id, r.company);
-      const role = employerIdentity.role(id);
-      const planned = plannedTaxpayers.get(id);
-      const taxpayer: PayrollTaxpayer = role === "primary" || role === "spouse"
-        ? role
-        : planned && planned.size === 1 ? [...planned][0] : resolvePayrollTaxpayer(null, r.ui_income_subtype ?? r.income_type);
-      return payrollAccumulatorKey(id, taxpayer);
-    };
+    const yearOf = (date: string) => Number(String(date).slice(0, 4));
     const pretaxFor = (sourceId: string | null | undefined, companyType: string) =>
       healthcarePretax(companyType, companyRows.find((c) => c.id === sourceId)?.advanced_field_visibility);
     const W2_TYPES = ["w2", "w2_user", "w2_partner", "scorp_w2"];
@@ -381,9 +362,9 @@ Deno.serve(async (req) => {
       }
       const map = new Map<string, { actualWages: number; actualSocialSecurityWithheld: number }>();
       for (const r of (data || []) as any[]) {
-        const key = employerKeyForEntry(r);
+        const key = identityFor(year).keyForEntry(r);
         const b = map.get(key) ?? { actualWages: 0, actualSocialSecurityWithheld: 0 };
-        b.actualWages += recordedFicaWages(r, pretaxFor(r.source_id ?? employerIdentity.employerId(r.source_id, r.company), r.income_type));
+        b.actualWages += recordedFicaWages(r, pretaxFor(r.source_id ?? identityFor(year).employerId(r.source_id, r.company), r.income_type));
         b.actualSocialSecurityWithheld += Math.max(0, Number(r.ss_withholding) || 0);
         map.set(key, b);
       }
@@ -451,7 +432,7 @@ Deno.serve(async (req) => {
         bucket === "business" ? recordedBusiness : recordedIncome,
         { bucket, used: bucket === "business" ? usedBusiness : usedIncome, owners: rowOwners },
       );
-      const sequenceKey = bucket === "personal" && W2_TYPES.includes(incomeType) ? employerKeyForStream(stream) : null;
+      const sequenceKey = bucket === "personal" && W2_TYPES.includes(incomeType) ? identityFor(yearOf(occ.date)).keyForStream(stream) : null;
 
       // Idempotency check
       const existsQ = occ.bonusId
@@ -556,7 +537,7 @@ Deno.serve(async (req) => {
       const isW2 = W2_TYPES.includes(incomeType);
       const occYear = Number(occ.date.slice(0, 4));
       const ytd = isW2 && bucket === "personal" ? await employerYtd(occYear) : null;
-      const employerKey = employerKeyForStream(stream);
+      const employerKey = identityFor(occYear).keyForStream(stream);
       const priced = ytd
         ? applyPayrollTax(withFsa, { w2: true, healthcarePretax: pretaxFor(stream.source_id, incomeType), baseline: ytd.get(employerKey) })
         : withFsa;
