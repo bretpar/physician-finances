@@ -258,10 +258,12 @@ export async function applyApprovedCompanyRemovals(removals: ReadonlyArray<Setup
   for (const r of removals) {
     const name = r.companyName || "A company";
     try {
-      const { data: company, error } = await (supabase as any).from("companies").select("id, name, nickname").eq("id", r.companyId).maybeSingle();
+      const { data: company, error } = await (supabase as any).from("companies").select("id, name, nickname, organization_id").eq("id", r.companyId).maybeSingle();
       if (error) throw error;
       if (!company) continue; // already removed
-      const hasRecords = await companyHasRecords(r.companyId, [company.name ?? "", company.nickname ?? ""]);
+      // Other organization members may have records this caller cannot read.
+      // Preserve shared companies through closure rather than trusting an empty count.
+      const hasRecords = company.organization_id ? true : await companyHasRecords(r.companyId, [company.name ?? "", company.nickname ?? ""]);
       const { data: open, error: closureError } = await (supabase as any)
         .from("company_closure_periods").select("id").eq("company_id", r.companyId).is("reopened_on", null).limit(1);
       const alreadyClosed = !closureError && (open?.length ?? 0) > 0;
@@ -303,7 +305,7 @@ export function useApproveAnnualSetup(options: { reloadCompanies?: () => Promise
       const activation = await submitAnnualSetupActivation(prepared);
       // Companies the plan removes go only once the plan itself is approved.
       const removals = activation.ok === true && prepared.companyRemovals.length > 0
-        ? await applyApprovedCompanyRemovals(prepared.companyRemovals, { canClose: options.canCloseCompanies === true })
+        ? await applyApprovedCompanyRemovals(prepared.companyRemovals, { canClose: options.canCloseCompanies !== false })
         : null;
       const outcome = { ...activation, removals };
       if (outcome.ok === true || outcome.reload) {

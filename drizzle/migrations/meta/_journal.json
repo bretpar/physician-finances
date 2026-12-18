@@ -99,6 +99,13 @@
       "when": 1797634483165,
       "tag": "0013_annual_financial_setup",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797637113567,
+      "tag": "0014_company_closure_all_accounts",
+      "breakpoints": true
     }
   ]
 }

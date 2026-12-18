@@ -7,8 +7,6 @@ import { RelatedBusinessesSection } from "@/components/settings/RelatedBusinesse
 import { EmployerMatchSection } from "@/components/settings/EmployerMatchSection";
 import { PartnershipPlanSection } from "@/components/settings/PartnershipPlanSection";
 import { FsaDeductionsSection } from "@/components/settings/FsaDeductionsSection";
-import { useAccountRole } from "@/hooks/useAccountRole";
-import { isDeveloper } from "@/lib/roles";
 import { getTodayLocalDateString } from "@/lib/localDate";
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -1229,9 +1227,8 @@ function TaxProfileSection() {
 export function CompaniesSection() {
   const { companies, incomeCountByCompanyName, addCompany, updateCompany, removeCompany, closurePeriods, closedCompanyIds, closeCompany, reopenCompany } = useCompanies();
   const { data: taxSettings } = useTaxSettings();
-  // Stage 1 of reversible closure: Close action is developer-only until Stage 2 ships.
-  const { resolvedRole } = useAccountRole();
-  const closureEnabled = isDeveloper(resolvedRole);
+  // The closing RPC verifies access to the selected company for every account.
+  const closureEnabled = true;
   const [closeTarget, setCloseTarget] = useState<{ id: string; date: string } | null>(null);
   const [reopenTarget, setReopenTarget] = useState<{ id: string; date: string } | null>(null);
   const [closedListOpen, setClosedListOpen] = useState(false);

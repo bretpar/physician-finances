@@ -14,8 +14,6 @@ import { useCompanies } from "@/contexts/CompanyContext";
 import { useProjectedBonuses, useProjectedStreams } from "@/hooks/useProjectedIncome";
 import { useTaxSettings } from "@/hooks/useTaxSettings";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
-import { useAccountRole } from "@/hooks/useAccountRole";
-import { isDeveloper } from "@/lib/roles";
 import { closedCompanyIdsOn } from "@/lib/companyClosure";
 import { useAnnualSetupRecords, useApproveAnnualSetup, usePrepareAnnualSetupApproval, useSaveAnnualSetupDraft } from "@/hooks/useAnnualSetup";
 import { plannerApprovalAllowed, plannerApprovalTitle, stableJson, type ApprovalPreparation } from "@/lib/annualSetupApproval";
@@ -73,7 +71,6 @@ export default function AnnualSetup() {
 
   const { available, records, isLoading: recordsLoading } = useAnnualSetupRecords();
   const { companies, reload: reloadCompanies, closurePeriods, loading: companiesLoading } = useCompanies();
-  const { resolvedRole } = useAccountRole();
   const { data: savedBonuses } = useProjectedBonuses();
   const { data: streams, isLoading: streamsLoading } = useProjectedStreams();
   const { data: taxSettings, isLoading: settingsLoading } = useTaxSettings();
@@ -81,8 +78,8 @@ export default function AnnualSetup() {
   const plannerAccess = accessStatus("pageIncomePlanner");
   const save = useSaveAnnualSetupDraft();
   const prepareApproval = usePrepareAnnualSetupApproval();
-  // Closing a company is offered to the same accounts as in Settings.
-  const approvePlan = useApproveAnnualSetup({ reloadCompanies, canCloseCompanies: isDeveloper(resolvedRole) });
+  // All accounts can close their authorized companies after approval.
+  const approvePlan = useApproveAnnualSetup({ reloadCompanies, canCloseCompanies: true });
   // The plan as page 5 shows it; approval sends exactly this.
   const [planContext, setPlanContext] = useState<PlanApprovalContext | null>(null);
   const onApprovalContext = useCallback((context: PlanApprovalContext | null) => setPlanContext(context), []);
@@ -280,7 +277,7 @@ export default function AnnualSetup() {
       </div>
 
       <section className="space-y-3">
-        {step === 1 && <CompaniesStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} canCloseCompanies={isDeveloper(resolvedRole)} />}
+        {step === 1 && <CompaniesStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} canCloseCompanies />}
         {step === 2 && <IncomeStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} />}
         {step === 3 && <RetirementStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} />}
         {step === 4 && <TaxProfileStep draft={draft} onChange={setEdited} />}

@@ -55,7 +55,7 @@ function summaryFor(s: SetupSource, year: number): string {
 
 const DATE_LABEL: Partial<Record<SetupAction, string>> = { modify: "Change starts on", end: "Last pay date", new: "First pay date" };
 
-export function CompaniesStep({ draft, companies, onChange, canCloseCompanies = false }: {
+export function CompaniesStep({ draft, companies, onChange, canCloseCompanies = true }: {
   /** The account can close a company (same rule as Settings). */
   canCloseCompanies?: boolean;
   draft: AnnualSetupDraft;
