@@ -29,6 +29,14 @@ export type ApprovalBlockerCode =
 
 export interface ApprovalBlocker { code: ApprovalBlockerCode; message: string; sourceKey?: string | null }
 
+/** The Approve button uses the same staged entitlement status as the Planner page gate. */
+export type PlannerApprovalAccess = "allowed" | "denied" | "pending";
+export const plannerApprovalAllowed = (status: PlannerApprovalAccess): boolean => status === "allowed";
+export const plannerApprovalTitle = (status: PlannerApprovalAccess): string | undefined =>
+  status === "denied" ? "Income Planner access is required to approve a plan"
+    : status === "pending" ? "Checking Income Planner access…"
+      : undefined;
+
 /** Why activation is still held back even when nothing blocks approval. */
 export interface PendingActivationRequirement { code: "not_available"; message: string }
 
@@ -291,6 +299,9 @@ export function describeActivationFailure(error: unknown): ActivationFailure {
   }
   if (code === "PGRST202" || code === "42883" || e.status === 404 || /could not find the function|does not exist/i.test(text)) {
     return { code: "not_available", message: `Approving a plan isn't available yet. ${unchanged}`, retryable: false, reload: false };
+  }
+  if (/Income Planner access is required/i.test(text)) {
+    return { code: "not_authorized", message: `Income Planner access is required to approve this plan. ${unchanged}`, retryable: false, reload: false };
   }
   if (code === "42501" || /not authorized|permission denied|jwt/i.test(text)) {
     return { code: "not_authorized", message: `You are signed out or cannot approve this setup. ${unchanged} Sign in again and retry.`, retryable: false, reload: true };

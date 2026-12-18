@@ -236,6 +236,7 @@ CREATE TABLE public.t_before AS SELECT
   (SELECT md5(jsonb_agg(to_jsonb(x) ORDER BY x.id)::text) FROM (SELECT * FROM public.projected_income_streams WHERE user_id = :'B') x) AS other_account;
 SET ROLE authenticated;
 SET request.jwt.claim.sub = :'A';
+SELECT public.t_ok('the approving account has the existing Income Planner entitlement', public.has_feature_access(auth.uid(), 'pageIncomePlanner'));
 SELECT public.t_act('a valid plan for the setup year is approved', NULL, :'setup', :rev, 'afs-approve-000001', (SELECT plan FROM public.t_plan));
 SELECT public.t_ok('approved: status, live revision and the revision it was approved from',
   (SELECT status = 'active' AND revision = :rev + 1 AND active_revision = revision AND activated_from_revision = :rev
@@ -280,3 +281,21 @@ SELECT public.t_fails('an approved setup''s status and baseline still cannot be 
 RESET ROLE;
 SELECT public.t_fails('guard: the first approved baseline cannot be replaced by anyone', $$UPDATE public.annual_financial_setups SET first_approved_baseline = '{"forged":true}'$$, '%cannot be changed%');
 SELECT public.t_fails('guard: an approved setup cannot be turned back into a draft', $$UPDATE public.annual_financial_setups SET status = 'draft'$$, '%stays approved%');
+
+\echo
+\echo == 5. Income Planner entitlement
+SET ROLE authenticated;
+SET request.jwt.claim.sub = :'B';
+INSERT INTO public.annual_financial_setups (user_id, target_year, current_step, draft_version, draft_inputs)
+  SELECT auth.uid(), public.yr(), 5, 1, jsonb_build_object('targetYear', public.yr(), 'v', 1);
+SELECT id AS b_setup FROM public.annual_financial_setups WHERE user_id = :'B' \gset
+UPDATE public.annual_financial_setups SET current_step = 4, draft_inputs = jsonb_build_object('targetYear', public.yr(), 'v', 2) WHERE id = :'b_setup';
+SELECT public.t_ok('a non-entitled account can still save its own draft',
+  (SELECT current_step = 4 AND draft_inputs->>'v' = '2' AND status = 'draft' FROM public.annual_financial_setups WHERE id = :'b_setup'));
+SELECT revision AS b_rev FROM public.annual_financial_setups WHERE id = :'b_setup' \gset
+SELECT public.t_ok('the other account does not have the Income Planner entitlement', NOT public.has_feature_access(auth.uid(), 'pageIncomePlanner'));
+SELECT public.t_act('a non-entitled account cannot approve its own setup', '%Income Planner access is required%', :'b_setup', :b_rev, 'afs-free-denied-001', '{}');
+SELECT public.t_ok('the refused approval leaves the setup as an unapproved draft',
+  (SELECT status = 'draft' AND revision = :b_rev AND activation_key IS NULL AND first_approved_baseline IS NULL
+     FROM public.annual_financial_setups WHERE id = :'b_setup'));
+RESET ROLE;

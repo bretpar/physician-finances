@@ -13,8 +13,9 @@ import { Button } from "@/components/ui/button";
 import { useCompanies } from "@/contexts/CompanyContext";
 import { useProjectedBonuses, useProjectedStreams } from "@/hooks/useProjectedIncome";
 import { useTaxSettings } from "@/hooks/useTaxSettings";
+import { useFeatureAccess } from "@/hooks/useFeatureAccess";
 import { useAnnualSetupRecords, useApproveAnnualSetup, usePrepareAnnualSetupApproval, useSaveAnnualSetupDraft } from "@/hooks/useAnnualSetup";
-import { stableJson, type ApprovalPreparation } from "@/lib/annualSetupApproval";
+import { plannerApprovalAllowed, plannerApprovalTitle, stableJson, type ApprovalPreparation } from "@/lib/annualSetupApproval";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -72,6 +73,8 @@ export default function AnnualSetup() {
   const { data: savedBonuses } = useProjectedBonuses();
   const { data: streams, isLoading: streamsLoading } = useProjectedStreams();
   const { data: taxSettings, isLoading: settingsLoading } = useTaxSettings();
+  const { accessStatus } = useFeatureAccess();
+  const plannerAccess = accessStatus("pageIncomePlanner");
   const save = useSaveAnnualSetupDraft();
   const prepareApproval = usePrepareAnnualSetupApproval();
   const approvePlan = useApproveAnnualSetup({ reloadCompanies });
@@ -152,7 +155,7 @@ export default function AnnualSetup() {
   const unsaved = !record || stableJson(record.draft_inputs) !== stableJson(draft);
   const alreadyApproved = record?.status === "active" && !unsaved;
   // Approval needs the saved setup (database change 0012), a finished summary and nothing left to fix.
-  const canApprove = available && !!planContext && planContext.draft === draft && planContext.blockingCount === 0
+  const canApprove = plannerApprovalAllowed(plannerAccess) && available && !!planContext && planContext.draft === draft && planContext.blockingCount === 0
     && (planContext.baseline != null || record?.status === "active") && !alreadyApproved && !approving;
 
   /** Save what is on screen, then check it against every safeguard. Nothing is applied yet. */
@@ -309,7 +312,7 @@ export default function AnnualSetup() {
             <Button
               className="flex-1 sm:flex-none"
               disabled={!canApprove}
-              title={!available ? "Approving a plan isn't available yet" : alreadyApproved ? "This plan is already approved" : undefined}
+              title={plannerApprovalTitle(plannerAccess) ?? (!available ? "Approving a plan isn't available yet" : alreadyApproved ? "This plan is already approved" : undefined)}
               onClick={reviewApproval}
               data-testid="annual-setup-approve"
             >

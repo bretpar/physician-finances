@@ -245,11 +245,16 @@ BEGIN
   IF _setup.organization_id IS NOT NULL AND NOT public.annual_setup_owns_row(_uid, _uid, _setup.organization_id) THEN
     RAISE EXCEPTION 'Not authorized' USING ERRCODE = '42501';
   END IF;
-
   -- Safe retry of the call that already succeeded: same key, same reviewed revision.
+  -- It applies nothing, so it stays safe even if access changed afterwards.
   IF _setup.activation_key = _activation_key AND _setup.activation_result IS NOT NULL
      AND _setup.activated_from_revision IS NOT DISTINCT FROM _expected_revision THEN
     RETURN _setup.activation_result || jsonb_build_object('retried', true);
+  END IF;
+  -- Approval writes Income Planner schedules, so it uses the Planner's own
+  -- entitlement (including Admin overrides), never a separate setup rule.
+  IF NOT public.has_feature_access(_uid, 'pageIncomePlanner') THEN
+    RAISE EXCEPTION 'Income Planner access is required to approve this plan.' USING ERRCODE = '42501';
   END IF;
   -- The same reviewed revision under another key, or a key that was already used.
   IF _setup.activated_from_revision IS NOT DISTINCT FROM _expected_revision
