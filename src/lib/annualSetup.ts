@@ -488,8 +488,10 @@ export function reconcileDraftWithSchedules(draft: AnnualSetupDraft, fresh: Annu
   const known = new Set(draft.sources.map((s) => s.streamId).filter(Boolean) as string[]);
   const freshStreamIds = new Set(fresh.sources.map((s) => s.streamId).filter(Boolean) as string[]);
   const freshCompanyIds = new Set(fresh.sources.map((s) => s.companyId).filter(Boolean) as string[]);
-  // A saved-company placeholder whose company is gone (deleted, or closed for the year) has nothing left to plan.
-  const placeholderGone = (s: SetupSource) => !s.streamId && s.key.startsWith("company:") && !!s.companyId && !freshCompanyIds.has(s.companyId);
+  // A saved-company placeholder with nothing planned, whose company is gone (deleted, or closed for the year), is dropped.
+  // One with income planned on it is kept: its edits are the user's.
+  const placeholderGone = (s: SetupSource) =>
+    !s.streamId && s.key.startsWith("company:") && (s.action === "none" || s.action === "delete") && !!s.companyId && !freshCompanyIds.has(s.companyId);
   const kept = draft.sources.filter((s) => (s.streamId ? freshStreamIds.has(s.streamId) : !placeholderGone(s)));
   const companiesCovered = new Set(kept.map((s) => s.companyId).filter(Boolean) as string[]);
   const added = fresh.sources.filter((s) => (s.streamId ? !known.has(s.streamId) : !!s.companyId && !companiesCovered.has(s.companyId)));

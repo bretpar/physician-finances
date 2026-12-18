@@ -15,6 +15,7 @@ import {
   addSetupIncomeSource, allowedSetupActions, isAddedSource, removeAddedSetupSource, setSetupSourceAction, updateSetupSource,
 } from "@/lib/annualSetupEdits";
 import type { FilingType } from "@/lib/filingTypes";
+import { getTodayLocalDateString } from "@/lib/localDate";
 import { Field, SETUP_INCOME_TYPE_LABEL, SourceSection } from "./SetupFields";
 
 const NEW_COMPANY = "__new__";
@@ -27,7 +28,7 @@ const NEW_TYPES: Array<{ value: FilingType; label: string }> = [
 const longDate = (iso: string) =>
   /^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Date(`${iso}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "no date yet";
 
-function actionText(action: SetupAction, year: number): { label: string; detail: string } {
+function actionText(action: SetupAction, year: number, removal?: { canClose: boolean; closeOn: string }): { label: string; detail: string } {
   switch (action) {
     case "unchanged": return { label: "Continue unchanged", detail: `Pay and deductions stay as they are in ${year}.` };
     case "modify": return { label: `Change for ${year}`, detail: "Pay, schedule or deductions change from a date you choose. Earlier paychecks keep today's amounts." };
@@ -35,7 +36,9 @@ function actionText(action: SetupAction, year: number): { label: string; detail:
     case "new": return { label: `Plan recurring pay for ${year}`, detail: "Set up its paychecks on the next page." };
     case "delete": return {
       label: "Delete Company",
-      detail: `Removed only when you approve this plan. A company with past records is not erased: its history stays and it is closed from ${longDate(`${year}-01-01`)}.`,
+      detail: `Removed only when you approve this plan. A company with past records is not erased: ${removal?.canClose
+        ? `its history stays and it is closed from ${longDate(removal.closeOn)}`
+        : "it stays saved with its history and nothing planned"}.`,
     };
     default: return { label: "No recurring pay planned", detail: "The company stays saved with nothing planned." };
   }
@@ -52,12 +55,17 @@ function summaryFor(s: SetupSource, year: number): string {
 
 const DATE_LABEL: Partial<Record<SetupAction, string>> = { modify: "Change starts on", end: "Last pay date", new: "First pay date" };
 
-export function CompaniesStep({ draft, companies, onChange }: {
+export function CompaniesStep({ draft, companies, onChange, canCloseCompanies = false }: {
+  /** The account can close a company (same rule as Settings). */
+  canCloseCompanies?: boolean;
   draft: AnnualSetupDraft;
   companies: ReadonlyArray<SetupCompany>;
   onChange: (next: AnnualSetupDraft) => void;
 }) {
   const year = draft.targetYear;
+  const today = getTodayLocalDateString();
+  // The same date the removal uses after approval.
+  const removal = { canClose: canCloseCompanies, closeOn: today > `${year}-01-01` ? today : `${year}-01-01` };
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [companyChoice, setCompanyChoice] = useState<string>(NEW_COMPANY);
@@ -107,7 +115,7 @@ export function CompaniesStep({ draft, companies, onChange }: {
                 aria-label={`Plan for ${s.companyName} in ${year}`}
               >
                 {actions.map((a) => {
-                  const t = actionText(a, year);
+                  const t = actionText(a, year, removal);
                   const id = `${s.key}-${a}`;
                   return (
                     <div key={a} className="flex items-start gap-3">

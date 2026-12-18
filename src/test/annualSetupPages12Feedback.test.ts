@@ -167,3 +167,12 @@ describe("Delete Company applies only after the plan is approved", () => {
     expect(afterDelete.sources.map((s) => s.key)).toEqual(["sVA"]);
   });
 });
+
+describe("Reopening a draft while a company is missing from the list", () => {
+  it("keeps income the user planned on a saved company", () => {
+    const planned = setSetupSourceAction(draftFor(), "company:idle", "new");
+    const edited = updateSetupSource(planned, "company:idle", { grossPerPaycheck: 3000 });
+    const reopened = reconcileDraftWithSchedules(edited, draftFor([va]));
+    expect(reopened.sources.find((s) => s.key === "company:idle")).toMatchObject({ action: "new", grossPerPaycheck: 3000 });
+  });
+});

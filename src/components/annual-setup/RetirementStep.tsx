@@ -51,7 +51,7 @@ export function RetirementStep({ draft, companies, onChange }: Props) {
   const year = draft.targetYear;
   const companyById = useMemo(() => new Map(companies.map((c) => [c.id, c] as const)), [companies]);
   const { staged, retirement, yearFor } = useStagedSetupYear(draft, companies);
-  const shown = draft.sources.filter((s) => s.action !== "none" && s.action !== "end");
+  const shown = draft.sources.filter((s) => s.action !== "none" && s.action !== "delete" && s.action !== "end");
 
   if (shown.length === 0) {
     return <p className="glass-card rounded-xl p-4 text-sm text-muted-foreground">No income continues into {year} yet, so there are no retirement contributions to plan.</p>;

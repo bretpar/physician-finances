@@ -72,7 +72,7 @@ export default function AnnualSetup() {
   const thisYear = Number(today.slice(0, 4));
 
   const { available, records, isLoading: recordsLoading } = useAnnualSetupRecords();
-  const { companies, reload: reloadCompanies, closurePeriods } = useCompanies();
+  const { companies, reload: reloadCompanies, closurePeriods, loading: companiesLoading } = useCompanies();
   const { resolvedRole } = useAccountRole();
   const { data: savedBonuses } = useProjectedBonuses();
   const { data: streams, isLoading: streamsLoading } = useProjectedStreams();
@@ -205,7 +205,7 @@ export default function AnnualSetup() {
     setApprovalIssues([outcome.message]);
   };
 
-  if (recordsLoading || streamsLoading || settingsLoading) {
+  if (recordsLoading || streamsLoading || settingsLoading || companiesLoading) {
     return (
       <div className="flex min-h-[40vh] items-center justify-center text-muted-foreground">
         <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden /> Loading…
@@ -280,7 +280,7 @@ export default function AnnualSetup() {
       </div>
 
       <section className="space-y-3">
-        {step === 1 && <CompaniesStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} />}
+        {step === 1 && <CompaniesStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} canCloseCompanies={isDeveloper(resolvedRole)} />}
         {step === 2 && <IncomeStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} />}
         {step === 3 && <RetirementStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} />}
         {step === 4 && <TaxProfileStep draft={draft} onChange={setEdited} />}
