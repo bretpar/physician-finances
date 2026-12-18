@@ -11,6 +11,7 @@
 import { W4_ELECTIONS_KEY } from "./federalWithholdingEstimate";
 import { applyActivationPlanToPlanner, plannerTransferDuplicates, plannerTransferMismatches } from "./annualSetupPlannerTransfer";
 import type { ProjectedBonusEvent, ProjectedIncomeStream } from "@/hooks/useProjectedIncome";
+import { setupCompanyRemovals, type SetupCompanyRemoval } from "./annualSetupEdits";
 import { newSetupId, rebaseDraftAfterActivation, type ActivationPlan, type AnnualSetupAssumptions, type AnnualSetupDraft, type StagedAnnualSetup } from "./annualSetup";
 
 export type ApprovalBlockerCode =
@@ -76,6 +77,11 @@ export interface ApprovalPreparation {
   request: ActivationRequest | null;
   /** What approval will do in the Income Planner, or null when it cannot be worked out. */
   transfer: { endedStreams: number; updatedStreams: number; createdStreams: number; createdBonuses: number } | null;
+  /**
+   * Saved companies the reviewed plan removes. Not part of the activation
+   * request: they are carried out only after the plan is approved.
+   */
+  companyRemovals: SetupCompanyRemoval[];
 }
 
 const PLAN_KEYS: ReadonlyArray<keyof ActivationPlan> = ["new_companies", "end_streams", "update_streams", "new_streams", "new_bonuses", "company_meta", "prior_year_tax_input"];
@@ -276,6 +282,7 @@ export function prepareAnnualSetupApproval(input: {
     baselinePreserved,
     request,
     transfer,
+    companyRemovals: ready ? setupCompanyRemovals(draft, today) : [],
   };
 }
 

@@ -16,6 +16,7 @@ import {
 import type { StagedAnnualSetup } from "@/lib/annualSetup";
 import type { ProjectedBonusEvent, ProjectedIncomeStream } from "@/hooks/useProjectedIncome";
 import { getTodayLocalDateString } from "@/lib/localDate";
+import { companyRemovalOutcome, type SetupCompanyRemoval } from "@/lib/annualSetupEdits";
 
 /** Tax profile and anticipated income of the APPROVED setup for one tax year, or null. */
 export function useActiveAnnualSetupAssumptions(taxYear: number, enabled = true): AnnualSetupAssumptions | null {
@@ -204,6 +205,85 @@ export async function submitAnnualSetupActivation(prepared: ApprovalPreparation)
 }
 
 
+/* ───────────── Companies removed by an approved plan ───────────── */
+
+/** Every place a record can point at a company. */
+const COMPANY_RECORD_REFS: ReadonlyArray<readonly [table: string, column: string]> = [
+  ["income_entries", "source_id"], ["transactions", "source_id"], ["projected_income_streams", "source_id"],
+  ["mileage_entries", "company_id"], ["hsa_contributions", "company_id"], ["retirement_contributions", "company_id"],
+  ["transaction_attachments", "company_id"], ["ytd_catchup_entries", "company_id"], ["home_office_deductions", "company_id"],
+  ["plaid_accounts", "default_company_id"],
+];
+/** Older records that name the company instead of pointing at it. */
+const COMPANY_NAME_REFS: ReadonlyArray<readonly [table: string, column: string]> = [
+  ["income_entries", "company"], ["projected_income_streams", "company"], ["ytd_catchup_entries", "company_name"], ["income_forecasts", "company_name"],
+];
+const likeLiteral = (text: string) => text.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+/** Does anything recorded belong to this company? null = could not be checked (treated as yes). */
+async function companyHasRecords(companyId: string, names: ReadonlyArray<string>): Promise<boolean | null> {
+  try {
+    for (const [table, column] of COMPANY_RECORD_REFS) {
+      const { count, error } = await (supabase as any).from(table).select("id", { count: "exact", head: true }).eq(column, companyId);
+      if (error || count == null) return null;
+      if (count > 0) return true;
+    }
+    for (const name of new Set(names.map((v) => v.trim()).filter(Boolean))) {
+      for (const [table, column] of COMPANY_NAME_REFS) {
+        const { count, error } = await (supabase as any).from(table).select("id", { count: "exact", head: true }).ilike(column, likeLiteral(name));
+        if (error || count == null) return null;
+        if (count > 0) return true;
+      }
+    }
+    return false;
+  } catch {
+    return null;
+  }
+}
+
+export interface CompanyRemovalResult {
+  deleted: string[];
+  closed: Array<{ name: string; closeOn: string }>;
+  kept: Array<{ name: string; reason: string }>;
+}
+
+/**
+ * Carry out the removals of an APPROVED plan. A company with no records is
+ * deleted; one with records is never deleted or rewritten: it is closed from
+ * the plan's date (reversible) where the account can close companies, and
+ * otherwise kept. A failure leaves the company as it is and is reported.
+ */
+export async function applyApprovedCompanyRemovals(removals: ReadonlyArray<SetupCompanyRemoval>, options: { canClose: boolean }): Promise<CompanyRemovalResult> {
+  const out: CompanyRemovalResult = { deleted: [], closed: [], kept: [] };
+  for (const r of removals) {
+    const name = r.companyName || "A company";
+    try {
+      const { data: company, error } = await (supabase as any).from("companies").select("id, name, nickname").eq("id", r.companyId).maybeSingle();
+      if (error) throw error;
+      if (!company) continue; // already removed
+      const hasRecords = await companyHasRecords(r.companyId, [company.name ?? "", company.nickname ?? ""]);
+      const { data: open, error: closureError } = await (supabase as any)
+        .from("company_closure_periods").select("id").eq("company_id", r.companyId).is("reopened_on", null).limit(1);
+      const alreadyClosed = !closureError && (open?.length ?? 0) > 0;
+      const outcome = companyRemovalOutcome({ hasRecords, alreadyClosed, canClose: options.canClose });
+      if (outcome === "delete") {
+        const { error: deleteError } = await (supabase as any).from("companies").delete().eq("id", r.companyId);
+        if (deleteError) throw deleteError;
+        out.deleted.push(name);
+      } else if (outcome === "close") {
+        const { error: closeError } = await (supabase as any).rpc("close_company", { _company_id: r.companyId, _closed_on: r.closeOn });
+        if (closeError) throw closeError;
+        out.closed.push({ name, closeOn: r.closeOn });
+      } else {
+        out.kept.push({ name, reason: alreadyClosed ? "it is already closed" : "it has past records, which stay in your history" });
+      }
+    } catch {
+      out.kept.push({ name, reason: "it could not be removed just now. You can remove it in Settings → Companies" });
+    }
+  }
+  return out;
+}
+
 /** Everything that shows Planner schedules, tax figures or the setup's own status. */
 export const ANNUAL_SETUP_APPROVAL_REFRESH_KEYS: ReadonlyArray<ReadonlyArray<string>> = [
   [RECORDS_KEY],
@@ -216,11 +296,16 @@ export const ANNUAL_SETUP_APPROVAL_REFRESH_KEYS: ReadonlyArray<ReadonlyArray<str
  * Approve a prepared plan. One transaction applies it or nothing; after a
  * success the Planner, tax estimates and the setup's status are re-read.
  */
-export function useApproveAnnualSetup(options: { reloadCompanies?: () => Promise<unknown> } = {}) {
+export function useApproveAnnualSetup(options: { reloadCompanies?: () => Promise<unknown>; canCloseCompanies?: boolean } = {}) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async (prepared: ApprovalPreparation) => {
-      const outcome = await submitAnnualSetupActivation(prepared);
+      const activation = await submitAnnualSetupActivation(prepared);
+      // Companies the plan removes go only once the plan itself is approved.
+      const removals = activation.ok === true && prepared.companyRemovals.length > 0
+        ? await applyApprovedCompanyRemovals(prepared.companyRemovals, { canClose: options.canCloseCompanies === true })
+        : null;
+      const outcome = { ...activation, removals };
       if (outcome.ok === true || outcome.reload) {
         await Promise.all([
           ...ANNUAL_SETUP_APPROVAL_REFRESH_KEYS.map((queryKey) => queryClient.invalidateQueries({ queryKey: [...queryKey] })),

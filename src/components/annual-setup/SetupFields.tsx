@@ -88,3 +88,22 @@ export function SourceSection({ title, subtitle, summary, defaultOpen, children,
     </Collapsible>
   );
 }
+
+/** A collapsible group of fields inside a company section. Its one-line summary stays visible when closed. */
+export function SetupSubsection({ title, summary, defaultOpen, children, testId }: {
+  title: string; summary?: string; defaultOpen?: boolean; children: ReactNode; testId?: string;
+}) {
+  const [open, setOpen] = useState(!!defaultOpen);
+  return (
+    <Collapsible open={open} onOpenChange={setOpen} className="rounded-lg border border-border" data-testid={testId}>
+      <CollapsibleTrigger className="flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left">
+        <span className="text-sm font-medium text-card-foreground">{title}</span>
+        <span className="flex min-w-0 items-center gap-2">
+          {summary && <span className="truncate text-right text-xs text-muted-foreground">{summary}</span>}
+          <ChevronDown className={cn("h-4 w-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")} aria-hidden />
+        </span>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="space-y-3 border-t border-border p-3">{children}</CollapsibleContent>
+    </Collapsible>
+  );
+}

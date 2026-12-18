@@ -21,16 +21,14 @@ import {
   type SetupPaycheckPreview, type SetupSource,
 } from "@/lib/annualSetup";
 import {
-  addSetupBenefitChange, addSetupDeductionField, endSetupDeduction, hideSetupDeductionField, removeSetupBenefitChange, setSetupFsa,
+  addSetupBenefitChange, addSetupDeductionField, endSetupDeduction, hideSetupDeductionField, removeSetupBenefitChange, resolveSetupDeductionFields, setSetupFsa,
   setSetupMethod, setSetupSourceAction, updateSetupBenefitChange, updateSetupSource,
 } from "@/lib/annualSetupEdits";
-import { normalizeFilingType } from "@/lib/filingTypes";
-import { resolvePaycheckFieldVisibility } from "@/lib/paycheckFieldVisibility";
 import { FSA_KINDS, FSA_LABELS, type FsaKind } from "@/lib/fsaDeductions";
 import type { PaycheckPlanMethod } from "@/lib/paycheckPlanMethods";
 import type { W4FilingStatus } from "@/lib/federalWithholdingEstimate";
 import {
-  Field, MoneyField, PreviewRow, SETUP_FREQUENCIES, SETUP_INCOME_TYPE_LABEL, setupFrequencyLabel, setupMoney, SourceSection,
+  Field, MoneyField, PreviewRow, SETUP_FREQUENCIES, SETUP_INCOME_TYPE_LABEL, setupFrequencyLabel, setupMoney, SetupSubsection, SourceSection,
 } from "./SetupFields";
 import { useStagedSetupYear } from "./useStagedSetupYear";
 
@@ -39,7 +37,7 @@ const shortDate = (iso: string) =>
   /^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Date(`${iso}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "no date yet";
 
 const METHODS: Array<{ value: PaycheckPlanMethod; label: string; detail: string }> = [
-  { value: "previous_paycheck", label: "Copy a previous paycheck", detail: "Start from a confirmed paycheck from this employer." },
+  { value: "previous_paycheck", label: "Copy a previous paycheck", detail: "Start from one of this employer's most recent recorded paychecks." },
   { value: "annual_compensation", label: "Annual pay", detail: "Enter pay for the year; it is spread over the year's pay dates." },
   { value: "gross_per_paycheck", label: "Pay each paycheck", detail: "Enter the gross amount of one paycheck." },
 ];
@@ -50,33 +48,13 @@ interface Props {
   onChange: (next: AnnualSetupDraft) => void;
 }
 
-/** Fields this company's own preferences show. Presentation only: hidden amounts stay in the draft. */
-function visibilityFor(source: SetupSource, company: SetupCompany | null, draft: AnnualSetupDraft) {
-  const newCompany = draft.newCompanies.find((c) => c.id === source.companyId);
-  const fallback = source.incomeType === "w2" ? "w2" : source.incomeType === "k1" ? "k1_partnership" : source.incomeType === "1099" ? "1099_schedule_c" : "other";
-  const filingType = normalizeFilingType((company?.companyType as string) ?? newCompany?.companyType ?? fallback);
-  // The same employer settings the paycheck form and the Planner follow.
-  const v = resolvePaycheckFieldVisibility({ filingType, advancedFieldVisibility: company?.advancedFieldVisibility ?? undefined });
-  return {
-    state: v.show("state_withholding"),
-    healthcare: v.show("healthcare_deduction"),
-    hsa: v.show("hsa_contribution"),
-    preTax: v.show("pre_tax_deductions"),
-    afterTax: v.show("after_tax_deductions"),
-    pension: v.show("mandatory_pension"),
-    employerDb: v.show("employer_db_pension"),
-    // The tax reserve is a planning input of this setup, not a company field preference.
-    reserve: true,
-  };
-}
-
 export function IncomeStep({ draft, companies, onChange }: Props) {
   const year = draft.targetYear;
   const companyById = useMemo(() => new Map(companies.map((c) => [c.id, c] as const)), [companies]);
   // Staged copy of the plan (saved schedules are never changed) and its year, priced once.
   const { staged, yearFor, incomeEntries } = useStagedSetupYear(draft, companies);
 
-  const shown = draft.sources.filter((s) => s.action !== "none");
+  const shown = draft.sources.filter((s) => s.action !== "none" && s.action !== "delete");
   if (shown.length === 0) {
     return <p className="glass-card rounded-xl p-4 text-sm text-muted-foreground">No recurring pay is planned for {year} yet. Go back to add an income source.</p>;
   }
@@ -127,7 +105,6 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
   const year = draft.targetYear;
   const isW2 = source.incomeType === "w2";
   const editable = source.action === "modify" || source.action === "new";
-  const show = visibilityFor(source, company, draft);
   const f = source.fields;
 
   // FSA a kind not set here follows the employer's own dated settings.
@@ -138,8 +115,10 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
     [stagedPaycheck, source, year, fsaDefaults],
   );
   const candidates = useMemo(
-    () => (isW2 && editable ? representativePaycheckCandidates(incomeEntries, source, year) : []),
-    [isW2, editable, incomeEntries, source.companyId, source.companyName, year],
+    () => (isW2 && editable
+      ? representativePaycheckCandidates(incomeEntries, source, year, { companyNames: [company?.name, company?.nickname] })
+      : []),
+    [isW2, editable, incomeEntries, source.companyId, source.companyName, source.representativeEntryId, company?.name, company?.nickname, year],
   );
   const [copyNotes, setCopyNotes] = useState<string[]>([]);
 
@@ -151,33 +130,37 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
           : "Continues unchanged";
   const summary = source.action === "end" ? undefined : `${setupMoney(paycheck.gross)} · ${setupFrequencyLabel(source.payFrequency)}`;
 
-  // A deduction shows when the company's field preferences show it or it was added here. Presentation only.
-  const groupShown = (b: SetupBenefitField) =>
-    b === "healthcare" ? show.healthcare : b === "hsa" ? show.hsa : b === "postTax" ? show.afterTax
-      : b === "pension" ? show.pension : b === "employerDb" ? show.employerDb : show.preTax;
-  const fieldShown = (b: SetupBenefitField) => groupShown(b) || (source.shownDeductions ?? []).includes(b);
-  const benefitAmount = (b: SetupBenefitField): number => {
-    if (b.startsWith("fsa_")) {
-      const k = b.slice(4) as FsaKind;
-      return source.fsa?.[k] != null ? Number(source.fsa[k]) || 0 : fsaDefaults?.[k] ?? 0;
-    }
-    return Number((f as any)[b]) || 0;
-  };
+  // Deductions follow the employer's saved field settings; unused ones stay out of the way until added. Presentation only.
+  const [editing, setEditing] = useState<SetupBenefitField[]>([]);
+  const fields = useMemo(
+    () => resolveSetupDeductionFields({
+      source, company, newCompanyType: draft.newCompanies.find((c) => c.id === source.companyId)?.companyType ?? null,
+      employerFsa: fsaDefaults, editing,
+    }),
+    [source, company, draft.newCompanies, fsaDefaults, editing],
+  );
+  const show = { state: fields.showState, reserve: true };
+  const fieldShown = fields.shown;
+  const benefitAmount = fields.amount;
+  /** A field being typed in stays open while its amount is cleared. */
+  const keep = (b: SetupBenefitField) => setEditing((prev) => (prev.includes(b) ? prev : [...prev, b]));
 
   // Amounts kept in the plan although this company's field preferences hide them.
   const hidden: string[] = [];
   if (editable) {
     if (isW2 && !show.state && f.state.amount > 0) hidden.push(`State withholding ${money2(f.state.amount)}`);
-    if (isW2) for (const b of SETUP_BENEFIT_FIELDS) if (b !== "employerDb" && !fieldShown(b) && benefitAmount(b) > 0) hidden.push(`${setupBenefitLabel(b)} ${money2(benefitAmount(b))}`);
+    if (isW2) for (const b of fields.hiddenWithAmount) hidden.push(`${setupBenefitLabel(b)} ${money2(benefitAmount(b))}`);
   }
-  const addable = SETUP_BENEFIT_FIELDS.filter((b) => !fieldShown(b));
+  const addable = fields.addable;
   const dvShown = fieldShown("dental") || fieldShown("vision");
+  const shownDeductions = SETUP_BENEFIT_FIELDS.filter((b) => fieldShown(b));
+  const deductionTotal = shownDeductions.filter((b) => b !== "employerDb").reduce((sum, b) => sum + benefitAmount(b), 0);
 
   /** Under one deduction: end it from a date (default January 1), or hide a field added here. Hiding keeps the amount. */
   const actions = (b: SetupBenefitField) => {
     const ended = (source.benefitChanges ?? []).some((c) => c.field === b && !(c.amount > 0));
     const canEnd = benefitAmount(b) > 0 && !ended;
-    const canHide = (source.shownDeductions ?? []).includes(b) && !groupShown(b);
+    const canHide = (source.shownDeductions ?? []).includes(b) && !(fields.enabled(b) && benefitAmount(b) > 0);
     if (!canEnd && !canHide) return null;
     return (
       <div className="flex flex-wrap gap-x-3 text-xs">
@@ -217,6 +200,8 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
             <PreviewRow label="Pay schedule" value={setupFrequencyLabel(source.payFrequency)} />
             <PreviewRow label={isW2 ? "Gross pay each paycheck" : "Income each period"} value={money2(paycheck.gross)} />
             {isW2 && <PreviewRow label="Federal withholding each paycheck" value={money2(paycheck.federal)} />}
+            {isW2 && <PreviewRow label="Your retirement contribution each paycheck" value={money2(paycheck.retirement)} />}
+            {isW2 && <PreviewRow label="Employer retirement contribution each paycheck" value={money2(paycheck.employerRetirement)} />}
             {isW2 && <PreviewRow label="Expected deposit each paycheck" value={money2(paycheck.net)} />}
             {!isW2 && <PreviewRow label="Planned expenses each period" value={money2(f.expensePerPeriod)} />}
             {!isW2 && <PreviewRow label="Tax reserve each period" value={money2(f.taxReserve)} />}
@@ -229,6 +214,11 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
 
       {editable && (
         <>
+          <SetupSubsection
+            testId="setup-section-paycheck" defaultOpen
+            title={isW2 ? "Paycheck details" : "Payment details"}
+            summary={`${money2(paycheck.gross)} · ${setupFrequencyLabel(source.payFrequency)} · from ${shortDate(source.effectiveDate)}`}
+          >
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label={source.action === "new" ? "First pay date" : "Change starts on"}>
               <DateField value={source.effectiveDate} defaultMonth={`${year}-01-01`} onChange={(v) => onSource({ effectiveDate: v })} />
@@ -246,7 +236,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
             )}
           </div>
 
-          {isW2 ? (
+          {isW2 && (
             <>
               <div className="space-y-3">
                 <p className="text-xs font-medium text-muted-foreground">How to set up this paycheck</p>
@@ -268,7 +258,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                   <Field
                     label="Paycheck to copy"
                     className="sm:col-span-2"
-                    hint={candidates.length === 0 ? "No confirmed paychecks from this employer yet. Choose another way above." : copyNotes.length ? copyNotes.join(" ") : undefined}
+                    hint={candidates.length === 0 ? "No recorded paychecks from this employer yet. Choose another way above." : copyNotes.length ? copyNotes.join(" ") : undefined}
                   >
                     <Select
                       value={source.representativeEntryId ?? ""}
@@ -309,8 +299,35 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                 )}
               </div>
 
-              <div className="space-y-3">
-                <p className="text-xs font-medium text-muted-foreground">Withholding</p>
+            </>
+          )}
+          {!isW2 && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <MoneyField
+                label={source.incomeType === "k1" ? "Taxable income each period" : "Income each period"}
+                testId="setup-gross-per-paycheck"
+                value={source.grossPerPaycheck}
+                onChange={(v) => onSource({ grossPerPaycheck: v, method: "gross_per_paycheck", grossProvenance: "entered" })}
+              />
+              {(source.incomeType === "1099" || source.incomeType === "k1") && (
+                <MoneyField label="Business expenses each period" value={f.expensePerPeriod} onChange={(v) => setField({ expensePerPeriod: v })} />
+              )}
+              {show.reserve && (
+                <MoneyField label="Set aside for tax each period" value={f.taxReserve} onChange={(v) => setField({ taxReserve: v })} hint="Cash you plan to hold back. It is not a tax payment." />
+              )}
+              {source.incomeType === "k1" && (
+                <MoneyField label="Cash distributed each period" value={f.distributionPerPeriod} onChange={(v) => setField({ distributionPerPeriod: v })} hint="Used for available cash only. Tax is calculated on the taxable income. Leave empty when they are the same." />
+              )}
+            </div>
+          )}
+          </SetupSubsection>
+
+          {isW2 && (
+            <>
+              <SetupSubsection
+                testId="setup-section-withholding" title="Withholding"
+                summary={`Federal ${money2(paycheck.federal)}${f.federal.mode === "auto" ? " (estimate)" : ""}${paycheck.state > 0 ? ` · State ${money2(paycheck.state)}` : ""}`}
+              >
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Field label="Federal income tax">
                     <Select
@@ -362,14 +379,19 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                     <MoneyField label="State withholding each paycheck" value={f.state.amount} onChange={(v) => setField({ state: { mode: "entered", amount: v } })} />
                   )}
                 </div>
-              </div>
+              </SetupSubsection>
 
-              <div className="space-y-3">
-                <p className="text-xs font-medium text-muted-foreground">Benefits and deductions each paycheck</p>
+              <SetupSubsection
+                testId="setup-section-deductions" title="Benefits and deductions each paycheck"
+                summary={shownDeductions.length ? `${shownDeductions.length} shown · ${money2(deductionTotal)}` : "None"}
+              >
+                {shownDeductions.length === 0 && (
+                  <p className="text-xs text-muted-foreground">No payroll deductions are used at this employer. Add one below if that changes in {year}.</p>
+                )}
                 <div className="grid gap-4 sm:grid-cols-2">
                   {fieldShown("healthcare") && (
                     <div className="space-y-2">
-                      <MoneyField label="Health premium" value={f.healthcare} onChange={(v) => setField({ healthcare: v })} />
+                      <MoneyField label="Health premium" value={f.healthcare} onChange={(v) => { keep("healthcare"); setField({ healthcare: v }); }} />
                       <div className="flex items-center gap-2">
                         <Switch id={`${source.key}-hc-pretax`} checked={source.healthcarePretax} onCheckedChange={(c) => onSource({ healthcarePretax: c })} />
                         <Label htmlFor={`${source.key}-hc-pretax`} className="text-xs font-normal text-muted-foreground">Taken before tax</Label>
@@ -379,19 +401,19 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                   )}
                   {fieldShown("hsa") && (
                     <div className="space-y-2">
-                      <MoneyField label="HSA contribution" value={f.hsa} onChange={(v) => setField({ hsa: v })} />
+                      <MoneyField label="HSA contribution" value={f.hsa} onChange={(v) => { keep("hsa"); setField({ hsa: v }); }} />
                       {actions("hsa")}
                     </div>
                   )}
                   {fieldShown("dental") && (
                     <div className="space-y-2">
-                      <MoneyField label="Dental" value={f.dental} onChange={(v) => setField({ dental: v })} />
+                      <MoneyField label="Dental" value={f.dental} onChange={(v) => { keep("dental"); setField({ dental: v }); }} />
                       {actions("dental")}
                     </div>
                   )}
                   {fieldShown("vision") && (
                     <div className="space-y-2">
-                      <MoneyField label="Vision" value={f.vision} onChange={(v) => setField({ vision: v })} />
+                      <MoneyField label="Vision" value={f.vision} onChange={(v) => { keep("vision"); setField({ vision: v }); }} />
                       {actions("vision")}
                     </div>
                   )}
@@ -409,7 +431,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                         <MoneyField
                           label={FSA_LABELS[k]}
                           value={value}
-                          onChange={(v) => onSource((s) => setSetupFsa(s, k, v))}
+                          onChange={(v) => { keep(`fsa_${k}`); onSource((s) => setSetupFsa(s, k, v)); }}
                           hint={!explicit && value > 0 ? "From this employer's FSA settings." : undefined}
                         />
                         {actions(`fsa_${k}`)}
@@ -418,13 +440,13 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                   })}
                   {fieldShown("otherPreTax") && (
                     <div className="space-y-2">
-                      <MoneyField label="Other pre-tax deductions" value={f.otherPreTax} onChange={(v) => setField({ otherPreTax: v })} />
+                      <MoneyField label="Other pre-tax deductions" value={f.otherPreTax} onChange={(v) => { keep("otherPreTax"); setField({ otherPreTax: v }); }} />
                       {actions("otherPreTax")}
                     </div>
                   )}
                   {fieldShown("postTax") && (
                     <div className="space-y-2">
-                      <MoneyField label="After-tax deductions" value={f.postTax} onChange={(v) => setField({ postTax: v })} />
+                      <MoneyField label="After-tax deductions" value={f.postTax} onChange={(v) => { keep("postTax"); setField({ postTax: v }); }} />
                       {actions("postTax")}
                     </div>
                   )}
@@ -432,7 +454,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                     <div className="space-y-2">
                       <MoneyField
                         label="After-tax pension contribution" testId="setup-mandatory-pension" value={f.pension}
-                        onChange={(v) => setField({ pension: v })}
+                        onChange={(v) => { keep("pension"); setField({ pension: v }); }}
                         hint="A required pension contribution taken after tax. It lowers your deposit, not your taxable wages, and is not a retirement account contribution."
                       />
                       {actions("pension")}
@@ -442,7 +464,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                     <div className="space-y-2">
                       <MoneyField
                         label="Employer pension funding" testId="setup-employer-db-pension" value={f.employerDb}
-                        onChange={(v) => setField({ employerDb: v })}
+                        onChange={(v) => { keep("employerDb"); setField({ employerDb: v }); }}
                         hint="Paid by your employer into a pension. For your records only: it is not deducted from your pay."
                       />
                       {actions("employerDb")}
@@ -466,28 +488,15 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                     Retirement stays at {money2(f.retirement)} from you and {money2(f.employerRetirement)} from your employer each paycheck. It is reviewed on the next page.
                   </p>
                 )}
-              </div>
+              </SetupSubsection>
 
-              <BenefitChanges source={source} year={year} onSource={onSource} />
+              <SetupSubsection
+                testId="setup-section-benefit-changes" title={`Benefit changes during ${year}`}
+                summary={(source.benefitChanges ?? []).length ? `${(source.benefitChanges ?? []).length} planned` : "None"}
+              >
+                <BenefitChanges source={source} year={year} onSource={onSource} />
+              </SetupSubsection>
             </>
-          ) : (
-            <div className="grid gap-4 sm:grid-cols-2">
-              <MoneyField
-                label={source.incomeType === "k1" ? "Taxable income each period" : "Income each period"}
-                testId="setup-gross-per-paycheck"
-                value={source.grossPerPaycheck}
-                onChange={(v) => onSource({ grossPerPaycheck: v, method: "gross_per_paycheck", grossProvenance: "entered" })}
-              />
-              {(source.incomeType === "1099" || source.incomeType === "k1") && (
-                <MoneyField label="Business expenses each period" value={f.expensePerPeriod} onChange={(v) => setField({ expensePerPeriod: v })} />
-              )}
-              {show.reserve && (
-                <MoneyField label="Set aside for tax each period" value={f.taxReserve} onChange={(v) => setField({ taxReserve: v })} hint="Cash you plan to hold back. It is not a tax payment." />
-              )}
-              {source.incomeType === "k1" && (
-                <MoneyField label="Cash distributed each period" value={f.distributionPerPeriod} onChange={(v) => setField({ distributionPerPeriod: v })} hint="Used for available cash only. Tax is calculated on the taxable income. Leave empty when they are the same." />
-              )}
-            </div>
           )}
 
           {hidden.length > 0 && (
@@ -504,7 +513,9 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                 {isW2 && <PreviewRow label="Federal withholding" value={money2(paycheck.federal)} />}
                 {isW2 && paycheck.state > 0 && <PreviewRow label="State withholding" value={money2(paycheck.state)} />}
                 {isW2 && <PreviewRow label="Social Security and Medicare" value={money2(paycheck.socialSecurity + paycheck.medicare)} />}
-                {isW2 && <PreviewRow label="Retirement and benefits" value={money2(paycheck.retirement + paycheck.healthcare + paycheck.hsa + paycheck.preTaxTotal + paycheck.postTax + paycheck.pension)} />}
+                {isW2 && <PreviewRow label="Your retirement contribution" value={money2(paycheck.retirement)} />}
+                {isW2 && <PreviewRow label="Employer retirement contribution (not deducted)" value={money2(paycheck.employerRetirement)} />}
+                {isW2 && <PreviewRow label="Benefits and deductions" value={money2(paycheck.healthcare + paycheck.hsa + paycheck.preTaxTotal + paycheck.postTax + paycheck.pension)} />}
                 {isW2 && paycheck.employerDb > 0 && <PreviewRow label="Employer pension funding (not deducted)" value={money2(paycheck.employerDb)} />}
                 {isW2 && <PreviewRow label="Expected deposit" value={money2(paycheck.net)} strong />}
                 {!isW2 && <PreviewRow label="Planned expenses" value={money2(f.expensePerPeriod)} />}
@@ -521,6 +532,8 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                       <PreviewRow label="Gross pay" value={setupMoney(yearTotals.grossCompensation)} />
                       <PreviewRow label="Federal withholding" value={setupMoney(yearTotals.federalWithholding)} />
                       <PreviewRow label="Social Security and Medicare" value={setupMoney(yearTotals.socialSecurity + yearTotals.medicare)} />
+                      <PreviewRow label="Your retirement contributions" value={setupMoney(yearTotals.employeeRetirement)} />
+                      <PreviewRow label="Employer retirement contributions" value={setupMoney(yearTotals.employerRetirement)} />
                       <PreviewRow label="Expected deposits" value={setupMoney(yearTotals.expectedDeposits)} strong />
                     </>
                   ) : (
@@ -558,7 +571,6 @@ function BenefitChanges({ source, year, onSource }: {
   return (
     <div className="space-y-3">
       <div>
-        <p className="text-xs font-medium text-muted-foreground">Benefits that start or stop during {year}</p>
         <p className="text-xs text-muted-foreground">Paychecks before the date keep the earlier amount. Enter 0 to end a benefit. A date before the first paycheck applies from that first paycheck.</p>
       </div>
       {changes.map((c) => (

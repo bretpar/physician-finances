@@ -44,8 +44,12 @@ export const ANNUAL_SETUP_STEPS = [
   "Annual Financial Plan",
 ] as const;
 
-/** none = a saved company with no recurring schedule yet. */
-export type SetupAction = "unchanged" | "modify" | "end" | "new" | "none";
+/**
+ * none = a saved company with no recurring schedule yet.
+ * delete = that company is removed once the plan is approved (never before):
+ * deleted when it has no records, otherwise kept in history and closed.
+ */
+export type SetupAction = "unchanged" | "modify" | "end" | "new" | "none" | "delete";
 export type SetupTaxpayer = "primary" | "spouse";
 export type SetupIncomeType = "w2" | "1099" | "k1" | "other";
 
@@ -142,6 +146,11 @@ export interface SetupSource {
    * absent = the dollar amount in `fields.retirement`.
    */
   retirementPercent?: number | null;
+  /**
+   * Retirement funding methods of the paycheck this source was copied from.
+   * They win over the saved schedule's own, part by part, when the plan is staged.
+   */
+  retirementFunding?: RetirementFunding;
 }
 
 export interface SetupNewCompany { id: string; name: string; companyType: FilingType; employeeRole: SetupTaxpayer }
@@ -391,6 +400,8 @@ export function prefillAnnualSetupDraft(input: {
   taxSettings?: SetupTaxSettings | null;
   /** The app's own estimate of the year before the target year, offered as an estimated prior-year figure. */
   priorYearEstimate?: { tax: number | null; agi: number | null } | null;
+  /** Companies closed on January 1 of the target year: listed only when a schedule still pays. */
+  closedCompanyIds?: ReadonlySet<string> | null;
 }): AnnualSetupDraft {
   const ts = input.taxSettings ?? {};
   // Employer elections are read as they stand in the target year.
@@ -406,7 +417,7 @@ export function prefillAnnualSetupDraft(input: {
   }
   // Saved employers and businesses with no recurring schedule are listed too, so nothing is retyped.
   for (const c of yearCompanies) {
-    if (withSchedule.has(c.id)) continue;
+    if (withSchedule.has(c.id) || input.closedCompanyIds?.has(c.id)) continue;
     sources.push({ ...newSetupSource({ targetYear: input.targetYear, company: c, filingStatus: ts.filingStatus }), key: `company:${c.id}`, action: "none" });
   }
   const saved = ts.priorYearTaxInputs?.[String(input.targetYear)];
@@ -476,48 +487,66 @@ export function normalizeAnnualSetupDraft(raw: unknown, fallback: AnnualSetupDra
 export function reconcileDraftWithSchedules(draft: AnnualSetupDraft, fresh: AnnualSetupDraft): AnnualSetupDraft {
   const known = new Set(draft.sources.map((s) => s.streamId).filter(Boolean) as string[]);
   const freshStreamIds = new Set(fresh.sources.map((s) => s.streamId).filter(Boolean) as string[]);
-  const kept = draft.sources.filter((s) => !s.streamId || freshStreamIds.has(s.streamId));
+  const freshCompanyIds = new Set(fresh.sources.map((s) => s.companyId).filter(Boolean) as string[]);
+  // A saved-company placeholder whose company is gone (deleted, or closed for the year) has nothing left to plan.
+  const placeholderGone = (s: SetupSource) => !s.streamId && s.key.startsWith("company:") && !!s.companyId && !freshCompanyIds.has(s.companyId);
+  const kept = draft.sources.filter((s) => (s.streamId ? freshStreamIds.has(s.streamId) : !placeholderGone(s)));
   const companiesCovered = new Set(kept.map((s) => s.companyId).filter(Boolean) as string[]);
   const added = fresh.sources.filter((s) => (s.streamId ? !known.has(s.streamId) : !!s.companyId && !companiesCovered.has(s.companyId)));
   // A placeholder for a company that now has a schedule is no longer needed.
   const scheduled = new Set([...kept, ...added].filter((s) => s.streamId).map((s) => s.companyId));
-  return { ...draft, sources: [...kept, ...added].filter((s) => s.action !== "none" || !scheduled.has(s.companyId)) };
+  return { ...draft, sources: [...kept, ...added].filter((s) => (s.action !== "none" && s.action !== "delete") || !scheduled.has(s.companyId)) };
 }
 
 /* ─────────────────── Representative paychecks ─────────────────── */
 
 export interface RepresentativeCandidate { entry: ConfirmedPaycheckRow & { id: string }; reason: string | null }
 
+/** How many recent paychecks "Copy a previous paycheck" offers. */
+export const REPRESENTATIVE_PAYCHECK_LIMIT = 12;
+
+const NOT_COUNTED_STATUS = new Set(["merged", "deleted", "unlinked"]);
+
 /**
- * Confirmed paychecks from one employer that can serve as the template,
- * newest first. Left out: unconfirmed bank imports, bonuses, and paychecks
- * far from this employer's usual pay. `planFromPreviousPaycheck` separately
- * restores amounts that were only low because an annual limit was reached
- * (typical of December).
+ * The most recent recorded paychecks of one employer that can serve as the
+ * template, newest first. They are the ledger rows as they stand now, so a
+ * Planner paycheck that was recorded and later corrected shows its corrected
+ * amounts. January of the plan year counts once it is recorded; a pay change
+ * during the year does not push the newer paychecks out.
+ * Left out: Planner estimates still awaiting review, planned (not received)
+ * rows, bank imports without payroll detail, bonuses and catch-up entries.
+ * `planFromPreviousPaycheck` separately restores amounts that were only low
+ * because an annual limit was reached (typical of December).
  */
 export function representativePaycheckCandidates(
   entries: ReadonlyArray<Record<string, any>>,
-  source: Pick<SetupSource, "companyId" | "companyName">,
-  beforeYear: number,
+  source: Pick<SetupSource, "companyId" | "companyName"> & { representativeEntryId?: string | null },
+  /** Kept for callers; the list is no longer cut at the start of this year. */
+  _targetYear?: number,
+  options: { today?: string; companyNames?: ReadonlyArray<string | null | undefined>; limit?: number } = {},
 ): RepresentativeCandidate[] {
-  const name = source.companyName.trim().toLowerCase();
+  const today = options.today ?? getTodayLocalDateString();
+  const names = new Set([source.companyName, ...(options.companyNames ?? [])].map((v) => String(v ?? "").trim().toLowerCase()).filter(Boolean));
+  const nameMatches = (e: Record<string, any>) => names.has(String(e.company || "").trim().toLowerCase());
   const own = entries.filter((e) => {
-    if (!isDate(e.income_date) || e.income_date >= `${beforeYear}-01-01`) return false;
-    if (source.companyId ? e.source_id !== source.companyId && !(e.source_id == null && String(e.company || "").trim().toLowerCase() === name) : String(e.company || "").trim().toLowerCase() !== name) return false;
+    if (!isDate(e.income_date) || e.income_date > today) return false;
+    if (source.companyId ? e.source_id !== source.companyId && !(e.source_id == null && nameMatches(e)) : !nameMatches(e)) return false;
     if (e.source_bucket === "business" || e.is_actual === false) return false;
+    if (NOT_COUNTED_STATUS.has(String(e.status ?? "").toLowerCase())) return false;
     if (/\(bonus\)|\bbonus\b/i.test(`${e.name ?? ""} ${e.notes ?? ""}`) || e.entry_kind === "ytd_catchup") return false;
     return isRepresentativePaycheck(e as ConfirmedPaycheckRow);
   });
-  if (own.length === 0) return [];
-  const sorted = own.map((e) => pos(e.paycheck_amount)).sort((a, b) => a - b);
-  const median = sorted[Math.floor(sorted.length / 2)];
-  return own
-    .filter((e) => median <= 0 || (pos(e.paycheck_amount) <= median * 1.5 && pos(e.paycheck_amount) >= median * 0.5))
-    .sort((a, b) => String(b.income_date).localeCompare(String(a.income_date)))
-    .map((e) => ({
-      entry: e as ConfirmedPaycheckRow & { id: string },
-      reason: String(e.income_date).slice(5, 7) === "12" ? "December paycheck: amounts reduced by an annual limit are restored." : null,
-    }));
+  const newestFirst = [...own].sort((a, b) =>
+    String(b.income_date).localeCompare(String(a.income_date)) || String(b.updated_at ?? "").localeCompare(String(a.updated_at ?? "")));
+  const limit = Math.max(1, options.limit ?? REPRESENTATIVE_PAYCHECK_LIMIT);
+  const recent = newestFirst.slice(0, limit);
+  // A reopened draft keeps showing the paycheck it was copied from, however old.
+  const chosen = source.representativeEntryId ? newestFirst.find((e) => e.id === source.representativeEntryId) : undefined;
+  if (chosen && !recent.includes(chosen)) recent.push(chosen);
+  return recent.map((e) => ({
+    entry: e as ConfirmedPaycheckRow & { id: string },
+    reason: String(e.income_date).slice(5, 7) === "12" ? "December paycheck: amounts reduced by an annual limit are restored." : null,
+  }));
 }
 
 /** Fill a source from a confirmed paycheck (method 1). Returns null when the paycheck cannot be used. */
@@ -545,11 +574,15 @@ export function applyRepresentativePaycheck(
       ...(replacesFsa ? { fsa: paycheckFsa } : {}),
       method: "previous_paycheck",
       representativeEntryId: paycheck.id,
+      // The paycheck's own funding methods (how each contribution reaches the plan); none = the schedule's or company's.
+      retirementFunding: readRetirementFunding(String((paycheck as any).notes ?? "")),
       grossPerPaycheck: plan.grossPerPaycheck,
       grossProvenance: "confirmed",
       fields: {
         ...source.fields,
-        federal: { mode: "copied", amount: pos(f.federal_withholding?.amount) },
+        // The withholding method is kept: an estimate from Form W-4 stays an estimate (priced with the plan
+        // year's tables) and keeps the paycheck's amount only as its fallback; a fixed amount takes the paycheck's.
+        federal: { mode: source.fields.federal.mode === "auto" ? "auto" : "copied", amount: pos(f.federal_withholding?.amount) },
         state: { mode: "copied", amount: pos(f.state_withholding?.amount) },
         retirement: pos(f.retirement_401k?.amount),
         employerRetirement: pos(f.employer_retirement_contribution?.amount),
@@ -566,6 +599,7 @@ export function applyRepresentativePaycheck(
       pension415: detail.pension415,
       // The copied paycheck's own plan labels; none means all of it is traditional.
       retirementKinds: { ...(detail.ret ?? {}) },
+      ...(Object.keys(detail.ret ?? {}).length ? { retirementConfirmed: true } : {}),
     },
   };
 }
@@ -873,7 +907,8 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
     const existing = src.streamId ? streamById.get(src.streamId) : undefined;
     streamIdBySource[src.key] = existing?.id ?? null;
     streamIdsBySource[src.key] = existing ? [existing.id] : [];
-    if (src.action === "none") continue;
+    // Nothing is planned; a company marked for removal is removed only after approval, outside the plan.
+    if (src.action === "none" || src.action === "delete") continue;
     const label = src.companyName || "This income";
 
     if (src.action === "unchanged") {
@@ -922,7 +957,9 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
     }
     const fsaAt = (date: string) => setupEmployerFsa(src, companyById.get(sourceId!), date);
     const baseNotes = stripPayrollDetail(existing?.notes ?? "");
-    const baseFund = readRetirementFunding(existing?.notes);
+    // The copied paycheck's funding methods win part by part; otherwise the saved schedule's carry on.
+    const mergedFund = { ...(readRetirementFunding(existing?.notes) ?? {}), ...(src.retirementFunding ?? {}) };
+    const baseFund = mergedFund.ee || mergedFund.er ? mergedFund : undefined;
     const p = resolveSetupPaycheck(src, year, startDate, fsaAt(startDate));
     paychecks[src.key] = p;
     if (p.gross <= 0) issues.push({ sourceKey: src.key, level: "blocking", message: `${label}: enter the pay for each paycheck or for the year.` });
@@ -1092,6 +1129,8 @@ export function rebaseDraftAfterActivation(draft: AnnualSetupDraft, staged: Stag
     newCompanies: [],
     deferralAdjustments: [],
     sources: draft.sources.map((s) => {
+      // The removal runs right after approval; whatever is left of the company has nothing planned.
+      if (s.action === "delete") return { ...s, action: "none" as const };
       if (s.action !== "modify" && s.action !== "new") return s;
       const applied = staged.streamIdBySource[s.key];
       if (!applied || !staged.paychecks[s.key]) return s;

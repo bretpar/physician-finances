@@ -33,6 +33,10 @@ function actionText(action: SetupAction, year: number): { label: string; detail:
     case "modify": return { label: `Change for ${year}`, detail: "Pay, schedule or deductions change from a date you choose. Earlier paychecks keep today's amounts." };
     case "end": return { label: "End this income", detail: "No paychecks are planned after the last pay date. Its history stays." };
     case "new": return { label: `Plan recurring pay for ${year}`, detail: "Set up its paychecks on the next page." };
+    case "delete": return {
+      label: "Delete Company",
+      detail: `Removed only when you approve this plan. A company with past records is not erased: its history stays and it is closed from ${longDate(`${year}-01-01`)}.`,
+    };
     default: return { label: "No recurring pay planned", detail: "The company stays saved with nothing planned." };
   }
 }
@@ -42,6 +46,7 @@ function summaryFor(s: SetupSource, year: number): string {
   if (s.action === "end") return `Ending ${longDate(s.effectiveDate)}`;
   if (s.action === "new") return `New · starts ${longDate(s.effectiveDate)}`;
   if (s.action === "unchanged") return `Continues in ${year}`;
+  if (s.action === "delete") return "Delete when approved";
   return "Nothing planned";
 }
 

@@ -5,13 +5,14 @@
  * plan only by `stageAnnualSetup`.
  */
 import {
-  newSetupId, newSetupSource, resolveSetupPaycheck, resolveSetupRetirement, withSetupRetirementTotal,
+  newSetupId, newSetupSource, resolveSetupPaycheck, resolveSetupRetirement, SETUP_BENEFIT_FIELDS, withSetupRetirementTotal,
   type AnnualSetupDraft, type SetupAction, type SetupBenefitChange, type SetupBenefitField,
   type SetupCompany, type SetupForecastIncome, type SetupOneTimeEvent, type SetupSource, type SetupTaxpayer, type SetupTaxProfile,
 } from "./annualSetup";
 import type { RetirementKind } from "./payrollDetail";
-import type { FilingType } from "./filingTypes";
+import { normalizeFilingType, type FilingType } from "./filingTypes";
 import type { FsaKind } from "./fsaDeductions";
+import { resolvePaycheckFieldVisibility } from "./paycheckFieldVisibility";
 import type { PaycheckPlanMethod } from "./paycheckPlanMethods";
 
 /** A saved company carried into the draft with no recurring schedule of its own. */
@@ -22,7 +23,48 @@ export const isAddedSource = (s: SetupSource) => !s.streamId && !isCompanyPlaceh
 /** What the user may choose for a source on page 1. */
 export function allowedSetupActions(s: SetupSource): SetupAction[] {
   if (s.streamId) return ["unchanged", "modify", "end"];
-  return isCompanyPlaceholder(s) ? ["none", "new"] : ["new"];
+  return isCompanyPlaceholder(s) ? ["none", "new", "delete"] : ["new"];
+}
+
+/* ───────── Page 1: removing a saved company (applied only after approval) ───────── */
+
+export interface SetupCompanyRemoval { companyId: string; companyName: string; closeOn: string }
+
+/**
+ * Saved companies the plan removes. Nothing here changes anything: the list
+ * is carried out only after the plan is approved. `closeOn` is the first day
+ * a company with records is inactive: January 1 of the plan year, or today
+ * once that year has begun, so the year before the plan is never touched.
+ */
+export function setupCompanyRemovals(draft: AnnualSetupDraft, today: string): SetupCompanyRemoval[] {
+  const yearStart = `${draft.targetYear}-01-01`;
+  const closeOn = today > yearStart ? today : yearStart;
+  const planned = new Set(draft.sources.filter((s) => s.action !== "delete" && s.action !== "none").map((s) => s.companyId));
+  const seen = new Set<string>();
+  const out: SetupCompanyRemoval[] = [];
+  for (const s of draft.sources) {
+    if (s.action !== "delete" || !isCompanyPlaceholder(s) || !s.companyId) continue;
+    // Income planned for the same company elsewhere in this plan keeps the company.
+    if (planned.has(s.companyId) || seen.has(s.companyId)) continue;
+    seen.add(s.companyId);
+    out.push({ companyId: s.companyId, companyName: s.companyName, closeOn });
+  }
+  return out;
+}
+
+export type CompanyRemovalOutcome = "delete" | "close" | "keep";
+
+/**
+ * How one removal is carried out. A company with no records at all is
+ * deleted. One with records is never deleted: it is closed from `closeOn`
+ * (reversible, history and tax calculations keep reading it) where the
+ * account can close companies, and otherwise kept with nothing planned.
+ * Unknown record state counts as having records.
+ */
+export function companyRemovalOutcome(input: { hasRecords: boolean | null; alreadyClosed: boolean; canClose: boolean }): CompanyRemovalOutcome {
+  if (input.hasRecords === false) return "delete";
+  if (input.alreadyClosed) return "keep";
+  return input.canClose ? "close" : "keep";
 }
 
 export function updateSetupSource(
@@ -125,6 +167,71 @@ export function endSetupDeduction(source: SetupSource, field: SetupBenefitField,
   return addSetupBenefitChange({ ...source, benefitChanges: others }, { field, effectiveDate: date, amount: 0 });
 }
 
+/* ───────── Page 2: which payroll deductions a company's paycheck entry shows ───────── */
+
+export interface SetupDeductionFields {
+  /** State withholding follows the employer's own setting. */
+  showState: boolean;
+  /** The employer's saved field settings allow this deduction (FSA: the employer's FSA settings). */
+  enabled: (field: SetupBenefitField) => boolean;
+  /** Amount each paycheck in the plan (FSA: explicit, else the employer's dated setting). */
+  amount: (field: SetupBenefitField) => number;
+  /** Shown in paycheck entry. */
+  shown: (field: SetupBenefitField) => boolean;
+  /** Offered under "Add payroll deduction". */
+  addable: SetupBenefitField[];
+  /** Deductions still taken in the plan although the employer's settings hide them. */
+  hiddenWithAmount: SetupBenefitField[];
+}
+
+/**
+ * A deduction is shown when the employer's saved settings show it AND this
+ * plan uses it (an amount, a dated change, or the field is being edited), or
+ * when it was added here with "Add payroll deduction". Presentation only: an
+ * amount in a hidden field stays in the plan and keeps its tax treatment.
+ */
+export function resolveSetupDeductionFields(input: {
+  source: SetupSource;
+  company?: Pick<SetupCompany, "companyType" | "advancedFieldVisibility"> | null;
+  /** Type of a company that exists only in the draft. */
+  newCompanyType?: FilingType | string | null;
+  /** The employer's own FSA amounts for the pay date (kinds the plan does not set). */
+  employerFsa?: Partial<Record<FsaKind, number>> | null;
+  /** Fields being edited now: they stay open while an amount is cleared. */
+  editing?: ReadonlyArray<SetupBenefitField>;
+}): SetupDeductionFields {
+  const { source, company } = input;
+  const fallback = source.incomeType === "w2" ? "w2" : source.incomeType === "k1" ? "k1_partnership" : source.incomeType === "1099" ? "1099_schedule_c" : "other";
+  const filingType = normalizeFilingType(((company?.companyType as string) ?? input.newCompanyType ?? fallback) as any);
+  // The same employer settings the paycheck form and the Planner follow.
+  const v = resolvePaycheckFieldVisibility({ filingType, advancedFieldVisibility: company?.advancedFieldVisibility ?? undefined });
+  const enabled = (b: SetupBenefitField): boolean => {
+    if (b.startsWith("fsa_")) return v.fsaKinds.includes(b.slice(4) as FsaKind);
+    return v.show(
+      b === "healthcare" ? "healthcare_deduction" : b === "hsa" ? "hsa_contribution" : b === "postTax" ? "after_tax_deductions"
+        : b === "pension" ? "mandatory_pension" : b === "employerDb" ? "employer_db_pension" : "pre_tax_deductions",
+    );
+  };
+  const amount = (b: SetupBenefitField): number => {
+    if (b.startsWith("fsa_")) {
+      const k = b.slice(4) as FsaKind;
+      return source.fsa?.[k] != null ? Math.max(0, Number(source.fsa[k]) || 0) : Math.max(0, Number(input.employerFsa?.[k]) || 0);
+    }
+    return Math.max(0, Number((source.fields as any)[b]) || 0);
+  };
+  const added = source.shownDeductions ?? [];
+  const used = (b: SetupBenefitField) =>
+    amount(b) > 0 || (source.benefitChanges ?? []).some((c) => c.field === b) || (input.editing ?? []).includes(b);
+  const shown = (b: SetupBenefitField) => (enabled(b) && used(b)) || added.includes(b);
+  return {
+    showState: v.show("state_withholding"),
+    enabled, amount, shown,
+    addable: SETUP_BENEFIT_FIELDS.filter((b) => !shown(b)),
+    // Employer pension funding is informational, never a deduction.
+    hiddenWithAmount: SETUP_BENEFIT_FIELDS.filter((b) => b !== "employerDb" && !shown(b) && amount(b) > 0),
+  };
+}
+
 export function removeSetupBenefitChange(source: SetupSource, id: string): SetupSource {
   return { ...source, benefitChanges: (source.benefitChanges ?? []).filter((c) => c.id !== id) };
 }
@@ -201,7 +308,7 @@ export function removeSetupRetirementKind(source: SetupSource, kind: RetirementK
  */
 export function applySetupDeferralAdjustment(draft: AnnualSetupDraft, sourceKey: string, effectiveDate: string, perPaycheck: number): AnnualSetupDraft {
   const source = draft.sources.find((s) => s.key === sourceKey);
-  if (!source || source.action === "none" || source.action === "end") return draft;
+  if (!source || source.action === "none" || source.action === "delete" || source.action === "end") return draft;
   const next = source.action === "unchanged" ? setSetupSourceAction(draft, sourceKey, "modify") : draft;
   return {
     ...next,

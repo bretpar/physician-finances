@@ -14,6 +14,9 @@ import { useCompanies } from "@/contexts/CompanyContext";
 import { useProjectedBonuses, useProjectedStreams } from "@/hooks/useProjectedIncome";
 import { useTaxSettings } from "@/hooks/useTaxSettings";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
+import { useAccountRole } from "@/hooks/useAccountRole";
+import { isDeveloper } from "@/lib/roles";
+import { closedCompanyIdsOn } from "@/lib/companyClosure";
 import { useAnnualSetupRecords, useApproveAnnualSetup, usePrepareAnnualSetupApproval, useSaveAnnualSetupDraft } from "@/hooks/useAnnualSetup";
 import { plannerApprovalAllowed, plannerApprovalTitle, stableJson, type ApprovalPreparation } from "@/lib/annualSetupApproval";
 import {
@@ -69,7 +72,8 @@ export default function AnnualSetup() {
   const thisYear = Number(today.slice(0, 4));
 
   const { available, records, isLoading: recordsLoading } = useAnnualSetupRecords();
-  const { companies, reload: reloadCompanies } = useCompanies();
+  const { companies, reload: reloadCompanies, closurePeriods } = useCompanies();
+  const { resolvedRole } = useAccountRole();
   const { data: savedBonuses } = useProjectedBonuses();
   const { data: streams, isLoading: streamsLoading } = useProjectedStreams();
   const { data: taxSettings, isLoading: settingsLoading } = useTaxSettings();
@@ -77,7 +81,8 @@ export default function AnnualSetup() {
   const plannerAccess = accessStatus("pageIncomePlanner");
   const save = useSaveAnnualSetupDraft();
   const prepareApproval = usePrepareAnnualSetupApproval();
-  const approvePlan = useApproveAnnualSetup({ reloadCompanies });
+  // Closing a company is offered to the same accounts as in Settings.
+  const approvePlan = useApproveAnnualSetup({ reloadCompanies, canCloseCompanies: isDeveloper(resolvedRole) });
   // The plan as page 5 shows it; approval sends exactly this.
   const [planContext, setPlanContext] = useState<PlanApprovalContext | null>(null);
   const onApprovalContext = useCallback((context: PlanApprovalContext | null) => setPlanContext(context), []);
@@ -97,6 +102,7 @@ export default function AnnualSetup() {
       targetYear,
       streams: streams ?? [],
       companies: (companies ?? []) as any,
+      closedCompanyIds: closedCompanyIdsOn(closurePeriods ?? [], `${targetYear}-01-01`),
       taxSettings: {
         filingStatus: ts.filingStatus,
         qualifyingChildrenCount: ts.qualifyingChildrenCount,
@@ -110,7 +116,7 @@ export default function AnnualSetup() {
     const saved = record?.draft_inputs;
     if (!saved || !Array.isArray((saved as any).sources)) return fresh;
     return reconcileDraftWithSchedules(normalizeAnnualSetupDraft(saved, fresh), fresh);
-  }, [targetYear, streams, companies, taxSettings, record]);
+  }, [targetYear, streams, companies, taxSettings, record, closurePeriods]);
 
   // Edits live in the draft only; saved companies, schedules and paychecks are never written here.
   const [edited, setEdited] = useState<AnnualSetupDraft | null>(null);
@@ -190,6 +196,10 @@ export default function AnnualSetup() {
     if (outcome.ok === true) {
       setEdited(null);
       toast.success(`Your ${targetYear} plan is approved. Your Income Planner and tax estimates are updated.`);
+      const r = outcome.removals;
+      if (r?.deleted.length) toast.success(`Deleted: ${r.deleted.join(", ")}.`);
+      for (const c of r?.closed ?? []) toast.success(`${c.name} has past records, so it stays in your history and is closed from ${c.closeOn}.`);
+      for (const k of r?.kept ?? []) toast.warning(`${k.name} was not deleted: ${k.reason}.`);
       return;
     }
     setApprovalIssues([outcome.message]);
@@ -328,7 +338,9 @@ export default function AnnualSetup() {
           <AlertDialogHeader>
             <AlertDialogTitle>Approve your {targetYear} plan?</AlertDialogTitle>
             <AlertDialogDescription>
-              {approvalSummary(prepared, targetYear)} Paychecks already recorded and earlier years are not changed.
+              {approvalSummary(prepared, targetYear)}
+              {prepared?.companyRemovals.length ? ` It also removes ${prepared.companyRemovals.map((c) => c.companyName).join(", ")}: a company with past records is kept in your history instead of being deleted.` : ""}
+              {" "}Paychecks already recorded and earlier years are not changed.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
