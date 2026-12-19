@@ -122,7 +122,7 @@ describe("expense refunds reduce expenses", () => {
 describe("each tax credit is applied exactly once", () => {
   it("$1,000 federal + $200 gross state; $80 + $20 withheld; $50 paid; $500 reserves", () => {
     const t = buildReportsTaxSummary({
-      estimate: { federalTax: 1_000, seTax: { total: 0 }, niit: 0, personalStateTaxGross: 200, personalStateWithheldCredited: 20, totalTaxLiability: 1_180, federalWithheld: 80, stateWithheld: 20, remainingLiability: 1_100 },
+      estimate: { federalTax: 1_000, seTax: { total: 0 }, niit: 0, personalStateTaxGross: 200, personalStateWithheldCredited: 20, totalTaxLiability: 1_180, federalWithheld: 80, stateWithheld: 20, remainingLiability: 1_050 },
       paymentsMade: 50, reserveSaved: 500,
     });
     expect(t.totalLiability).toBe(1_200);

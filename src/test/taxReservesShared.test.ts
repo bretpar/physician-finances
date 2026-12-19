@@ -62,7 +62,7 @@ describe("a partial estimated payment funded from reserves", () => {
   it("Reports: the payment lowers the balance once and only available reserves cover the rest", () => {
     const r = reserves([payment(900, "Q1")]);
     const t = buildReportsTaxSummary({
-      estimate: { federalTax: 10_000, seTax: { total: 0 }, niit: 0, totalTaxLiability: 10_000, federalWithheld: 900, stateWithheld: 0, remainingLiability: 9_100 },
+      estimate: { federalTax: 10_000, seTax: { total: 0 }, niit: 0, totalTaxLiability: 10_000, federalWithheld: 900, stateWithheld: 0, remainingLiability: 8_200 },
       paymentsMade: 900, reserveSaved: r.gross, reserveAvailable: r.available,
     });
     expect(t.remaining).toBe(8_200);

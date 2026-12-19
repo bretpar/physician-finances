@@ -45,6 +45,7 @@ describe("federal withholding and credits with estimated payments", () => {
   const est = estimate({
     totalIncome: 400_000, w2Income: 400_000, seIncome: 0, taxesWithheld: 60_000,
     actualW2FicaWages: 400_000, additionalMedicareWithheld: 1_800, excessSocialSecurityCredit: 361.94,
+    additionalTaxPaid: 6_500,
   });
   const payments = { federal: 5_000, state: 500, unknown: 1_000 };
   const t = buildReportsTaxSummary({ estimate: est, paymentsMade: 6_500, paymentsByJurisdiction: payments, reserveSaved: 2_000 });
@@ -56,15 +57,27 @@ describe("federal withholding and credits with estimated payments", () => {
     expect(t.federal).toBeCloseTo(est.federalTax + (est.additionalMedicareWageTax || 0), 2);
   });
 
-  it("remaining = engine remaining liability − recorded estimated payments, then reserves", () => {
+  it("uses engine remaining liability with payments already credited, then available reserves", () => {
     expect(est.remainingLiability).toBeGreaterThan(6_500);
-    expect(t.remaining).toBeCloseTo(est.remainingLiability - 6_500, 2);
+    expect(t.remaining).toBeCloseTo(est.remainingLiability, 2);
     expect(t.remaining).toBeCloseTo(t.totalLiability! - t.federalWithheld! - 361.94 - 6_500, 2);
     expect([t.paymentsFederal, t.paymentsState, t.paymentsUnclassified]).toEqual([5_000, 500, 1_000]);
     expect(t.fundingGap).toBeCloseTo(t.remaining! - 2_000, 2);
   });
 
   it("payments larger than the engine's remaining liability leave $0, never a negative balance", () => {
-    expect(buildReportsTaxSummary({ estimate: est, paymentsMade: 999_999, reserveSaved: 0 }).remaining).toBe(0);
+    const paidOff = estimate({ additionalTaxPaid: 999_999 });
+    expect(buildReportsTaxSummary({ estimate: paidOff, paymentsMade: 999_999, reserveSaved: 0 }).remaining).toBe(0);
+  });
+
+  it("$10,000 in estimated payments reduces remaining balance and funding need exactly once", () => {
+    const unpaid = estimate({ taxesWithheld: 20_000, excessSocialSecurityCredit: 500 });
+    const paid = estimate({ taxesWithheld: 20_000, excessSocialSecurityCredit: 500, additionalTaxPaid: 10_000 });
+    const before = buildReportsTaxSummary({ estimate: unpaid, paymentsMade: 0, reserveSaved: 2_000 });
+    const after = buildReportsTaxSummary({ estimate: paid, paymentsMade: 10_000, reserveSaved: 2_000 });
+    expect(before.remaining! - after.remaining!).toBeCloseTo(10_000, 2);
+    expect(before.fundingGap! - after.fundingGap!).toBeCloseTo(10_000, 2);
+    expect(after.totalLiability).toBe(before.totalLiability);
+    expect(after.paymentsMade).toBe(10_000);
   });
 });

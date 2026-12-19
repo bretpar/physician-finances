@@ -184,7 +184,7 @@ describe("Retirement deduction detail", () => {
 // ── 3. Tax Preparation PDF.
 describe("Tax Preparation PDF: excess Social Security credit and headings", () => {
   const summary = buildReportsTaxSummary({
-    estimate: { federalTax: 60_000, seTax: { total: 8_000 }, niit: 0, totalTaxLiability: 68_000, federalWithheld: 30_000, stateWithheld: 0, excessSocialSecurityCredit: 1_250, remainingLiability: 36_750 },
+    estimate: { federalTax: 60_000, seTax: { total: 8_000 }, niit: 0, totalTaxLiability: 68_000, federalWithheld: 30_000, stateWithheld: 0, excessSocialSecurityCredit: 1_250, remainingLiability: 24_750 },
     paymentsMade: 12_000, paymentsByJurisdiction: { federal: 12_000, state: 0, unknown: 0 }, reserveSaved: 0,
   });
   const input = (tax: TaxPrepPdfInput["tax"]): TaxPrepPdfInput => ({

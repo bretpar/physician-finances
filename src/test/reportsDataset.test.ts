@@ -133,7 +133,7 @@ describe("business expense classification", () => {
 describe("tax liability vs. reserves", () => {
   it("$1,200 liability − $100 withholding − $50 payments = $1,050 remaining; $500 reserves leave a $550 funding gap", () => {
     const t = buildReportsTaxSummary({
-      estimate: { federalTax: 1_000, seTax: { total: 0 }, niit: 0, personalStateTaxGross: 200, personalStateWithheldCredited: 20, totalTaxLiability: 1_180, federalWithheld: 80, stateWithheld: 20, remainingLiability: 1_100 },
+      estimate: { federalTax: 1_000, seTax: { total: 0 }, niit: 0, personalStateTaxGross: 200, personalStateWithheldCredited: 20, totalTaxLiability: 1_180, federalWithheld: 80, stateWithheld: 20, remainingLiability: 1_050 },
       paymentsMade: 50,
       reserveSaved: 500,
     });

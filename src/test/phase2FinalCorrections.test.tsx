@@ -91,7 +91,7 @@ describe("federal safe-harbor coverage", () => {
   it("reports keep the combined payment total and identify the unclassified part", () => {
     const rec = buildRecordedEstimatedPayments([pay(1_000, "federal"), pay(500, "state"), pay(2_000, null)], 2026, "2026-12-11");
     const summary = buildReportsTaxSummary({
-      estimate: { federalTax: 20_000, seTax: { total: 0 }, niit: 0, personalStateTaxGross: 1_000, totalTaxLiability: 21_000, federalWithheld: 10_000, stateWithheld: 0, remainingLiability: 11_000 },
+      estimate: { federalTax: 20_000, seTax: { total: 0 }, niit: 0, personalStateTaxGross: 1_000, totalTaxLiability: 21_000, federalWithheld: 10_000, stateWithheld: 0, remainingLiability: 7_500 },
       paymentsMade: rec.total, paymentsByJurisdiction: rec.byJurisdiction, reserveSaved: 0,
     });
     expect(summary.paymentsMade).toBe(3_500);

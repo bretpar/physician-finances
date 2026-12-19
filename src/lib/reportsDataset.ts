@@ -501,7 +501,7 @@ export interface ReportsEngineEstimate {
   additionalMedicareWithheld?: number;
   excessSocialSecurityCredit?: number;
   stateWithheld: number;
-  /** Engine liability after withholding and federal credits, before estimated payments. */
+  /** Engine liability after withholding, federal credits and recorded estimated payments. */
   remainingLiability: number;
 }
 
@@ -509,7 +509,7 @@ export interface ReportsEngineEstimate {
  * Presents the engine's figures; it calculates no tax of its own. The gross
  * liability is the engine liability with the state withholding it credited
  * added back, and the remaining balance is the engine's remaining liability
- * less the recorded estimated payments. Personal state withholding therefore
+ * (already net of recorded estimated payments). Personal state withholding therefore
  * never offsets business state tax (or the reverse), exactly as in the engine.
  */
 export function buildReportsTaxSummary(args: {
@@ -538,7 +538,7 @@ export function buildReportsTaxSummary(args: {
   const federalWithheld = r2((e.federalWithheld || 0) + (e.additionalMedicareWithheld || 0));
   const stateWithheld = r2(e.stateWithheld || 0);
   const stateCredited = (e.personalStateWithheldCredited || 0) + (e.businessStateWithheldCredited || 0);
-  const remaining = r2(Math.max(0, (e.remainingLiability || 0) - paymentsMade));
+  const remaining = r2(Math.max(0, e.remainingLiability || 0));
   return {
     available: true,
     totalLiability: r2((e.totalTaxLiability || 0) + stateCredited),
