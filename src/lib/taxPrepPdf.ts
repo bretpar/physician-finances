@@ -129,8 +129,11 @@ export interface TaxSummaryRows {
   stateWithheld?: number | null;
   /** Excess Social Security withheld across several employers: a federal credit, already subtracted in `remaining`. */
   excessSocialSecurityCredit?: number | null;
-  /** Money set aside for taxes — not a payment. */
+  /** Reserves recorded for the year — not a payment. */
   reserveSaved: number;
+  /** Part of reserveSaved already sent as estimated payments, and what is still set aside. */
+  reserveUsedForPayments?: number;
+  reserveAvailable?: number;
   /** Actual estimated tax payments applied to the tax year. */
   paymentsMade: number;
   /** Split of paymentsMade by recorded jurisdiction. */
@@ -777,8 +780,14 @@ function renderQuarterly(doc: jsPDF, data: TaxPrepPdfInput) {
         ]
       : []),
     [bold("Estimated remaining balance after withholding and payments"), boldR(fmtOrNA(data.tax.remaining))],
-    ["Tax reserves saved (set aside, not paid)", fmt(data.tax.reserveSaved)],
-    [bold("Remaining funding gap after reserves"), boldR(fmtOrNA(data.tax.fundingGap))],
+    ...(data.tax.reserveAvailable !== undefined
+      ? [
+          ["Tax reserves recorded (set aside for taxes)", fmt(data.tax.reserveSaved)],
+          ...((data.tax.reserveUsedForPayments ?? 0) > 0 ? [["   Already sent as estimated payments", fmt(data.tax.reserveUsedForPayments ?? 0)]] : []),
+          ["Tax reserves available (set aside, not paid)", fmt(data.tax.reserveAvailable)],
+        ]
+      : [["Tax reserves saved (set aside, not paid)", fmt(data.tax.reserveSaved)]]),
+    [bold("Additional funding needed after available reserves"), boldR(fmtOrNA(data.tax.fundingGap))],
   ];
   doc.setFont("helvetica", "bold");
   doc.setFontSize(11);

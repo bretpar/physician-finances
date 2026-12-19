@@ -44,6 +44,7 @@ import {
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { isBusinessIncomeType } from "@/lib/ledgerRouting";
 import { parseLocalDate } from "@/lib/localDate";
+import { additionalFundingNeeded, resolveReserveFunding } from "@/lib/taxReserves";
 
 import type { InvestmentIncomeEntry } from "@/hooks/useInvestmentIncome";
 
@@ -197,10 +198,14 @@ export interface QuarterRecommendation {
   quarterStateTarget: number;
   paidThisQuarter: number;            // paidFromWithholding + excessSocialSecurityCreditThisQuarter + estimatedPaymentsMade
   savedFromIncome: number;            // additional_tax_reserve (W-2 + biz) + actual_withholding + manual tax_savings
+  /** Part of savedFromIncome: saved-for-taxes on business payments (`actual_withholding`). */
+  savedFromBusinessTransactions: number;
+  /** Part of savedFromIncome: `additional_tax_reserve` on W-2 and business income entries. */
+  savedFromIncomeReserves: number;
   savedFromInvestments: number;       // investment actual_tax_saved
   manualTaxSavings: number;           // manual tax_savings rows only
   rawSavedThisQuarter: number;        // sum of all reserves before double-count guard
-  savedThisQuarter: number;           // rawSaved - estimatedPaymentsMade, floored at 0
+  savedThisQuarter: number;           // reserves still available: resolveReserveFunding (taxReserves.ts)
   progressAmount: number;             // paid + saved
   recommendedQuarterlyPayment: number;
   /**
@@ -488,6 +493,7 @@ export function buildQuarterRecommendation(
   let payrollTaxesHandledThisQuarter = 0;
   let stateWithheldThisQuarter = 0;
   let businessSavedFromIncome = 0;
+  let savedFromBusinessTransactions = 0;
   for (const e of incomeEntries) {
     if (isPersonalOwnedRow(e)) continue;
     if (e?.id && accountedRowIds.has(e.id)) continue;
@@ -516,6 +522,7 @@ export function buildQuarterRecommendation(
     const saved =
       Number((tx as any)?.actual_withholding || 0) +
       Number(e.additional_tax_reserve || 0);
+    savedFromBusinessTransactions += Number((tx as any)?.actual_withholding || 0);
     if (e?.id) accountedRowIds.add(e.id);
     otherWithheldThisQuarter += paid;
     businessSavedFromIncome += saved;
@@ -661,7 +668,7 @@ export function buildQuarterRecommendation(
   // don't count those dollars as still-saved.
   // Uses every recorded payment: money already sent is no longer a reserve,
   // whichever jurisdiction it was (or was not) marked for.
-  const savedThisQuarter = Math.max(0, rawSavedThisQuarter - recordedPaymentsThisQuarter);
+  const savedThisQuarter = resolveReserveFunding({ gross: rawSavedThisQuarter, recordedPayments: recordedPaymentsThisQuarter }).available;
   const progressAmount = paidThisQuarter + savedThisQuarter;
 
   // ── Source-row reconciliation ────────────────────────────────────────────
@@ -782,7 +789,7 @@ export function buildQuarterRecommendation(
   // reserves remain in the user's account until they convert them into an
   // estimated payment.
   const recommendedPaymentToMake = Math.max(0, quarterTarget - paidThisQuarter);
-  const stillNeedToSave = Math.max(0, recommendedPaymentToMake - savedThisQuarter);
+  const stillNeedToSave = additionalFundingNeeded(recommendedPaymentToMake, savedThisQuarter);
   const coverageRatio = quarterTarget > 0 ? progressAmount / quarterTarget : 1;
   const coveragePct = coverageRatio * 100;
 
@@ -833,6 +840,8 @@ export function buildQuarterRecommendation(
     quarterStateTarget,
     paidThisQuarter,
     savedFromIncome,
+    savedFromBusinessTransactions,
+    savedFromIncomeReserves: savedFromIncome - manualTaxSavings - savedFromBusinessTransactions,
     savedFromInvestments,
     manualTaxSavings,
     rawSavedThisQuarter,

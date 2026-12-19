@@ -23,6 +23,8 @@ import { getMileageEntryDeduction } from "@/hooks/useMileage";
 import { inReportPeriod, isAwaitingActualReview } from "@/lib/reportsEligibility";
 import { applySameYearRefunds, HELD_REFUND_NOTE } from "@/lib/signedExpense";
 import { paymentAppliesToTaxYear } from "@/lib/taxPaymentYear";
+import { buildQuarterRecommendation, type QuarterRecommendationInput } from "@/lib/quarterRecommendation";
+import { additionalFundingNeeded, summarizeTaxReserves, type TaxReserveSummary } from "@/lib/taxReserves";
 import { buildPaymentsByJurisdiction, type PaymentsByJurisdiction } from "@/lib/federalCoverage";
 
 type Row = Record<string, any>;
@@ -469,9 +471,13 @@ export interface ReportsTaxSummary {
   paymentsUnclassified: number;
   /** Engine remaining liability (after withholding and federal credits) − estimated payments. */
   remaining: number | null;
-  /** Money set aside, not paid. */
+  /** Every reserve recorded for the year (set aside, not paid), before any payment drew on it. */
   reserveSaved: number;
-  /** Remaining balance not yet covered by reserves. */
+  /** Part of reserveSaved already sent as estimated payments (those payments are in paymentsMade). */
+  reserveUsedForPayments: number;
+  /** reserveSaved − reserveUsedForPayments: money still set aside. */
+  reserveAvailable: number;
+  /** Additional funding needed: remaining balance not covered by available reserves. */
   fundingGap: number | null;
 }
 
@@ -511,16 +517,21 @@ export function buildReportsTaxSummary(args: {
   paymentsMade: number;
   /** Split of paymentsMade; when omitted the whole amount is unclassified. */
   paymentsByJurisdiction?: { federal: number; state: number; unknown: number } | null;
+  /** Gross recorded reserves. */
   reserveSaved: number;
+  /** Reserves still available (shared reserve calculation); omitted = no payment drew on them. */
+  reserveAvailable?: number;
 }): ReportsTaxSummary {
   const paymentsMade = r2(args.paymentsMade || 0);
   const split = args.paymentsByJurisdiction;
   const paymentsFederal = r2(split?.federal || 0), paymentsState = r2(split?.state || 0);
   const paymentsUnclassified = split ? r2(split.unknown || 0) : paymentsMade;
   const reserveSaved = r2(args.reserveSaved || 0);
+  const reserveAvailable = r2(Math.min(reserveSaved, Math.max(0, args.reserveAvailable ?? reserveSaved)));
+  const reserves = { reserveSaved, reserveAvailable, reserveUsedForPayments: r2(reserveSaved - reserveAvailable) };
   const e = args.estimate;
   if (!e) {
-    return { available: false, totalLiability: null, federal: null, selfEmployment: null, niit: null, state: null, federalWithheld: null, excessSocialSecurityCredit: null, stateWithheld: null, withheld: null, stateWithholdingNotCredited: null, paymentsMade, paymentsFederal, paymentsState, paymentsUnclassified, remaining: null, reserveSaved, fundingGap: null };
+    return { available: false, totalLiability: null, federal: null, selfEmployment: null, niit: null, state: null, federalWithheld: null, excessSocialSecurityCredit: null, stateWithheld: null, withheld: null, stateWithholdingNotCredited: null, paymentsMade, paymentsFederal, paymentsState, paymentsUnclassified, remaining: null, ...reserves, fundingGap: null };
   }
   // Additional Medicare Tax on wages and its withholding stay inside the federal rows.
   const federal = r2((e.federalTax || 0) + (e.additionalMedicareWageTax || 0));
@@ -535,9 +546,31 @@ export function buildReportsTaxSummary(args: {
     state: r2((e.personalStateTaxGross || 0) + (e.businessStateTaxGross || 0)),
     federalWithheld, excessSocialSecurityCredit: r2(e.excessSocialSecurityCredit || 0), stateWithheld,
     withheld: r2(federalWithheld + stateCredited), stateWithholdingNotCredited: r2(Math.max(0, stateWithheld - stateCredited)),
-    paymentsMade, paymentsFederal, paymentsState, paymentsUnclassified, remaining, reserveSaved,
-    fundingGap: r2(Math.max(0, remaining - reserveSaved)),
+    paymentsMade, paymentsFederal, paymentsState, paymentsUnclassified, remaining, ...reserves,
+    fundingGap: r2(additionalFundingNeeded(remaining, reserveAvailable)),
   };
+}
+
+// ── Recorded tax reserves for the report year ─────────────────────────────
+type ReserveRecords = Pick<QuarterRecommendationInput, "incomeEntries" | "personalEntries" | "transactions" | "investmentEntries" | "manualSavings" | "payments">;
+/**
+ * Reserves recorded for `taxYear` through the report cutoff, from the shared
+ * quarterly selection (one quarter at a time, so each payment only draws on
+ * its own quarter's reserves). `paymentCutoff` is the payment cutoff
+ * (see paymentReportCutoff). Liability plays no part in this figure.
+ */
+export function buildReportsTaxReserves(records: ReserveRecords, taxYear: number, cutoff: string, paymentCutoff: string): TaxReserveSummary {
+  const through = (date: unknown) => String(date || "").slice(0, 10) <= cutoff;
+  const scoped = {
+    incomeEntries: (records.incomeEntries || []).filter((e: any) => through(e.income_date)),
+    personalEntries: (records.personalEntries || []).filter((e: any) => through(e.income_date)),
+    transactions: records.transactions || [],
+    investmentEntries: (records.investmentEntries || []).filter((e: any) => through(e.entry_date)),
+    manualSavings: (records.manualSavings || []).filter((s: any) => through(s.savings_date)),
+    payments: (records.payments || []).filter((p: any) => String(p.payment_date || "").slice(0, 10) <= paymentCutoff),
+  };
+  return summarizeTaxReserves(([1, 2, 3, 4] as const).map((quarter) =>
+    buildQuarterRecommendation({ ...scoped, annualTaxLiability: 0, year: taxYear, quarter })));
 }
 
 // ── Recorded estimated tax payments (annual and quarterly share one rule) ──

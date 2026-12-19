@@ -235,7 +235,6 @@ export default function Taxes() {
       return type !== "w2" && type !== "scorp_w2";
     }) || (transactions || []).some((t) => t.transaction_type === "income" && !isExcludedFromBusiness(t as any));
   }, [incomeEntries, transactions]);
-  const totalSetAside = savings.reduce((s, sv) => s + Number(sv.amount), 0);
 
   // Use the unified debug breakdown as the source of truth so UI matches engine.
   const estimatedOwed = debug?.totalEstimatedTax ?? e?.totalTaxLiability ?? 0;
