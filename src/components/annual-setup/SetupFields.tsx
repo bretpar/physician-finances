@@ -68,13 +68,15 @@ export function PreviewRow({ label, value, strong }: { label: string; value: str
 }
 
 /** One expandable company section. */
-export function SourceSection({ title, subtitle, summary, defaultOpen, children, testId }: {
+export function SourceSection({ title, subtitle, summary, defaultOpen, children, testId, compact }: {
   title: string; subtitle: string; summary?: string; defaultOpen?: boolean; children: ReactNode; testId?: string;
+  /** Tighter spacing for pages made of several collapsible groups. */
+  compact?: boolean;
 }) {
   const [open, setOpen] = useState(!!defaultOpen);
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="glass-card rounded-xl" data-testid={testId}>
-      <CollapsibleTrigger className="flex w-full items-center justify-between gap-3 rounded-xl p-4 text-left">
+      <CollapsibleTrigger className={cn("flex w-full items-center justify-between gap-3 rounded-xl text-left", compact ? "p-3" : "p-4")}>
         <span className="min-w-0">
           <span className="block truncate text-sm font-semibold text-card-foreground">{title || "Unnamed income"}</span>
           <span className="block text-xs text-muted-foreground">{subtitle}</span>
@@ -84,7 +86,7 @@ export function SourceSection({ title, subtitle, summary, defaultOpen, children,
           <ChevronDown className={cn("h-4 w-4 text-muted-foreground transition-transform", open && "rotate-180")} aria-hidden />
         </span>
       </CollapsibleTrigger>
-      <CollapsibleContent className="space-y-4 border-t border-border p-4">{children}</CollapsibleContent>
+      <CollapsibleContent className={cn("border-t border-border", compact ? "space-y-2.5 p-3" : "space-y-4 p-4")}>{children}</CollapsibleContent>
     </Collapsible>
   );
 }
@@ -96,8 +98,8 @@ export function SetupSubsection({ title, summary, defaultOpen, children, testId 
   const [open, setOpen] = useState(!!defaultOpen);
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="rounded-lg border border-border" data-testid={testId}>
-      <CollapsibleTrigger className="flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left">
-        <span className="text-sm font-medium text-card-foreground">{title}</span>
+      <CollapsibleTrigger className="flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left">
+        <span className="shrink-0 text-sm font-medium text-card-foreground">{title}</span>
         <span className="flex min-w-0 items-center gap-2">
           {summary && <span className="truncate text-right text-xs text-muted-foreground">{summary}</span>}
           <ChevronDown className={cn("h-4 w-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")} aria-hidden />

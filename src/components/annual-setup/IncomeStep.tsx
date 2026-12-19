@@ -36,10 +36,10 @@ const money2 = (v: number) => setupMoney(v, 2);
 const shortDate = (iso: string) =>
   /^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Date(`${iso}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "no date yet";
 
-const METHODS: Array<{ value: PaycheckPlanMethod; label: string; detail: string }> = [
-  { value: "previous_paycheck", label: "Copy a previous paycheck", detail: "Start from one of this employer's most recent recorded paychecks." },
-  { value: "annual_compensation", label: "Annual pay", detail: "Enter pay for the year; it is spread over the year's pay dates." },
-  { value: "gross_per_paycheck", label: "Pay each paycheck", detail: "Enter the gross amount of one paycheck." },
+const METHODS: Array<{ value: PaycheckPlanMethod; label: string }> = [
+  { value: "previous_paycheck", label: "Copy a previous paycheck" },
+  { value: "annual_compensation", label: "Annual pay" },
+  { value: "gross_per_paycheck", label: "Pay each paycheck" },
 ];
 
 interface Props {
@@ -128,7 +128,9 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
       : source.action === "modify" ? `Changing ${shortDate(source.effectiveDate)}`
         : source.action === "new" ? `New · starts ${shortDate(source.effectiveDate)}`
           : "Continues unchanged";
-  const summary = source.action === "end" ? undefined : `${setupMoney(paycheck.gross)} · ${setupFrequencyLabel(source.payFrequency)}`;
+  const summary = source.action === "end" ? undefined
+    : isW2 ? `${setupMoney(paycheck.gross)} gross · ${setupMoney(paycheck.net)} deposit`
+      : `${setupMoney(paycheck.gross)} · ${setupFrequencyLabel(source.payFrequency)}`;
 
   // Deductions follow the employer's saved field settings; unused ones stay out of the way until added. Presentation only.
   const [editing, setEditing] = useState<SetupBenefitField[]>([]);
@@ -185,6 +187,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
       subtitle={`${SETUP_INCOME_TYPE_LABEL[source.incomeType] ?? "Income"}${isW2 ? (source.taxpayer === "spouse" ? " · Spouse" : " · You") : ""} · ${status}`}
       summary={summary}
       defaultOpen={editable}
+      compact
     >
       {issues.map((i) => <IssueLine key={i.message} issue={i} />)}
 
@@ -219,7 +222,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
             title={isW2 ? "Paycheck details" : "Payment details"}
             summary={`${money2(paycheck.gross)} · ${setupFrequencyLabel(source.payFrequency)} · from ${shortDate(source.effectiveDate)}`}
           >
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-3 sm:grid-cols-2">
             <Field label={source.action === "new" ? "First pay date" : "Change starts on"}>
               <DateField value={source.effectiveDate} defaultMonth={`${year}-01-01`} onChange={(v) => onSource({ effectiveDate: v })} />
             </Field>
@@ -238,27 +241,25 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
 
           {isW2 && (
             <>
-              <div className="space-y-3">
-                <p className="text-xs font-medium text-muted-foreground">How to set up this paycheck</p>
-                <RadioGroup value={source.method} onValueChange={(v) => { setCopyNotes([]); onSource((s) => setSetupMethod(s, v as PaycheckPlanMethod, year)); }} className="gap-3">
-                  {METHODS.map((m) => (
-                    <div key={m.value} className="flex items-start gap-3">
-                      <RadioGroupItem value={m.value} id={`${source.key}-${m.value}`} className="mt-0.5" />
-                      <Label htmlFor={`${source.key}-${m.value}`} className="cursor-pointer space-y-0.5 font-normal">
-                        <span className="block text-sm font-medium text-card-foreground">{m.label}</span>
-                        <span className="block text-xs text-muted-foreground">{m.detail}</span>
-                      </Label>
-                    </div>
-                  ))}
-                </RadioGroup>
-              </div>
+              <RadioGroup
+                aria-label="How to set up this paycheck" value={source.method}
+                onValueChange={(v) => { setCopyNotes([]); onSource((s) => setSetupMethod(s, v as PaycheckPlanMethod, year)); }}
+                className="flex flex-wrap gap-x-5 gap-y-2"
+              >
+                {METHODS.map((m) => (
+                  <div key={m.value} className="flex items-center gap-2">
+                    <RadioGroupItem value={m.value} id={`${source.key}-${m.value}`} />
+                    <Label htmlFor={`${source.key}-${m.value}`} className="cursor-pointer text-sm font-normal text-card-foreground">{m.label}</Label>
+                  </div>
+                ))}
+              </RadioGroup>
 
-              <div className="grid gap-4 sm:grid-cols-2">
+              <div className="grid gap-3 sm:grid-cols-2">
                 {source.method === "previous_paycheck" && (
                   <Field
                     label="Paycheck to copy"
                     className="sm:col-span-2"
-                    hint={candidates.length === 0 ? "No recorded paychecks from this employer yet. Choose another way above." : copyNotes.length ? copyNotes.join(" ") : undefined}
+                    hint={candidates.length === 0 ? "No recorded paychecks from this employer yet." : copyNotes.length ? copyNotes.join(" ") : "Fills in the amounts recorded on that paycheck."}
                   >
                     <Select
                       value={source.representativeEntryId ?? ""}
@@ -302,7 +303,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
             </>
           )}
           {!isW2 && (
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-3 sm:grid-cols-2">
               <MoneyField
                 label={source.incomeType === "k1" ? "Taxable income each period" : "Income each period"}
                 testId="setup-gross-per-paycheck"
@@ -313,10 +314,10 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                 <MoneyField label="Business expenses each period" value={f.expensePerPeriod} onChange={(v) => setField({ expensePerPeriod: v })} />
               )}
               {show.reserve && (
-                <MoneyField label="Set aside for tax each period" value={f.taxReserve} onChange={(v) => setField({ taxReserve: v })} hint="Cash you plan to hold back. It is not a tax payment." />
+                <MoneyField label="Set aside for tax each period" value={f.taxReserve} onChange={(v) => setField({ taxReserve: v })} />
               )}
               {source.incomeType === "k1" && (
-                <MoneyField label="Cash distributed each period" value={f.distributionPerPeriod} onChange={(v) => setField({ distributionPerPeriod: v })} hint="Used for available cash only. Tax is calculated on the taxable income. Leave empty when they are the same." />
+                <MoneyField label="Cash distributed each period" value={f.distributionPerPeriod} onChange={(v) => setField({ distributionPerPeriod: v })} hint="For available cash only. Empty = same as taxable income." />
               )}
             </div>
           )}
@@ -326,59 +327,75 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
             <>
               <SetupSubsection
                 testId="setup-section-withholding" title="Withholding"
-                summary={`Federal ${money2(paycheck.federal)}${f.federal.mode === "auto" ? " (estimate)" : ""}${paycheck.state > 0 ? ` · State ${money2(paycheck.state)}` : ""}`}
+                summary={`Federal ${money2(paycheck.federal)}${f.federal.mode === "auto" ? " (W-4 estimate)" : ""} · Social Security ${money2(paycheck.socialSecurity)} · Medicare ${money2(paycheck.medicare)}${paycheck.state > 0 ? ` · State ${money2(paycheck.state)}` : ""}`}
               >
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <Field label="Federal income tax">
-                    <Select
-                      value={f.federal.mode === "auto" ? "auto" : "entered"}
-                      onValueChange={(v) => setField({ federal: v === "auto" ? { mode: "auto", amount: f.federal.amount } : { mode: "entered", amount: paycheck.federal } })}
-                    >
-                      <SelectTrigger><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="auto">Estimate from Form W-4</SelectItem>
-                        <SelectItem value="entered">Enter the amount</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                  {f.federal.mode === "auto" ? (
-                    <Field label="Estimated each paycheck" hint={paycheck.federalEstimateMissing ? `${paycheck.federalEstimateMissing} The last known amount is used.` : "Calculated from the Form W-4 entries below."}>
-                      <p className="flex h-10 items-center text-sm font-medium text-card-foreground">{money2(paycheck.federal)}</p>
-                    </Field>
-                  ) : (
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="space-y-1">
                     <MoneyField
-                      label="Federal withholding each paycheck"
-                      value={f.federal.amount}
+                      label="Federal income tax" testId="setup-federal-withholding"
+                      value={f.federal.mode === "auto" ? paycheck.federal : f.federal.amount}
                       onChange={(v) => setField({ federal: { mode: "entered", amount: v } })}
-                      hint={f.federal.mode === "copied" ? "From your saved paycheck." : undefined}
                     />
-                  )}
-                  {f.federal.mode === "auto" && (
-                    <>
-                      <Field label="Form W-4 filing status">
-                        <Select value={source.w4.filingStatus} onValueChange={(v) => onSource((s) => ({ ...s, w4: { ...s.w4, filingStatus: v as W4FilingStatus } }))}>
-                          <SelectTrigger><SelectValue /></SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="single">Single or married filing separately</SelectItem>
-                            <SelectItem value="married_filing_jointly">Married filing jointly</SelectItem>
-                            <SelectItem value="head_of_household">Head of household</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </Field>
-                      <div className="flex items-center gap-2 self-end pb-2.5">
-                        <Checkbox id={`${source.key}-step2`} checked={source.w4.step2Checked} onCheckedChange={(c) => onSource((s) => ({ ...s, w4: { ...s.w4, step2Checked: c === true } }))} />
-                        <Label htmlFor={`${source.key}-step2`} className="text-sm font-normal">Step 2 box checked (two jobs or a working spouse)</Label>
-                      </div>
-                      <MoneyField label="Step 3: credits for dependents (yearly)" value={source.w4.step3Credits} onChange={(v) => onSource((s) => ({ ...s, w4: { ...s.w4, step3Credits: v } }))} />
-                      <MoneyField label="Step 4(a): other income (yearly)" value={source.w4.step4aOtherIncome} onChange={(v) => onSource((s) => ({ ...s, w4: { ...s.w4, step4aOtherIncome: v } }))} />
-                      <MoneyField label="Step 4(b): deductions (yearly)" value={source.w4.step4bDeductions} onChange={(v) => onSource((s) => ({ ...s, w4: { ...s.w4, step4bDeductions: v } }))} />
-                      <MoneyField label="Step 4(c): extra each paycheck" value={source.step4cExtra} onChange={(v) => onSource({ step4cExtra: v })} />
-                    </>
-                  )}
+                    <ModeLine
+                      testId="setup-federal-mode"
+                      text={f.federal.mode === "auto" ? (paycheck.federalEstimateMissing ? "No estimate available; last known amount." : "Estimated from Form W-4.") : f.federal.mode === "copied" ? "From your recorded paycheck." : "Entered amount."}
+                      action={f.federal.mode === "auto" ? "Enter the amount" : "Estimate from Form W-4"}
+                      onAction={() => setField({ federal: f.federal.mode === "auto" ? { mode: "entered", amount: paycheck.federal } : { mode: "auto", amount: f.federal.amount } })}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <MoneyField
+                      label="Social Security" testId="setup-social-security" value={paycheck.socialSecurity}
+                      onChange={(v) => setField({ socialSecurity: { mode: "entered", amount: v } })}
+                    />
+                    <ModeLine
+                      testId="setup-social-security-mode"
+                      text={paycheck.socialSecurityFixed ? "Kept at this amount every paycheck." : "Calculated; stops at the yearly limit."}
+                      action={paycheck.socialSecurityFixed ? "Calculate automatically" : undefined}
+                      onAction={() => setField({ socialSecurity: { mode: "auto", amount: 0 } })}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <MoneyField
+                      label="Medicare" testId="setup-medicare" value={paycheck.medicare}
+                      onChange={(v) => setField({ medicare: { mode: "entered", amount: v } })}
+                    />
+                    <ModeLine
+                      testId="setup-medicare-mode"
+                      text={paycheck.medicareFixed ? "Kept at this amount every paycheck." : "Calculated automatically."}
+                      action={paycheck.medicareFixed ? "Calculate automatically" : undefined}
+                      onAction={() => setField({ medicare: { mode: "auto", amount: 0 } })}
+                    />
+                  </div>
                   {show.state && (
-                    <MoneyField label="State withholding each paycheck" value={f.state.amount} onChange={(v) => setField({ state: { mode: "entered", amount: v } })} />
+                    <MoneyField label="State withholding" value={f.state.amount} onChange={(v) => setField({ state: { mode: "entered", amount: v } })} />
                   )}
                 </div>
+                {f.federal.mode === "auto" && (
+                  <div className="grid gap-3 sm:grid-cols-2" data-testid="setup-w4-fields">
+                    <Field label="Form W-4 filing status">
+                      <Select value={source.w4.filingStatus} onValueChange={(v) => onSource((s) => ({ ...s, w4: { ...s.w4, filingStatus: v as W4FilingStatus } }))}>
+                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="single">Single or married filing separately</SelectItem>
+                          <SelectItem value="married_filing_jointly">Married filing jointly</SelectItem>
+                          <SelectItem value="head_of_household">Head of household</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                    <div className="flex items-center gap-2 self-end pb-2.5">
+                      <Checkbox id={`${source.key}-step2`} checked={source.w4.step2Checked} onCheckedChange={(c) => onSource((s) => ({ ...s, w4: { ...s.w4, step2Checked: c === true } }))} />
+                      <Label htmlFor={`${source.key}-step2`} className="text-sm font-normal">Step 2 box checked (two jobs or a working spouse)</Label>
+                    </div>
+                    <MoneyField label="Step 3: credits for dependents (yearly)" value={source.w4.step3Credits} onChange={(v) => onSource((s) => ({ ...s, w4: { ...s.w4, step3Credits: v } }))} />
+                    <MoneyField label="Step 4(a): other income (yearly)" value={source.w4.step4aOtherIncome} onChange={(v) => onSource((s) => ({ ...s, w4: { ...s.w4, step4aOtherIncome: v } }))} />
+                    <MoneyField label="Step 4(b): deductions (yearly)" value={source.w4.step4bDeductions} onChange={(v) => onSource((s) => ({ ...s, w4: { ...s.w4, step4bDeductions: v } }))} />
+                    <MoneyField label="Step 4(c): extra each paycheck" value={source.step4cExtra} onChange={(v) => onSource({ step4cExtra: v })} />
+                  </div>
+                )}
+                <p className="text-xs text-muted-foreground" data-testid="setup-withholding-note">
+                  A Form W-4 estimate looks only at this employer's pay, not your household's combined income. Coordinated W-4 recommendations come later in your financial plan.
+                </p>
               </SetupSubsection>
 
               <SetupSubsection
@@ -386,12 +403,12 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                 summary={shownDeductions.length ? `${shownDeductions.length} shown · ${money2(deductionTotal)}` : "None"}
               >
                 {shownDeductions.length === 0 && (
-                  <p className="text-xs text-muted-foreground">No payroll deductions are used at this employer. Add one below if that changes in {year}.</p>
+                  <p className="text-xs text-muted-foreground">No payroll deductions at this employer.</p>
                 )}
-                <div className="grid gap-4 sm:grid-cols-2">
+                <div className="grid gap-3 sm:grid-cols-2">
                   {fieldShown("healthcare") && (
                     <div className="space-y-2">
-                      <MoneyField label="Health premium" value={f.healthcare} onChange={(v) => { keep("healthcare"); setField({ healthcare: v }); }} />
+                      <MoneyField label="Healthcare premium" testId="setup-healthcare" value={f.healthcare} onChange={(v) => { keep("healthcare"); setField({ healthcare: v }); }} />
                       <div className="flex items-center gap-2">
                         <Switch id={`${source.key}-hc-pretax`} checked={source.healthcarePretax} onCheckedChange={(c) => onSource({ healthcarePretax: c })} />
                         <Label htmlFor={`${source.key}-hc-pretax`} className="text-xs font-normal text-muted-foreground">Taken before tax</Label>
@@ -455,7 +472,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                       <MoneyField
                         label="After-tax pension contribution" testId="setup-mandatory-pension" value={f.pension}
                         onChange={(v) => { keep("pension"); setField({ pension: v }); }}
-                        hint="A required pension contribution taken after tax. It lowers your deposit, not your taxable wages, and is not a retirement account contribution."
+                        hint="Lowers your deposit, not your taxable wages."
                       />
                       {actions("pension")}
                     </div>
@@ -465,7 +482,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                       <MoneyField
                         label="Employer pension funding" testId="setup-employer-db-pension" value={f.employerDb}
                         onChange={(v) => { keep("employerDb"); setField({ employerDb: v }); }}
-                        hint="Paid by your employer into a pension. For your records only: it is not deducted from your pay."
+                        hint="For your records; not deducted from your pay."
                       />
                       {actions("employerDb")}
                     </div>
@@ -485,7 +502,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                 )}
                 {(f.retirement > 0 || f.employerRetirement > 0) && (
                   <p className="text-xs text-muted-foreground">
-                    Retirement stays at {money2(f.retirement)} from you and {money2(f.employerRetirement)} from your employer each paycheck. It is reviewed on the next page.
+                    Retirement: {money2(f.retirement)} from you, {money2(f.employerRetirement)} from your employer. Reviewed on the next page.
                   </p>
                 )}
               </SetupSubsection>
@@ -501,11 +518,11 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
 
           {hidden.length > 0 && (
             <p className="rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground" data-testid="setup-hidden-amounts">
-              Still deducted in this plan, but hidden by this company's field settings: {hidden.join(", ")}. Hiding a field does not end a deduction. To change or end one, choose it under "Add payroll deduction".
+              Still deducted, but hidden by this company's field settings: {hidden.join(", ")}. Choose it under "Add payroll deduction" to change or end it.
             </p>
           )}
 
-          <div className="grid gap-4 rounded-lg border border-border p-3 sm:grid-cols-2">
+          <div className="grid gap-3 rounded-lg border border-border p-3 sm:grid-cols-2">
             <div>
               <p className="text-xs font-medium text-muted-foreground">{isW2 ? "One paycheck" : "One period"}</p>
               <div className="mt-1 divide-y divide-border">
@@ -557,6 +574,16 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
   );
 }
 
+/** How an amount is set, with the one action that switches it. */
+function ModeLine({ text, action, onAction, testId }: { text: string; action?: string; onAction: () => void; testId: string }) {
+  return (
+    <p className="text-xs text-muted-foreground" data-testid={testId}>
+      {text}{" "}
+      {action && <button type="button" className="text-primary underline-offset-2 hover:underline" onClick={onAction}>{action}</button>}
+    </p>
+  );
+}
+
 /** Benefits that begin, change or end on their own dates at this employer. */
 function BenefitChanges({ source, year, onSource }: {
   source: SetupSource;
@@ -570,9 +597,7 @@ function BenefitChanges({ source, year, onSource }: {
   const changes = [...(source.benefitChanges ?? [])].sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate));
   return (
     <div className="space-y-3">
-      <div>
-        <p className="text-xs text-muted-foreground">Paychecks before the date keep the earlier amount. Enter 0 to end a benefit. A date before the first paycheck applies from that first paycheck.</p>
-      </div>
+      <p className="text-xs text-muted-foreground">Earlier paychecks keep the earlier amount. Enter 0 to end a benefit.</p>
       {changes.map((c) => (
         <div key={c.id} className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2 text-sm" data-testid="setup-benefit-change">
           <span className="flex flex-wrap items-center gap-2 text-card-foreground">

@@ -63,7 +63,7 @@ export function resolveOccurrence(s: Row, ov: Row | undefined, date: string) {
     additionalTaxReserve: pick(ov?.additional_tax_reserve, s.additional_tax_reserve),
     hasDetailedBreakdown: detailed,
     isModified: !!modified,
-    copiedPayrollTreatment: !modified && s.pay_frequency === "single" && hasPayrollTreatmentNotes(s.notes),
+    copiedPayrollTreatment: !modified && hasPayrollTreatmentNotes(s.notes),
     isSkipped: ov?.action === "skip",
   };
 }

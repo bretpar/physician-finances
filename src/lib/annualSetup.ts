@@ -30,6 +30,8 @@ import { readRetirementFunding } from "./paymentCashTreatment";
 import { ANNUAL_ELECTIONS_KEY, companiesForTaxYear, dropElectionFields, mergeCompanyYearElection } from "./companyYearElections";
 import { getTodayLocalDateString } from "./localDate";
 import { previousPaycheckPlanSource } from "./plannerPaycheckDetail";
+import { resolvePaycheckFieldVisibility } from "./paycheckFieldVisibility";
+import { withAutomaticPayrollParts, withManualPayrollNote } from "../../supabase/functions/_shared/payrollTaxCore";
 import { defaultW4Elections, estimateFederalWithholding, readW4Elections, W4_ELECTIONS_KEY, type W4Elections } from "./federalWithholdingEstimate";
 import type { PreviewAmounts, AnnualFinancialPreview } from "./annualFinancialPreview";
 import type { PriorYearBasis } from "./safeHarbor";
@@ -62,6 +64,10 @@ export interface SetupAmount {
 export interface SetupPayrollFields {
   federal: SetupAmount;
   state: SetupAmount;
+  /** Social Security each paycheck. Absent or auto = the standard calculation, which follows the year's limit. */
+  socialSecurity?: SetupAmount;
+  /** Medicare each paycheck. Absent or auto = the standard calculation. */
+  medicare?: SetupAmount;
   retirement: number;
   employerRetirement: number;
   healthcare: number;
@@ -569,41 +575,53 @@ export function applyRepresentativePaycheck(
   for (const k of FSA_KINDS) paycheckFsa[k] = pos((paycheck as any)[FSA_COLUMN[k]]);
   const replacesFsa = source.incomeType === "w2" || source.fsa != null || fsaTotal(paycheckFsa) > 0;
   const classified = section125Detail(detail) + fsaTotal(paycheckFsa);
-  return {
-    notes: plan.notes,
-    source: {
-      ...source,
-      ...(replacesFsa ? { fsa: paycheckFsa } : {}),
-      method: "previous_paycheck",
-      representativeEntryId: paycheck.id,
-      // The paycheck's own funding methods (how each contribution reaches the plan); none = the schedule's or company's.
-      retirementFunding: readRetirementFunding(String((paycheck as any).notes ?? "")),
-      grossPerPaycheck: plan.grossPerPaycheck,
-      grossProvenance: "confirmed",
-      fields: {
-        ...source.fields,
-        // The withholding method is kept: an estimate from Form W-4 stays an estimate (priced with the plan
-        // year's tables) and keeps the paycheck's amount only as its fallback; a fixed amount takes the paycheck's.
-        federal: { mode: source.fields.federal.mode === "auto" ? "auto" : "copied", amount: pos(f.federal_withholding?.amount) },
-        state: { mode: "copied", amount: pos(f.state_withholding?.amount) },
-        retirement: pos(f.retirement_401k?.amount),
-        employerRetirement: pos(f.employer_retirement_contribution?.amount),
-        healthcare: pos(f.healthcare_deduction?.amount),
-        hsa: pos(f.hsa_contribution?.amount),
-        dental: pos(detail.dental),
-        vision: pos(detail.vision),
-        dentalVisionPretax: detail.dentalVisionPretax !== false,
-        otherPreTax: cents(Math.max(0, pos(f.pre_tax_deductions?.amount) - classified)),
-        postTax: pos(detail.postTax),
-        pension: pos(detail.pension),
-        employerDb: pos(detail.employerDb),
-      },
-      pension415: detail.pension415,
-      // The copied paycheck's own plan labels; none means all of it is traditional.
-      retirementKinds: { ...(detail.ret ?? {}) },
-      ...(Object.keys(detail.ret ?? {}).length ? { retirementConfirmed: true } : {}),
+  const copied: SetupSource = {
+    ...source,
+    ...(replacesFsa ? { fsa: paycheckFsa } : {}),
+    method: "previous_paycheck",
+    representativeEntryId: paycheck.id,
+    // The paycheck's own funding methods (how each contribution reaches the plan); none = the schedule's or company's.
+    retirementFunding: readRetirementFunding(String((paycheck as any).notes ?? "")),
+    grossPerPaycheck: plan.grossPerPaycheck,
+    grossProvenance: "confirmed",
+    fields: {
+      ...source.fields,
+      // The amounts actually withheld on the paycheck. An estimate from Form W-4 is a choice made afterwards.
+      federal: { mode: "copied", amount: pos(f.federal_withholding?.amount) },
+      state: { mode: "copied", amount: pos(f.state_withholding?.amount) },
+      socialSecurity: { mode: "auto", amount: 0 },
+      medicare: { mode: "auto", amount: 0 },
+      retirement: pos(f.retirement_401k?.amount),
+      employerRetirement: pos(f.employer_retirement_contribution?.amount),
+      healthcare: pos(f.healthcare_deduction?.amount),
+      hsa: pos(f.hsa_contribution?.amount),
+      dental: pos(detail.dental),
+      vision: pos(detail.vision),
+      dentalVisionPretax: detail.dentalVisionPretax !== false,
+      otherPreTax: cents(Math.max(0, pos(f.pre_tax_deductions?.amount) - classified)),
+      postTax: pos(detail.postTax),
+      pension: pos(detail.pension),
+      employerDb: pos(detail.employerDb),
     },
+    pension415: detail.pension415,
+    // The copied paycheck's own plan labels; none means all of it is traditional.
+    retirementKinds: { ...(detail.ret ?? {}) },
+    ...(Object.keys(detail.ret ?? {}).length ? { retirementConfirmed: true } : {}),
   };
+  // Social Security and Medicare: the recorded amount is kept when it differs from the standard calculation.
+  // One the calculation reproduces, or one an annual limit had changed, stays calculated so the new year's limits apply.
+  const standard = resolveSetupPaycheck(copied, Number(String(paycheck.income_date).slice(0, 4)) || 0);
+  const recorded = (plan: { amount: number; provenance: AmountProvenance } | undefined, calculated: number): SetupAmount =>
+    plan && plan.provenance === "confirmed" && plan.amount > 0 && Math.abs(plan.amount - calculated) > 0.02
+      ? { mode: "copied", amount: plan.amount } : { mode: "auto", amount: 0 };
+  copied.fields.socialSecurity = recorded(f.ss_withholding, standard.socialSecurity);
+  copied.fields.medicare = recorded(f.medicare_withholding, standard.medicare);
+  // Every deduction the paycheck carries is shown for editing, whatever the employer's field settings hide.
+  if (source.incomeType === "w2") {
+    const used = SETUP_BENEFIT_FIELDS.filter((b) => (b.startsWith("fsa_") ? pos(paycheckFsa[b.slice(4) as FsaKind]) : pos((copied.fields as any)[b])) > 0);
+    copied.shownDeductions = [...new Set([...(source.shownDeductions ?? []), ...used])];
+  }
+  return { notes: plan.notes, source: copied };
 }
 
 /* ─────────────────── One paycheck of a source ─────────────────── */
@@ -618,6 +636,9 @@ export interface SetupPaycheckPreview {
   state: number;
   socialSecurity: number;
   medicare: number;
+  /** An amount entered or copied for every paycheck: kept exactly, the year's limit is not applied to it. */
+  socialSecurityFixed: boolean;
+  medicareFixed: boolean;
   retirement: number;
   employerRetirement: number;
   healthcare: number;
@@ -725,15 +746,18 @@ export function resolveSetupPaycheck(
     if ("reason" in est) federalEstimateMissing = est.reason;
     else { federal = est.perPaycheck; federalProvenance = "estimate"; }
   }
-  const socialSecurity = isW2 ? cents(ficaWages * EMPLOYEE_SOCIAL_SECURITY_RATE) : 0;
-  const medicare = isW2 ? cents(ficaWages * REGULAR_MEDICARE_TAX_RATE) : 0;
+  const fixedAmount = (a?: SetupAmount) => (isW2 && a && a.mode !== "auto" ? cents(pos(a.amount)) : null);
+  const fixedSs = fixedAmount(f.socialSecurity);
+  const fixedMedicare = fixedAmount(f.medicare);
+  const socialSecurity = isW2 ? fixedSs ?? cents(ficaWages * EMPLOYEE_SOCIAL_SECURITY_RATE) : 0;
+  const medicare = isW2 ? fixedMedicare ?? cents(ficaWages * REGULAR_MEDICARE_TAX_RATE) : 0;
   const state = pos(f.state.amount);
   const net = cents(Math.max(0, gross - federal - state - socialSecurity - medicare - ret.total - preTaxTotal - pos(f.healthcare) - pos(f.hsa) - postTax - pension));
   return {
     gross,
     payDatesInYear: source.payFrequency === "single" || source.payFrequency === "irregular" ? null : fullYearPayDates(schedule, taxYear).length,
     federal: cents(federal), federalProvenance, federalEstimateMissing,
-    state, socialSecurity, medicare,
+    state, socialSecurity, medicare, socialSecurityFixed: fixedSs != null, medicareFixed: fixedMedicare != null,
     retirement: ret.total, retirementKinds: ret.kinds, employerRetirement: pos(f.employerRetirement),
     healthcare: pos(f.healthcare), hsa: pos(f.hsa), preTaxTotal, postTax, pension, employerDb: isW2 ? pos(f.employerDb) : 0, federalTaxableWages, ficaWages, net, automaticFsa,
   };
@@ -768,7 +792,7 @@ export interface StagedAnnualSetup {
 }
 
 const BENEFIT_LABEL: Record<SetupBenefitField, string> = {
-  healthcare: "Health premium", hsa: "HSA", dental: "Dental", vision: "Vision", otherPreTax: "Other pre-tax", postTax: "After-tax",
+  healthcare: "Healthcare premium", hsa: "HSA", dental: "Dental", vision: "Vision", otherPreTax: "Other pre-tax", postTax: "After-tax",
   pension: "After-tax pension contribution", employerDb: "Employer pension funding",
   fsa_health: "Health FSA", fsa_dependent_care: "Dependent Care FSA", fsa_limited_purpose: "Limited Purpose FSA",
 };
@@ -849,14 +873,26 @@ function streamFieldsFor(source: SetupSource, p: SetupPaycheckPreview, startDate
     hsa_contribution: p.hsa,
     additional_tax_reserve: isW2 ? 0 : pos(f.taxReserve),
     forecast_expense_per_period: source.incomeType === "1099" || source.incomeType === "k1" ? pos(f.expensePerPeriod) : 0,
-    notes: withPayrollDetail(isW2 && source.fsa ? plannerFsaNotes(baseNotes, { ...readPlannerFsa(baseNotes), ...source.fsa }) : baseNotes, {
+    notes: setupPayrollTreatmentNotes(p, withPayrollDetail(isW2 && source.fsa ? plannerFsaNotes(baseNotes, { ...readPlannerFsa(baseNotes), ...source.fsa }) : baseNotes, {
       dental: f.dental, vision: f.vision, dentalVisionPretax: f.dentalVisionPretax, postTax: f.postTax,
       ret: p.retirementKinds,
       ...(isW2 ? { pension: p.pension, pension415: source.pension415, employerDb: p.employerDb } : {}),
       // The saved schedule's own funding methods carry to its successor; a new source follows its company's defaults.
       ...(fund ? { fund } : {}),
-    }),
+    })),
   };
+}
+
+/**
+ * Social Security or Medicare entered for every paycheck is marked on the
+ * schedule with the Planner's own treatment note, so the Planner, the year
+ * preview and the daily job keep that amount; without it both are calculated.
+ */
+function setupPayrollTreatmentNotes(p: SetupPaycheckPreview, notes: string): string {
+  if (p.socialSecurityFixed && p.medicareFixed) return withManualPayrollNote(notes);
+  return withAutomaticPayrollParts(notes, p.socialSecurityFixed || p.medicareFixed
+    ? { socialSecurity: !p.socialSecurityFixed, medicare: !p.medicareFixed }
+    : { socialSecurity: false, medicare: false });
 }
 
 const asStream = (id: string, sourceId: string | null, fields: Record<string, unknown>, template?: ProjectedIncomeStream): ProjectedIncomeStream => ({
@@ -966,7 +1002,12 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
     paychecks[src.key] = p;
     if (p.gross <= 0) issues.push({ sourceKey: src.key, level: "blocking", message: `${label}: enter the pay for each paycheck or for the year.` });
     if (p.federalEstimateMissing) issues.push({ sourceKey: src.key, level: "note", message: `${label}: no automatic federal withholding estimate. ${p.federalEstimateMissing} The last known amount is used.` });
-    if (src.incomeType === "w2" && p.state <= 0 && src.fields.state.mode !== "entered") {
+    // An employer whose settings switch state withholding off (no state income tax on this pay) needs no reminder.
+    const stateCompany = companyById.get(sourceId!);
+    const stateApplies = !stateCompany || resolvePaycheckFieldVisibility({
+      filingType: normalizeFilingType(stateCompany.companyType as any), advancedFieldVisibility: stateCompany.advancedFieldVisibility ?? undefined,
+    }).show("state_withholding");
+    if (src.incomeType === "w2" && stateApplies && p.state <= 0 && src.fields.state.mode !== "entered") {
       issues.push({ sourceKey: src.key, level: "note", message: `${label}: state withholding is not estimated automatically. Enter it if your state withholds.` });
     }
     const fields = streamFieldsFor(src, p, startDate, baseNotes, baseFund);

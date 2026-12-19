@@ -2168,7 +2168,8 @@ export function applyPlannedPayrollTax(
       const ownAmounts = p.type === "bonus" || !p.stateSeparate;
       // A copied one-time paycheck carries the source's manual/automatic
       // treatment in the same notes markers used by single-paycheck edits.
-      const copiedTreatment = stream?.pay_frequency === "single" && hasPayrollTreatmentNotes(stream.notes);
+      // A recurring schedule can carry the same markers (Annual Setup: an amount entered for every paycheck).
+      const copiedTreatment = hasPayrollTreatmentNotes(stream?.notes);
       const edited = !!p.isModified || !!p.hasDetailedBreakdown || copiedTreatment;
       const fixedSocialSecurity = ownAmounts || (edited && !p.payrollTaxAutomatic && !p.payrollSocialSecurityAutomatic);
       const fixedMedicare = ownAmounts || (edited && !p.payrollTaxAutomatic && !p.payrollMedicareAutomatic);
@@ -2503,7 +2504,7 @@ function generateRawProjectedPaychecks(
   for (const r of rawPaychecks as Array<(typeof rawPaychecks)[number] & { payrollTaxAutomatic?: boolean; payrollSocialSecurityAutomatic?: boolean; payrollMedicareAutomatic?: boolean }>) {
     if (r.type !== "paycheck") continue;
     const stream = streams.find((s) => s.id === r.streamId);
-    const copiedTreatment = !r.isModified && stream?.pay_frequency === "single" && hasPayrollTreatmentNotes(stream.notes);
+    const copiedTreatment = !r.isModified && hasPayrollTreatmentNotes(stream?.notes);
     if (!r.isModified && !copiedTreatment) continue;
     const override = r.isModified
       ? overrides?.find((o) => o.stream_id === r.streamId && (o.new_date || o.override_date) === r.date && o.action === "modify")

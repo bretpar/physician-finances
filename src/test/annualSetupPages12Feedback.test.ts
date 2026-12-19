@@ -82,9 +82,9 @@ describe("Copy a previous paycheck: VA-style employer whose pay changed during t
     expect(p.medicare).toBe(188.2);
     expect(p.employerRetirement).toBe(649.96);
 
-    // An estimate from Form W-4 stays an estimate; it is not replaced by the copied dollar amount.
+    // Copying starts from the amount actually withheld; a Form W-4 estimate is chosen afterwards.
     const auto = { ...vaSource(), fields: { ...vaSource().fields, federal: { mode: "auto" as const, amount: 0 } } };
-    expect(applyRepresentativePaycheck(auto, december, current)!.source.fields.federal).toEqual({ mode: "auto", amount: 1838.8 });
+    expect(applyRepresentativePaycheck(auto, december, current)!.source.fields.federal).toEqual({ mode: "copied", amount: 1838.8 });
   });
 
   it("carries the funding methods into the staged schedule, and a reopened draft keeps later edits", () => {
