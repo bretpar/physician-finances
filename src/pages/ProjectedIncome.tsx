@@ -8,6 +8,7 @@ import { parseISO } from "date-fns";
 import { PayrollLimitsNote, RetirementLimitNote } from "@/components/tax/PayrollLimitsNote";
 import { getEmployeeDeferralLimit, getCatchUpForDateOfBirth } from "@/lib/retirementContributionRoom";
 import { buildAnnualFinancialPreview } from "@/lib/annualFinancialPreview";
+import { buildPlannerFinancialSummary } from "@/lib/plannerFinancialSummary";
 import { firstPayDateOnOrAfter, payDatesInYear } from "@/lib/paySchedule";
 import { rescaleAutomaticPayrollTax } from "@/lib/paycheckPlanMethods";
 import { hydrateOverridePayrollTax, finalizeOverridePayrollTax, type OverridePayrollHydration } from "@/lib/plannerPayrollOverride";
@@ -514,11 +515,14 @@ export default function ProjectedIncome() {
   const { data: incomeEntries } = useIncomeEntries();
   const { data: businessTransactions } = useTransactions();
   const { data: taxSettings } = useTaxSettings();
-  const { forecastEstimate, forecastDebug, onboardingForecast, payrollTaxReconciliation } = useTaxEstimate();
+  const {
+    forecastEstimate, forecastDebug, onboardingForecast, payrollTaxReconciliation,
+    recordSelection, reconciledYtdSummariesForecast, standaloneEmployeeRetirement, selfEmployedEmployerRetirement, canonicalInputs,
+  } = useTaxEstimate();
   // The Planner shows the shared selected financial year.
   const { year: planYear, position: planYearPosition } = useFinancialYear();
   // CANONICAL withholding — shared with Personal Income + Tax Overview.
-  const canonicalWithholding = useCanonicalWithholding("ProjectedIncome");
+  useCanonicalWithholding("ProjectedIncome");
 
   const addStream = useAddStream();
   const updateStream = useUpdateStream();
@@ -735,24 +739,6 @@ export default function ProjectedIncome() {
   }, [deleteConfirm, projectedPaychecks]);
 
 
-  const actualYTD = useMemo(() => {
-    if (!incomeEntries) return { income: 0, withheld: 0, retirement: 0, deductions: 0 };
-    const year = planYear;
-    const ytd = incomeEntries.filter((e) => e.income_date.startsWith(String(year)));
-    return {
-      income: ytd.reduce((s, e) => s + Number(e.paycheck_amount), 0),
-      // CANONICAL: federal withholding from unified tax engine (handles
-      // legacy rows, YTD catch-up overlap, business + personal entries).
-      // Falls back to per-entry sum during initial load only.
-      withheld:
-        canonicalWithholding.actual.federal > 0
-          ? canonicalWithholding.actual.federal
-          : ytd.reduce((s, e) => s + Number(e.taxes_withheld), 0),
-      retirement: ytd.reduce((s, e) => s + Number(e.retirement_401k), 0),
-      deductions: ytd.reduce((s, e) => s + Number(e.pre_tax_deductions), 0),
-    };
-  }, [incomeEntries, canonicalWithholding, planYear]);
-
   const byMonth = useMemo(() => {
     const map = new Map<number, ProjectedPaycheck[]>();
     for (let i = 0; i < 12; i++) map.set(i, []);
@@ -763,33 +749,42 @@ export default function ProjectedIncome() {
     return map;
   }, [projectedPaychecks]);
 
-  const localExpectedAnnual = actualYTD.income + projectedTotals.grossIncome;
-  // Use centralized tax-engine total when available so this matches Dashboard
-  // (includes investments, personal/W-2, business, and planned income).
-  const expectedAnnual = forecastDebug?.totalGrossIncome ?? localExpectedAnnual;
-  // CANONICAL forecast withholding (actual YTD + projected future paychecks).
-  const projectedWithholding =
-    canonicalWithholding.forecast.federal > 0
-      ? canonicalWithholding.forecast.federal
-      : actualYTD.withheld + projectedTotals.taxesWithheld;
-  const projected401k = actualYTD.retirement + projectedTotals.retirement401k;
+  // Year at a glance: one shared summary built from the full-year estimate,
+  // its own record selection (a merged payment is one record) and the
+  // projected totals above. No ledger rows are summed on this page.
+  const employerReducesByStream = useMemo(() => employerRetirementReducesByStream(streams || [], companies), [streams, companies]);
+  const plannerSummary = useMemo(() => {
+    const planned = (canonicalInputs?.includePlannedTaxInputs ?? null) as any;
+    return buildPlannerFinancialSummary({
+      taxYear: planYear,
+      selection: recordSelection?.actualPlusPlanned ?? null,
+      ytdSummaries: reconciledYtdSummariesForecast,
+      standaloneEmployee: standaloneEmployeeRetirement?.forecast,
+      selfEmployedEmployer: selfEmployedEmployerRetirement?.forecast,
+      recordedHsa: planned
+        ? {
+            payroll: Number(planned.taxSavingsComponents?.payrollHsaPersonal || 0) + Number(planned.taxSavingsComponents?.payrollHsaBusiness || 0),
+            aboveLine: Number(planned.personalNonW2HsaAboveLine || 0) + Number(planned.businessNonW2HsaAboveLine || 0),
+          }
+        : null,
+      projectedTotals,
+      projectedPaychecks,
+      employerReducesByStream,
+      companies: companies as any,
+      estimateGrossIncome: forecastDebug?.totalGrossIncome ?? null,
+      estimateTaxLiability: forecastEstimate?.totalTaxLiability ?? null,
+      planAnnual: annualPreview?.annual ?? null,
+    });
+  }, [planYear, recordSelection, reconciledYtdSummariesForecast, standaloneEmployeeRetirement, selfEmployedEmployerRetirement, canonicalInputs,
+    projectedTotals, projectedPaychecks, employerReducesByStream, companies, forecastDebug, forecastEstimate, annualPreview]);
+  const expectedAnnual = plannerSummary.expectedAnnualIncome;
+  const projected401k = plannerSummary.retirement.employee.total;
+  const projectedEmployerRetirement = plannerSummary.retirement.employer.total;
   const projectedRefund = forecastDebug ? Math.max(0, forecastDebug.countedCreditsTotal - forecastDebug.totalEstimatedTax) : 0;
   const projectedGap = forecastDebug?.remainingTaxDue ?? 0;
-
-  /* ---- Presentation-only roll-ups (no new tax math) ---------------- */
-  const ytdHsa = useMemo(() => {
-    if (!incomeEntries) return 0;
-    const year = String(planYear);
-    return incomeEntries
-      .filter((e) => e.income_date.startsWith(year))
-      .reduce((s, e) => s + Number((e as any).hsa_contribution || 0), 0);
-  }, [incomeEntries, planYear]);
-  const projectedHsa = ytdHsa + (projectedTotals.hsaContribution || 0);
-  const projectedTaxes = forecastEstimate?.totalTaxLiability || 0;
-  const projectedTakeHome = Math.max(
-    0,
-    expectedAnnual - projectedTaxes - projected401k - projectedHsa,
-  );
+  const projectedHsa = plannerSummary.hsa.total;
+  const projectedTaxes = plannerSummary.projectedTaxes;
+  const projectedTakeHome = plannerSummary.takeHome;
   const effectiveRatePct = (() => {
     const r = Number(forecastEstimate?.effectiveRate ?? 0);
     return r <= 1 ? r * 100 : r;
@@ -1710,8 +1705,9 @@ export default function ProjectedIncome() {
                         <p className="text-lg font-semibold text-foreground truncate">{fmt(projectedTaxes)}</p>
                       </div>
                       <div>
-                        <p className="text-xs uppercase tracking-wider text-muted-foreground">Retirement Contributions</p>
+                        <p className="text-xs uppercase tracking-wider text-muted-foreground">Your Retirement Contributions</p>
                         <p className="text-lg font-semibold text-foreground truncate">{fmt(projected401k)}</p>
+                        {projectedEmployerRetirement > 0 && <p className="text-xs text-muted-foreground truncate">Employer adds {fmt(projectedEmployerRetirement)}</p>}
                       </div>
                       <div>
                         <p className="text-xs uppercase tracking-wider text-muted-foreground">HSA Contributions</p>
@@ -1755,8 +1751,9 @@ export default function ProjectedIncome() {
             />
             <SummaryCard
               icon={<PiggyBank className="h-4 w-4" />}
-              label="Retirement Contributions"
+              label="Your Retirement Contributions"
               value={fmt(projected401k)}
+              sublabel={projectedEmployerRetirement > 0 ? `Employer adds ${fmt(projectedEmployerRetirement)}` : undefined}
             />
             <SummaryCard
               icon={<PiggyBank className="h-4 w-4" />}
