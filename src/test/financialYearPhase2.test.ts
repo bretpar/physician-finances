@@ -115,7 +115,7 @@ describe("January payment applied to the prior year's Q4", () => {
   it("annual summary, PDF and CSV read one payments object, credited once", () => {
     const payments = buildRecordedEstimatedPayments([payment], 2026, paymentReportCutoff(today));
     const summary = buildReportsTaxSummary({
-      estimate: { federalGross: 10_000, selfEmployment: 0, niit: 0, stateGross: 0, federalWithheld: 9_000, stateWithheld: 0 },
+      estimate: { federalTax: 10_000, seTax: { total: 0 }, niit: 0, totalTaxLiability: 10_000, federalWithheld: 9_000, stateWithheld: 0, remainingLiability: 1_000 },
       paymentsMade: payments.total,
       reserveSaved: 0,
     });

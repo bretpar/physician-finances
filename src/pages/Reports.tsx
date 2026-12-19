@@ -348,21 +348,8 @@ export default function Reports() {
           .filter((e) => inReportPeriod(e.savings_date, taxYearNum, cutoff))
           .reduce((sum, e) => sum + Number(e.amount), 0);
     return buildReportsTaxSummary({
-      estimate: est
-        ? {
-            // Gross liabilities only: the engine's personalStateTax / businessStateTax /
-            // totalTaxLiability are already net of state withholding.
-            // Includes the Additional Medicare Tax on wages (Form 8959 Part I).
-            federalGross: (est.federalTax || 0) + (est.additionalMedicareWageTax || 0),
-            selfEmployment: est.seTax?.total || 0,
-            niit: est.niit || 0,
-            stateGross: (est.personalStateTaxGross ?? ((est.personalStateTax || 0) + (est.personalStateWithheldCredited || 0)))
-              + (est.businessStateTaxGross ?? ((est.businessStateTax || 0) + (est.businessStateWithheldCredited || 0))),
-            federalWithheld: (est.federalWithheld || 0) + (est.additionalMedicareWithheld || 0),
-            excessSocialSecurityCredit: est.excessSocialSecurityCredit || 0,
-            stateWithheld: est.stateWithheld || 0,
-          }
-        : null,
+      // Engine outputs as they are: the summary adds no tax calculation of its own.
+      estimate: est,
       paymentsMade,
       paymentsByJurisdiction: recordedPayments.byJurisdiction,
       reserveSaved,
@@ -417,7 +404,7 @@ export default function Reports() {
   const taxDisclosures = useMemo(() => [
     ...(recordedPayments.byJurisdiction.unknown > 0 ? [unclassifiedPaymentsNote(recordedPayments.byJurisdiction.unknown, recordedPayments.byJurisdiction.unknownCount)] : []),
     ...(recordedPayments.unassignedQuarter > 0 ? [`${fmt(recordedPayments.unassignedQuarter)} of recorded estimated payments has no quarter assigned; it is in the annual total but not in a quarter row.`] : []),
-    ...((taxSummary.stateWithholdingNotCredited ?? 0) > 0 ? [`${fmt(taxSummary.stateWithholdingNotCredited!)} of state withholding exceeds the estimated state tax and is not credited against federal tax.`] : []),
+    ...((taxSummary.stateWithholdingNotCredited ?? 0) > 0 ? [`${fmt(taxSummary.stateWithholdingNotCredited!)} of state withholding exceeds the state tax it applies to and is not credited against other state or federal tax.`] : []),
     ...(taxCompany !== "all" ? [HOUSEHOLD_ESTIMATE_NOTE(taxCompany)] : []),
   ], [recordedPayments, taxSummary.stateWithholdingNotCredited, taxCompany]);
 

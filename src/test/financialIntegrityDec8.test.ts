@@ -122,7 +122,7 @@ describe("expense refunds reduce expenses", () => {
 describe("each tax credit is applied exactly once", () => {
   it("$1,000 federal + $200 gross state; $80 + $20 withheld; $50 paid; $500 reserves", () => {
     const t = buildReportsTaxSummary({
-      estimate: { federalGross: 1_000, selfEmployment: 0, stateGross: 200, federalWithheld: 80, stateWithheld: 20 },
+      estimate: { federalTax: 1_000, seTax: { total: 0 }, niit: 0, personalStateTaxGross: 200, personalStateWithheldCredited: 20, totalTaxLiability: 1_180, federalWithheld: 80, stateWithheld: 20, remainingLiability: 1_100 },
       paymentsMade: 50, reserveSaved: 500,
     });
     expect(t.totalLiability).toBe(1_200);
@@ -132,7 +132,7 @@ describe("each tax credit is applied exactly once", () => {
   });
 
   it("state withholding beyond the state tax is not credited against federal tax", () => {
-    const t = buildReportsTaxSummary({ estimate: { federalGross: 1_000, selfEmployment: 0, stateGross: 10, federalWithheld: 0, stateWithheld: 50 }, paymentsMade: 0, reserveSaved: 0 });
+    const t = buildReportsTaxSummary({ estimate: { federalTax: 1_000, seTax: { total: 0 }, niit: 0, personalStateTaxGross: 10, personalStateWithheldCredited: 10, totalTaxLiability: 1_000, federalWithheld: 0, stateWithheld: 50, remainingLiability: 1_000 }, paymentsMade: 0, reserveSaved: 0 });
     expect(t.remaining).toBe(1_000);
     expect(t.stateWithholdingNotCredited).toBe(40);
   });

@@ -16,6 +16,7 @@ import { buildFederalFundingPlan } from "@/lib/sourceFundingPlan";
 import { ALLOCATION_BUCKETS } from "@/lib/canonicalEventRecommendation";
 import { buildQuarterRecommendation } from "@/lib/quarterRecommendation";
 import { buildReportsTaxSummary } from "@/lib/reportsDataset";
+import { calculateFullEstimate } from "@/lib/taxEngine";
 import { setupTaxFiguresFromEstimate } from "@/lib/annualSetupSummary";
 
 const MAX_2026 = 11439; // 184,500 × 6.2%
@@ -289,13 +290,16 @@ describe("the credit is applied exactly once", () => {
   });
 
   it("reports subtract it once, separate from withholding", () => {
-    const base = { federalGross: 50_000, selfEmployment: 0, stateGross: 0, federalWithheld: 30_000, stateWithheld: 0 };
-    const before = buildReportsTaxSummary({ estimate: base, paymentsMade: 0, reserveSaved: 0 });
-    const after = buildReportsTaxSummary({ estimate: { ...base, excessSocialSecurityCredit: 361.94 }, paymentsMade: 0, reserveSaved: 0 });
+    const engine = (excessSocialSecurityCredit: number) => calculateFullEstimate({
+      totalIncome: 300_000, w2Income: 300_000, seIncome: 0, preTaxDeductions: 0, retirement401k: 0, businessDeductions: 0,
+      mileageDeduction: 0, taxesWithheld: 30_000, filingStatus: "single", lastYearTax: 0, taxYear: 2026, excessSocialSecurityCredit,
+    });
+    const before = buildReportsTaxSummary({ estimate: engine(0), paymentsMade: 0, reserveSaved: 0 });
+    const after = buildReportsTaxSummary({ estimate: engine(361.94), paymentsMade: 0, reserveSaved: 0 });
     expect(after.federalWithheld).toBe(30_000);
     expect(after.totalLiability).toBe(before.totalLiability);
     expect(after.excessSocialSecurityCredit).toBe(361.94);
-    expect(after.remaining).toBe(19_638.06);
+    expect(after.remaining).toBeCloseTo(before.remaining! - 361.94, 2);
   });
 
   it("Annual Setup takes the credit from its staged plan only, never also from the estimate", () => {

@@ -459,7 +459,7 @@ export interface ReportsTaxSummary {
   stateWithheld: number | null;
   /** Federal + state withholding credited (each exactly once). */
   withheld: number | null;
-  /** State withholding beyond the state liability — not credited against other taxes. */
+  /** State withholding beyond the state tax of its own category (personal or business) — not credited against any other tax. */
   stateWithholdingNotCredited: number | null;
   /** Estimated payments applied to the tax year — all jurisdictions combined. */
   paymentsMade: number;
@@ -467,7 +467,7 @@ export interface ReportsTaxSummary {
   paymentsFederal: number;
   paymentsState: number;
   paymentsUnclassified: number;
-  /** Gross liability − withholding credited − estimated payments. */
+  /** Engine remaining liability (after withholding and federal credits) − estimated payments. */
   remaining: number | null;
   /** Money set aside, not paid. */
   reserveSaved: number;
@@ -476,19 +476,38 @@ export interface ReportsTaxSummary {
 }
 
 /**
- * Every input is explicit: liabilities are GROSS (before withholding) and each
- * credit is subtracted here once. Never pass an engine figure that is already
- * net of withholding (`personalStateTax`, `totalTaxLiability`).
+ * The canonical engine outputs the report reads (a subset of `TaxEstimate`,
+ * from the Actual Only estimate of the report's tax year).
+ */
+export interface ReportsEngineEstimate {
+  federalTax: number;
+  additionalMedicareWageTax?: number;
+  seTax: { total: number };
+  niit: number;
+  personalStateTaxGross?: number;
+  businessStateTaxGross?: number;
+  /** State withholding the engine credited, each capped at its own category's tax. */
+  personalStateWithheldCredited?: number;
+  businessStateWithheldCredited?: number;
+  /** Engine liability, already net of the state withholding credited above. */
+  totalTaxLiability: number;
+  federalWithheld: number;
+  additionalMedicareWithheld?: number;
+  excessSocialSecurityCredit?: number;
+  stateWithheld: number;
+  /** Engine liability after withholding and federal credits, before estimated payments. */
+  remainingLiability: number;
+}
+
+/**
+ * Presents the engine's figures; it calculates no tax of its own. The gross
+ * liability is the engine liability with the state withholding it credited
+ * added back, and the remaining balance is the engine's remaining liability
+ * less the recorded estimated payments. Personal state withholding therefore
+ * never offsets business state tax (or the reverse), exactly as in the engine.
  */
 export function buildReportsTaxSummary(args: {
-  estimate?: {
-    federalGross: number; selfEmployment: number; niit?: number;
-    /** State liability before state withholding. */
-    stateGross: number;
-    federalWithheld: number; stateWithheld: number;
-    /** Excess Social Security credit from recorded paychecks. Never inside federalWithheld. */
-    excessSocialSecurityCredit?: number;
-  } | null;
+  estimate?: ReportsEngineEstimate | null;
   paymentsMade: number;
   /** Split of paymentsMade; when omitted the whole amount is unclassified. */
   paymentsByJurisdiction?: { federal: number; state: number; unknown: number } | null;
@@ -503,17 +522,19 @@ export function buildReportsTaxSummary(args: {
   if (!e) {
     return { available: false, totalLiability: null, federal: null, selfEmployment: null, niit: null, state: null, federalWithheld: null, excessSocialSecurityCredit: null, stateWithheld: null, withheld: null, stateWithholdingNotCredited: null, paymentsMade, paymentsFederal, paymentsState, paymentsUnclassified, remaining: null, reserveSaved, fundingGap: null };
   }
-  const federal = r2(e.federalGross || 0), selfEmployment = r2(e.selfEmployment || 0), niit = r2(e.niit || 0), state = r2(e.stateGross || 0);
-  const federalWithheld = r2(e.federalWithheld || 0), stateWithheld = r2(e.stateWithheld || 0);
-  const excessSocialSecurityCredit = r2(Math.max(0, e.excessSocialSecurityCredit || 0));
-  const totalLiability = r2(federal + selfEmployment + niit + state);
-  // State withholding can only offset state tax (same cap the state engine applies).
-  const stateCredited = Math.min(stateWithheld, state);
-  const withheld = r2(federalWithheld + stateCredited);
-  const remaining = r2(Math.max(0, totalLiability - withheld - excessSocialSecurityCredit - paymentsMade));
+  // Additional Medicare Tax on wages and its withholding stay inside the federal rows.
+  const federal = r2((e.federalTax || 0) + (e.additionalMedicareWageTax || 0));
+  const federalWithheld = r2((e.federalWithheld || 0) + (e.additionalMedicareWithheld || 0));
+  const stateWithheld = r2(e.stateWithheld || 0);
+  const stateCredited = (e.personalStateWithheldCredited || 0) + (e.businessStateWithheldCredited || 0);
+  const remaining = r2(Math.max(0, (e.remainingLiability || 0) - paymentsMade));
   return {
-    available: true, totalLiability, federal, selfEmployment, niit, state,
-    federalWithheld, excessSocialSecurityCredit, stateWithheld, withheld, stateWithholdingNotCredited: r2(stateWithheld - stateCredited),
+    available: true,
+    totalLiability: r2((e.totalTaxLiability || 0) + stateCredited),
+    federal, selfEmployment: r2(e.seTax?.total || 0), niit: r2(e.niit || 0),
+    state: r2((e.personalStateTaxGross || 0) + (e.businessStateTaxGross || 0)),
+    federalWithheld, excessSocialSecurityCredit: r2(e.excessSocialSecurityCredit || 0), stateWithheld,
+    withheld: r2(federalWithheld + stateCredited), stateWithholdingNotCredited: r2(Math.max(0, stateWithheld - stateCredited)),
     paymentsMade, paymentsFederal, paymentsState, paymentsUnclassified, remaining, reserveSaved,
     fundingGap: r2(Math.max(0, remaining - reserveSaved)),
   };
