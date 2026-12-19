@@ -45,7 +45,8 @@ describe("W-2 payroll with employee and employer retirement contributions", () =
   it("the employer match does not reduce take-home", () => {
     expect(s.retirement.employerReducingCash).toBe(0);
     expect(s.hsa).toEqual({ recorded: 300, planned: 450, total: 750 });
-    expect(s.takeHome).toBe(50_000 - 9_000 - 5_000 - 750);
+    // Mandatory pension (2 recorded + 3 planned × $200) is withheld from pay, so it lowers take-home too.
+    expect(s.takeHome).toBe(50_000 - 9_000 - 5_000 - 750 - 1_000);
   });
 
   it("a payment saved as 'deducted before deposit' keeps its own funding; the company setting covers the rest", () => {
@@ -53,7 +54,7 @@ describe("W-2 payroll with employee and employer retirement contributions", () =
     const one = buildPlannerFinancialSummary({ ...input, selection: { personalEntries: [...input.selection.personalEntries, own], linkedEnrichmentEntries: [] } });
     expect(one.retirement.employerReducingCash).toBe(500);
     expect(one.retirement.employeeSeparatelyFunded).toBe(1_000);
-    expect(one.takeHome).toBe(50_000 - 9_000 - 6_000 - 750 - 500);
+    expect(one.takeHome).toBe(50_000 - 9_000 - 6_000 - 750 - 500 - 1_000);
     // Company setting on: legacy payments and its planned paychecks follow it; "in addition to pay" still wins.
     const on = [{ ...companies[0], advancedFieldVisibility: { employer_retirement_contribution: true, employer_retirement_reduces_paycheck: true } }];
     const addition = { ...paycheck("p4", `${Y}-02-28`), notes: withPayrollDetail("", { fund: { er: "addition" } }) };
@@ -118,5 +119,54 @@ describe("mixed W-2, 1099 and K-1 income with a reconciled payment", () => {
     const noEstimate = buildPlannerFinancialSummary({ taxYear: Y, projectedTotals: NONE, estimateGrossIncome: null, planAnnual: { grossCompensation: 30_000, businessRevenue: 12_000 } });
     expect(noEstimate.expectedAnnualIncome).toBe(42_000);
     expect(noEstimate.projectedTaxes).toBe(0);
+  });
+});
+
+describe("VA-style paycheck with a mandatory after-tax pension contribution", () => {
+  const companies = [{ id: "va", name: "VA Medical Center", companyType: "w2", advancedFieldVisibility: {} }];
+  // Recorded VA paycheck: TSP deferral + employer match, $500 mandatory
+  // after-tax pension, $1,500 employer defined-benefit funding.
+  const detail = { ret: { traditional_tsp: 648.96 }, pension: 500, employerDb: 1_500 };
+  const recorded = {
+    id: "va1", income_date: `${Y}-03-15`, income_type: "w2", source_id: "va", company: "VA Medical Center",
+    paycheck_amount: 12_979.20, retirement_401k: 648.96, employer_retirement_contribution: 648.96,
+    notes: withPayrollDetail("", detail),
+  };
+  const planned = { matchStatus: "active", streamId: "va-stream", retirement401k: 648.96, employerRetirementContribution: 648.96, payrollDetail: detail };
+  const input = {
+    taxYear: Y, companies,
+    selection: { personalEntries: [recorded], linkedEnrichmentEntries: [] },
+    projectedTotals: { grossIncome: 12_979.20, retirement401k: 648.96, employerRetirementContribution: 648.96, hsaContribution: 0 },
+    projectedPaychecks: [planned],
+    estimateGrossIncome: 25_958.40, estimateTaxLiability: 4_000,
+  };
+
+  it("take-home subtracts the employee pension exactly once, on top of the TSP deferral", () => {
+    const s = buildPlannerFinancialSummary(input);
+    // 2 × $648.96 elective deferral and 2 × $500 pension stay separate.
+    expect(s.retirement.employee.total).toBe(1_297.92);
+    expect(s.retirement.pension).toEqual({ employee: 1_000, employer: 3_000 });
+    expect(s.retirement.employerReducingCash).toBe(0);
+    // 25,958.40 gross − 4,000 tax − 1,297.92 deferral − 1,000 pension.
+    expect(s.takeHome).toBe(19_660.48);
+    // Removing the pension must move take-home by exactly the pension, no more.
+    const noPension = buildPlannerFinancialSummary({
+      ...input,
+      selection: { personalEntries: [{ ...recorded, notes: withPayrollDetail("", { ...detail, pension: 0 }) }], linkedEnrichmentEntries: [] },
+      projectedPaychecks: [{ ...planned, payrollDetail: { ...detail, pension: 0 } }],
+    });
+    expect(noPension.takeHome - s.takeHome).toBe(1_000);
+  });
+
+  it("employer pension funding never reduces take-home", () => {
+    const s = buildPlannerFinancialSummary(input);
+    const noEmployerDb = buildPlannerFinancialSummary({
+      ...input,
+      selection: { personalEntries: [{ ...recorded, notes: withPayrollDetail("", { ...detail, employerDb: 0 }) }], linkedEnrichmentEntries: [] },
+      projectedPaychecks: [{ ...planned, payrollDetail: { ...detail, employerDb: 0 } }],
+    });
+    expect(noEmployerDb.takeHome).toBe(s.takeHome);
+    expect(noEmployerDb.retirement.pension.employer).toBe(0);
+    expect(noEmployerDb.retirement.employer.total).toBe(s.retirement.employer.total);
   });
 });

@@ -11,6 +11,10 @@
  *    estimate routes them (a contribution linked to a paycheck is not there).
  *  - planned money: `getProjectedTotals` and the still-active occurrences.
  *
+ * Take-home also subtracts the mandatory after-tax employee pension once
+ * (`pension`, in no other field and always withheld from the deposit per
+ * `classifyPaycheck`); employer pension funding is informational, never cash.
+ *
  * Presentation only. Classification comes from the payroll detail tag
  * (`splitEmployeeDeferral`), cash treatment from `resolvePaymentCashTreatment`.
  */
@@ -46,12 +50,12 @@ export interface PlannerFinancialSummary {
     employer: PlannerSummarySplit;
     /** Part of `employer` that the payment or its company setting takes out of the owner's cash. */
     employerReducingCash: number;
-    /** Mandatory after-tax pension and employer pension funding: in no total above. */
+    /** Employee pension is subtracted once in takeHome; employer pension funding is informational only. */
     pension: { employee: number; employer: number };
   };
   /** Employee and individual HSA money (employer HSA is not included). */
   hsa: PlannerSummarySplit;
-  /** income − taxes − employee retirement − employee HSA − only the employer money that reduces cash. */
+  /** income − taxes − employee retirement − employee HSA − only the employer money that reduces cash − mandatory employee pension. */
   takeHome: number;
 }
 
@@ -146,6 +150,7 @@ export function buildPlannerFinancialSummary(input: PlannerFinancialSummaryInput
   const employeeRoth = r2(Math.min(employee.total, roth + plannedRoth));
   const employeeSeparatelyFunded = r2(Math.min(employee.total, eeSeparate + plannedSeparate));
   const employerReducingCash = r2(Math.min(employer.total, erCash + plannedErCash));
+  const pensionEmployee = r2(pensionEe + plannedPensionEe);
 
   const plannedIncome = pos(input.projectedTotals.grossIncome);
   const expectedAnnualIncome = input.estimateGrossIncome != null
@@ -159,9 +164,9 @@ export function buildPlannerFinancialSummary(input: PlannerFinancialSummaryInput
       employee, employeeRoth, employeeTraditional: r2(employee.total - employeeRoth),
       employeePaycheckFunded: r2(employee.total - employeeSeparatelyFunded), employeeSeparatelyFunded,
       employer, employerReducingCash,
-      pension: { employee: r2(pensionEe + plannedPensionEe), employer: r2(pensionEr + plannedPensionEr) },
+      pension: { employee: pensionEmployee, employer: r2(pensionEr + plannedPensionEr) },
     },
     hsa,
-    takeHome: Math.max(0, r2(expectedAnnualIncome - projectedTaxes - employee.total - hsa.total - employerReducingCash)),
+    takeHome: Math.max(0, r2(expectedAnnualIncome - projectedTaxes - employee.total - hsa.total - employerReducingCash - pensionEmployee)),
   };
 }
