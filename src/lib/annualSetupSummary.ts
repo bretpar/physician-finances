@@ -42,6 +42,9 @@ export interface SetupPlanSourceRow {
   socialSecurityStopsOn: string | null;
   /** Paychecks already recorded and confirmed (the rest are estimates). */
   recordedCount: number;
+  /** Regular paychecks in the year and their gross pay, bonuses left out (the per-paycheck basis for W-4 amounts). */
+  regularPaycheckCount: number;
+  regularPaycheckGross: number;
 }
 
 export interface SetupPlanMonth extends PreviewAmounts {
@@ -145,6 +148,7 @@ export function buildSetupPlanView(input: {
         incomeType: src?.incomeType ?? (raw.kind === "w2" ? "w2" : raw.kind === "business" ? "1099" : "other"),
         taxpayer: src?.taxpayer ?? "primary",
         amounts: emptyPreviewAmounts(), taxableIncome: 0, cashReceipts: 0, reservePct: null, socialSecurityStopsOn: null, recordedCount: 0,
+        regularPaycheckCount: 0, regularPaycheckGross: 0,
       };
       rowFor.set(key, out);
       sources.push(out);
@@ -152,6 +156,7 @@ export function buildSetupPlanView(input: {
     addInto(out.amounts, row);
     addInto(annual, row);
     if (row.recorded) { out.recordedCount += 1; recordedPaycheckCount += 1; }
+    if (row.type === "paycheck") { out.regularPaycheckCount += 1; out.regularPaycheckGross = cents(out.regularPaycheckGross + row.grossCompensation); }
     const m = row.month >= 0 && row.month < 12 ? months[row.month] : null;
     if (m) addInto(m, row);
     if (row.socialSecurityCeilingApplied && !out.socialSecurityStopsOn) {

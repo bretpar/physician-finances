@@ -4,7 +4,8 @@
  * stages the draft over copies of the saved schedules and prices it with the
  * Planner's own generator and the shared annual preview.
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { AlertTriangle, Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -53,6 +54,13 @@ export function IncomeStep({ draft, companies, onChange }: Props) {
   const companyById = useMemo(() => new Map(companies.map((c) => [c.id, c] as const)), [companies]);
   // Staged copy of the plan (saved schedules are never changed) and its year, priced once.
   const { staged, yearFor, incomeEntries } = useStagedSetupYear(draft, companies);
+  // Arriving from a W-4 recommendation on page 5: that employer opens at its withholding.
+  const [params] = useSearchParams();
+  const focusKey = params.get("source");
+  useEffect(() => {
+    if (!focusKey) return;
+    document.querySelector(`[data-testid="setup-income-${focusKey}"]`)?.scrollIntoView?.({ block: "start" });
+  }, [focusKey]);
 
   const shown = draft.sources.filter((s) => s.action !== "none" && s.action !== "delete");
   if (shown.length === 0) {
@@ -73,6 +81,7 @@ export function IncomeStep({ draft, companies, onChange }: Props) {
           yearTotals={yearFor(s)}
           stagedPaycheck={staged.paychecks[s.key] ?? null}
           incomeEntries={incomeEntries}
+          focused={s.key === focusKey}
           onSource={(patch) => onChange(updateSetupSource(draft, s.key, patch))}
           onStartChange={() => onChange(setSetupSourceAction(draft, s.key, "modify"))}
         />
@@ -90,7 +99,7 @@ function IssueLine({ issue }: { issue: SetupIssue }) {
   );
 }
 
-function SourceEditor({ source, draft, company, issues, yearTotals, stagedPaycheck, incomeEntries, onSource, onStartChange }: {
+function SourceEditor({ source, draft, company, issues, yearTotals, stagedPaycheck, incomeEntries, focused, onSource, onStartChange }: {
   source: SetupSource;
   draft: AnnualSetupDraft;
   company: SetupCompany | null;
@@ -99,6 +108,8 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
   /** The first paycheck of the staged plan: the same figures the year preview is priced from. */
   stagedPaycheck: SetupPaycheckPreview | null;
   incomeEntries: any[];
+  /** Opened from a W-4 recommendation: the section and its withholding start open. */
+  focused?: boolean;
   onSource: (patch: Partial<SetupSource> | ((s: SetupSource) => SetupSource)) => void;
   onStartChange: () => void;
 }) {
@@ -186,7 +197,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
       title={source.companyName}
       subtitle={`${SETUP_INCOME_TYPE_LABEL[source.incomeType] ?? "Income"}${isW2 ? (source.taxpayer === "spouse" ? " · Spouse" : " · You") : ""} · ${status}`}
       summary={summary}
-      defaultOpen={editable}
+      defaultOpen={editable || focused}
       compact
     >
       {issues.map((i) => <IssueLine key={i.message} issue={i} />)}
@@ -326,7 +337,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
           {isW2 && (
             <>
               <SetupSubsection
-                testId="setup-section-withholding" title="Withholding"
+                testId="setup-section-withholding" title="Withholding" defaultOpen={focused}
                 summary={`Federal ${money2(paycheck.federal)}${f.federal.mode === "auto" ? " (W-4 estimate)" : ""} · Social Security ${money2(paycheck.socialSecurity)} · Medicare ${money2(paycheck.medicare)}${paycheck.state > 0 ? ` · State ${money2(paycheck.state)}` : ""}`}
               >
                 <div className="grid gap-3 sm:grid-cols-3">

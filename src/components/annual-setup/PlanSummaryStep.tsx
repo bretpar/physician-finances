@@ -1,7 +1,9 @@
 /**
  * Annual Financial Setup, page 5: the combined plan summary. Read-only: it
  * shows the same staged year pages 2 and 3 use, priced with the shared tax
- * estimate. Nothing is saved or applied from here.
+ * estimate. Nothing is saved or applied from here. The W-4 recommendations
+ * are the W-4 Annual Planning logic over that same year (annualSetupW4.ts);
+ * they are suggestions and only link back to page 2.
  */
 import { useEffect, useMemo, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -9,12 +11,14 @@ import { AlertTriangle, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useTaxEstimate } from "@/hooks/useTaxEstimate";
 import { useTaxPayments } from "@/hooks/useTaxPayments";
+import { useTaxSettings } from "@/hooks/useTaxSettings";
 import { useProjectedBonuses, useProjectedStreams } from "@/hooks/useProjectedIncome";
 import { plannerTransferDuplicates } from "@/lib/annualSetupPlannerTransfer";
 import { activationScopeBlockers } from "@/lib/annualSetupApproval";
 import { annualSetupAssumptions, type AnnualSetupDraft, type SetupCompany, type StagedAnnualSetup } from "@/lib/annualSetup";
 import { getTodayLocalDateString } from "@/lib/localDate";
 import { buildSetupPlanView, prepareSetupBaseline, setupForecastIncomeFromInputs, setupMonthName, setupPlanEstimate, setupTaxFiguresFromEstimate, type SetupPlanSourceRow } from "@/lib/annualSetupSummary";
+import { buildSetupW4Recommendations, type SetupW4Employer, type SetupW4Recommendations } from "@/lib/annualSetupW4";
 import { cn } from "@/lib/utils";
 import { PreviewRow, SETUP_INCOME_TYPE_LABEL, setupMoney, SourceSection } from "./SetupFields";
 import { useStagedSetupYear } from "./useStagedSetupYear";
@@ -83,6 +87,116 @@ function SourceBreakdown({ row }: { row: SetupPlanSourceRow }) {
   );
 }
 
+function W4EmployerRow({ e, onReview }: { e: SetupW4Employer; onReview: (step: number, sourceKey?: string) => void }) {
+  const ready = e.recommendedStep4c != null && e.change != null;
+  const direction = e.change?.direction ?? "none";
+  const recommended = e.recommendedStep4c ?? 0;
+  return (
+    <div className="rounded-lg border border-border p-3" data-testid={`plan-w4-employer-${e.streamId}`} data-direction={direction} data-recommended={e.recommendedStep4c ?? undefined}>
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 space-y-0.5">
+          <p className="text-sm font-medium text-card-foreground [overflow-wrap:anywhere]">
+            {e.company}{e.taxpayer === "spouse" && <span className="font-normal text-muted-foreground"> · Spouse</span>}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            {e.plannedPerPaycheck != null
+              ? `${setupMoney(e.plannedPerPaycheck)} federal withholding planned each paycheck · ${e.annualPaychecks} paychecks`
+              : "Federal withholding each paycheck is not known yet."}
+          </p>
+          {ready && direction === "none" && (
+            <p className="text-sm text-card-foreground">
+              {recommended > 0 ? `Your extra ${setupMoney(recommended)} each paycheck already fits the year.` : "No extra withholding needed."}
+            </p>
+          )}
+          {ready && direction !== "none" && (
+            <>
+              <p className="text-sm font-semibold text-card-foreground">
+                {direction === "increase"
+                  ? `Withhold ${setupMoney(e.change.changeAmountPerPaycheck)} more each paycheck`
+                  : `You could withhold ${setupMoney(e.change.changeAmountPerPaycheck)} less each paycheck`}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {e.usesW4Estimate
+                  ? `Form W-4 Step 4(c) of ${setupMoney(recommended)}, for ${setupMoney(e.totalPerPaycheck ?? 0)} each paycheck in total.`
+                  : `That is ${setupMoney(e.totalPerPaycheck ?? 0)} of federal income tax each paycheck (Form W-4 Step 4(c) of ${setupMoney(recommended)}).`}
+              </p>
+            </>
+          )}
+          {!ready && e.missing.length > 0 && <p className="text-xs text-muted-foreground">Still needed: {e.missing.join(", ")}.</p>}
+          {e.capacityFlag !== "ok" && (
+            <p className="text-xs text-muted-foreground">
+              {e.capacityFlag === "exceeds_net_pay"
+                ? "This is more than the take-home pay in each paycheck, so it cannot be withheld in full."
+                : "This would take more than half of each paycheck in federal withholding."}
+            </p>
+          )}
+        </div>
+        {e.sourceKey && (
+          <Button variant="outline" size="sm" className="h-8 shrink-0 text-xs" data-testid={`plan-w4-review-${e.streamId}`} onClick={() => onReview(2, e.sourceKey!)}>
+            Review paycheck settings
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function W4Recommendations({ w4, calculating, onReview }: { w4: SetupW4Recommendations; calculating: boolean; onReview: (step: number, sourceKey?: string) => void }) {
+  if (w4.status === "no_w2") return null;
+  const planned = w4.employers.filter((e) => e.hasIncome);
+  return (
+    <div className="glass-card space-y-3 rounded-xl p-4" data-testid="plan-w4" data-status={w4.status}>
+      <div>
+        <h2 className="text-sm font-semibold text-card-foreground">W-4 recommendations</h2>
+        <p className="text-xs text-muted-foreground">Optional. Based on your household's combined income for {w4.taxYear}.</p>
+      </div>
+      {w4.status !== "ready" ? (
+        <p className="text-sm text-muted-foreground" data-testid="plan-w4-unavailable">
+          {calculating && <Loader2 className="mr-1 inline h-3 w-3 animate-spin" aria-hidden />}
+          {calculating ? "Calculating…" : w4.status === "no_estimate"
+            ? "A tax estimate for this plan is not available, so no withholding amount is suggested."
+            : "A few details are missing, so no withholding amount is suggested for any employer yet."}
+        </p>
+      ) : (
+        <div className="divide-y divide-border/60">
+          <PreviewRow label={`Projected federal tax for ${w4.taxYear}`} value={setupMoney(w4.projectedFederalTax ?? 0)} />
+          {Math.abs((w4.projectedFederalTax ?? 0) - (w4.payrollShare ?? 0)) > 0.5 && (
+            <PreviewRow label={w4.fundBusinessThroughPayroll ? "Part to cover through paychecks (business tax included)" : "Part to cover through paychecks"} value={setupMoney(w4.payrollShare ?? 0)} />
+          )}
+          <PreviewRow label="Federal withholding planned from paychecks" value={setupMoney(w4.plannedWithholding)} />
+          {w4.otherPayrollCredits > 0.5 && <PreviewRow label="Other payroll credits on your return" value={setupMoney(w4.otherPayrollCredits)} />}
+          <PreviewRow
+            label={(w4.shortfall ?? 0) > 0.5 ? "Projected shortfall" : (w4.surplus ?? 0) > 0.5 ? "Projected surplus" : "Projected shortfall"}
+            value={setupMoney((w4.shortfall ?? 0) > 0.5 ? w4.shortfall ?? 0 : (w4.surplus ?? 0) > 0.5 ? w4.surplus ?? 0 : 0)}
+            strong
+          />
+        </div>
+      )}
+      {w4.status === "ready" && !w4.fundBusinessThroughPayroll && w4.businessFundedSeparately > 0.5 && (
+        <p className="text-xs text-muted-foreground" data-testid="plan-w4-business-separate">
+          {setupMoney(w4.businessFundedSeparately)} of federal tax on business income is left to your tax reserves and estimated payments, as you chose. It is not in these amounts.
+        </p>
+      )}
+      {w4.status === "ready" && w4.fundBusinessThroughPayroll && (w4.businessUnfunded > 0.5 || w4.reservesAlsoPlanned > 0.5) && (
+        <p className="text-xs text-muted-foreground" data-testid="plan-w4-business-payroll">
+          You chose to fund business tax through paychecks.
+          {w4.businessUnfunded > 0.5 && ` ${setupMoney(w4.businessUnfunded)} of it is more than a year of paychecks can carry and is not in these amounts.`}
+          {w4.reservesAlsoPlanned > 0.5 && ` This plan also sets aside ${setupMoney(w4.reservesAlsoPlanned)} from business income; that only needs to cover state tax.`}
+        </p>
+      )}
+      {planned.length > 0 && (
+        <div className="space-y-2">
+          {planned.map((e) => <W4EmployerRow key={e.streamId} e={e} onReview={onReview} />)}
+        </div>
+      )}
+      <p className="text-xs text-muted-foreground">
+        One household amount is divided across your employers, so following every line does not withhold twice. Nothing changes unless you edit a
+        paycheck; approving the plan keeps the withholding you entered.
+      </p>
+    </div>
+  );
+}
+
 /** The plan exactly as shown on this page, for the Approve button. */
 export interface PlanApprovalContext {
   draft: AnnualSetupDraft;
@@ -94,7 +208,7 @@ export interface PlanApprovalContext {
 }
 
 export function PlanSummaryStep({ draft, companies, onEditStep, onApprovalContext }: {
-  draft: AnnualSetupDraft; companies: ReadonlyArray<SetupCompany>; onEditStep: (step: number) => void;
+  draft: AnnualSetupDraft; companies: ReadonlyArray<SetupCompany>; onEditStep: (step: number, sourceKey?: string) => void;
   onApprovalContext?: (context: PlanApprovalContext | null) => void;
 }) {
   const year = draft.targetYear;
@@ -126,6 +240,19 @@ export function PlanSummaryStep({ draft, companies, onEditStep, onApprovalContex
     return setupTaxFiguresFromEstimate(estimate, preview, recordedTotal, { recordedPayments, forecastIncome: estimate ? forecastIncome : null });
   }, [preview, estimate, recordedPayments, forecastIncome]);
   const plan = useMemo(() => (preview && tax ? buildSetupPlanView({ draft, staged, preview, tax }) : null), [draft, staged, preview, tax]);
+
+  // W-4 recommendations: the W-4 Annual Planning logic over this staged year and the same estimate.
+  const { data: taxSettings } = useTaxSettings();
+  const fundBusinessThroughPayroll = taxSettings?.fundBusinessTaxThroughPayroll === true;
+  const debug = estimate ? taxResult.forecastDebug : null;
+  const w4 = useMemo(
+    () => (plan ? buildSetupW4Recommendations({
+      draft, sources: plan.sources, estimate: taxLoading ? null : estimate, fundBusinessThroughPayroll,
+      additionalMedicareWithheld: Number(debug?.actualAdditionalMedicareWithheld ?? 0) + Number(debug?.projectedAdditionalMedicareWithheld ?? 0),
+      excessSocialSecurityCredit: Number(debug?.actualExcessSocialSecurityCredit ?? 0) + Number(debug?.projectedExcessSocialSecurityCredit ?? 0),
+    }) : null),
+    [plan, draft, estimate, taxLoading, debug, fundBusinessThroughPayroll],
+  );
 
   const { data: savedStreams } = useProjectedStreams();
   const { data: savedBonuses } = useProjectedBonuses();
@@ -260,10 +387,11 @@ export function PlanSummaryStep({ draft, companies, onEditStep, onApprovalContex
             <Note>
               {taxLoading && f.liability == null && <Loader2 className="mr-1 inline h-3 w-3 animate-spin" aria-hidden />}
               The tax figure is an estimate of federal and state income tax and self-employment tax for the household. Money set aside is a
-              reserve, not a payment. Social Security and Medicare taken from paychecks are not part of it. Suggestions for changing your
-              withholding or reserves are not included here.
+              reserve, not a payment. Social Security and Medicare taken from paychecks are not part of it.
             </Note>
           </Card>
+
+          {w4 && <W4Recommendations w4={w4} calculating={taxLoading} onReview={onEditStep} />}
 
           <div className="flex items-center justify-between pt-2">
             <h2 className="text-sm font-semibold text-foreground">By employer and business</h2>

@@ -120,11 +120,13 @@ export default function AnnualSetup() {
   useEffect(() => { setEdited(null); }, [targetYear]);
   const draft = edited && edited.targetYear === targetYear ? edited : baseDraft;
 
-  const goTo = (next: number) =>
+  /** `sourceKey` opens that employer's withholding on page 2; any other move clears it. */
+  const goTo = (next: number, sourceKey?: string) =>
     setParams((prev) => {
       const p = new URLSearchParams(prev);
       p.set("year", String(targetYear));
       p.set("step", String(clampStep(next)));
+      if (sourceKey && clampStep(next) === 2) p.set("source", sourceKey); else p.delete("source");
       return p;
     }, { replace: true });
 
@@ -140,9 +142,9 @@ export default function AnnualSetup() {
     }
   };
 
-  const move = async (next: number) => {
+  const move = async (next: number, sourceKey?: string) => {
     if (await persist(next)) {
-      goTo(next);
+      goTo(next, sourceKey);
       window.scrollTo({ top: 0 });
     }
   };
