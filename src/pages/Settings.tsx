@@ -1512,6 +1512,9 @@ export function CompaniesSection() {
                                   : opt.key === "employer_hsa_contribution"
                                     ? "Employer HSA contribution reduces my paycheck"
                                     : "Health insurance premiums are pre-tax payroll (Section 125)";
+                              const rothOption = toggleOptions.find((o) => o.key === "roth_retirement");
+                              // The Roth field is set under Employee retirement contribution while that is on.
+                              if (opt.key === "roth_retirement" && visibility.retirement_401k) return null;
                               return (
                                 <div key={opt.key} className="space-y-1.5">
                                   <label className="flex items-center gap-2 text-xs text-foreground cursor-pointer">
@@ -1544,27 +1547,43 @@ export function CompaniesSection() {
                                     </div>
                                   )}
                                   {opt.key === "retirement_401k" && visibility[opt.key] && (
-                                    <RetirementFundingSelect
-                                      side="employee"
-                                      className="pl-6"
-                                      label="Default for new payments: how is it funded?"
-                                      testId="settings-company-employee_retirement_funding"
-                                      value={resolveRetirementFundingDefaults(normalizeFilingType(getValue(company, "companyType") as string), savedVisibility).employee}
-                                      onChange={(v) => setField(company.id, "advancedFieldVisibility", { ...savedVisibility, [EMPLOYEE_RETIREMENT_FUNDING_KEY]: v } as unknown as typeof savedVisibility)}
-                                    />
+                                    <div className="ml-2 space-y-2 border-l border-border pl-4" data-testid="settings-company-employee-retirement-settings">
+                                      <p className="text-[11px] text-muted-foreground">
+                                        <span className="font-medium text-foreground">Tax treatment: Pre-tax.</span>{" "}
+                                        {rothOption ? "Roth (post-tax) contributions go in their own field, so no amount is counted twice." : "Lowers your taxable income."}
+                                      </p>
+                                      {rothOption && (
+                                        <label className="flex items-start gap-2 text-[11px] text-foreground cursor-pointer">
+                                          <Checkbox
+                                            className="mt-0.5"
+                                            data-testid="settings-company-roth_retirement"
+                                            checked={visibility.roth_retirement}
+                                            onCheckedChange={(v) => setField(company.id, "advancedFieldVisibility", { ...savedVisibility, roth_retirement: !!v })}
+                                          />
+                                          <span>Also show a Roth (post-tax) contribution field</span>
+                                        </label>
+                                      )}
+                                      <RetirementFundingSelect
+                                        side="employee"
+                                        label="Funding method for new payments"
+                                        testId="settings-company-employee_retirement_funding"
+                                        value={resolveRetirementFundingDefaults(normalizeFilingType(getValue(company, "companyType") as string), savedVisibility).employee}
+                                        onChange={(v) => setField(company.id, "advancedFieldVisibility", { ...savedVisibility, [EMPLOYEE_RETIREMENT_FUNDING_KEY]: v } as unknown as typeof savedVisibility)}
+                                      />
+                                    </div>
                                   )}
                                   {childKey === EMPLOYER_RETIREMENT_REDUCES_PAYCHECK_KEY && visibility[opt.key] && (
                                     <div data-testid={`settings-company-${childKey}`}>
                                       <RetirementFundingSelect
                                         side="employer"
-                                        className="pl-6"
-                                        label="Default for new payments: how is it funded?"
+                                        className="ml-2 border-l border-border pl-4"
+                                        label="Funding method for new payments"
                                         testId="settings-company-employer_retirement_funding"
                                         value={resolveRetirementFundingDefaults(normalizeFilingType(getValue(company, "companyType") as string), savedVisibility).employer}
                                         onChange={(v) => setField(company.id, "advancedFieldVisibility", { ...savedVisibility, ...employerFundingSettingsPatch(v) } as unknown as typeof savedVisibility)}
                                       />
                                       <p className="pl-6 pt-1 text-[10px] text-muted-foreground">
-                                        "Deducted before deposit" is the earlier "reduces my paycheck" setting. Payments already saved keep their own treatment.
+                                        Payments already saved keep their own funding method.
                                       </p>
                                     </div>
                                   )}

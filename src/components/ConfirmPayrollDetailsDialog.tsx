@@ -152,7 +152,7 @@ export default function ConfirmPayrollDetailsDialog({ entry, open, onOpenChange 
         <dl className="space-y-1 rounded-lg border border-border p-3 text-sm">
           {postTaxCents > 0 && (
             <div className="flex justify-between" data-testid="confirm-payroll-post-tax">
-              <dt className="text-muted-foreground">After-tax deductions (saved)</dt>
+              <dt className="text-muted-foreground">Post-tax deductions (saved)</dt>
               <dd className="tabular-nums font-medium">−{usd(fromCents(postTaxCents))}</dd>
             </div>
           )}

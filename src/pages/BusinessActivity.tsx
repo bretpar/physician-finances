@@ -59,7 +59,6 @@ import { useAuthoritativePayments } from "@/hooks/useAuthoritativePayments";
 import ConsolidatedPaymentDetails from "@/components/ConsolidatedPaymentDetails";
 import { readRetirementFunding, resolveFormFunding, resolveRetirementFundingDefaults, stripRetirementSeparate, withRetirementFunding } from "@/lib/paymentCashTreatment";
 import { carryPayrollDetail, retirementCashSplit, stripPayrollDetail, type EmployeeRetirementFunding, type EmployerRetirementFunding } from "@/lib/payrollDetail";
-import RetirementFundingSelect from "@/components/RetirementFundingSelect";
 import { calculatedNetOfRecord } from "@/lib/depositReconciliation";
 import { savedForTaxesOfPayment } from "@/lib/taxRecordSelection";
 import ConnectToPaymentDialog from "@/components/ConnectToPaymentDialog";
@@ -824,17 +823,6 @@ export default function Transactions() {
       - (employerReducesPaycheck.hsa ? num(incomeForm.employer_hsa_contribution) : 0));
   }, [grossIncome, incomeForm.taxes_withheld, incomeForm.pre_tax_deductions, incomeRetirementCash, incomeForm.healthcare_deduction, incomeForm.hsa_contribution, incomeForm.employer_hsa_contribution, employerReducesPaycheck]);
 
-  /** Change a funding method; a Net Received still equal to the estimate follows it, a typed amount is kept. */
-  const setIncomeFunding = (patch: Partial<Pick<IncomeFormState, "funding_employee" | "funding_employer">>) => setIncomeForm((f) => {
-    const followsEstimate = f.net_received !== "" && Math.abs(num(f.net_received) - calculatedNet) < 0.005;
-    const next = { ...f, ...patch };
-    if (!followsEstimate) return next;
-    const after = retirementCashSplit({
-      employee: num(f.retirement_401k), employer: num(f.employer_retirement_contribution),
-      funding: { ee: next.funding_employee || incomeFunding.effective.ee, er: next.funding_employer || incomeFunding.effective.er },
-    });
-    return { ...next, net_received: String(Math.round(Math.max(0, calculatedNet + incomeRetirementCash.fromDeposit - after.fromDeposit) * 100) / 100) };
-  });
 
   // ─── Open Income Add ───
   function openAddIncome() {
@@ -2741,7 +2729,7 @@ export default function Transactions() {
                   {(showField("retirement_401k") || showField("employer_retirement_contribution") || showField("healthcare_deduction") || showField("hsa_contribution") || showField("employer_hsa_contribution") || showField("pre_tax_deductions")) && (
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       {showField("retirement_401k") && (<div><Label className="text-xs text-muted-foreground mb-1.5 block">{normalizeFilingType(incomeForm.income_type) === "1099_schedule_c" ? "Employee Retirement Contribution (Solo 401(k))" : "Employee Retirement Contribution"}<LegacyNote field="retirement_401k" /></Label><Input type="number" min="0" step="0.01" value={incomeForm.retirement_401k} onChange={(e) => setIncomeForm((f) => ({ ...f, retirement_401k: e.target.value }))} placeholder="0.00" data-testid="ba-income-employee-retirement" /></div>)}
-                      {showField("employer_retirement_contribution") && (<div><Label className="text-xs text-muted-foreground mb-1.5 block">Employer Retirement Contribution<LegacyNote field="employer_retirement_contribution" /></Label><Input type="number" min="0" step="0.01" value={incomeForm.employer_retirement_contribution} onChange={(e) => setIncomeForm((f) => ({ ...f, employer_retirement_contribution: e.target.value }))} placeholder="0.00" data-testid="ba-income-employer-retirement" /><p className="text-[10px] text-muted-foreground mt-1">{employerReducesPaycheck.retirement ? "Deducted from your paycheck based on this company's settings" : "Not deducted from your paycheck"}</p></div>)}
+                      {showField("employer_retirement_contribution") && (<div><Label className="text-xs text-muted-foreground mb-1.5 block">Employer Retirement Contribution<LegacyNote field="employer_retirement_contribution" /></Label><Input type="number" min="0" step="0.01" value={incomeForm.employer_retirement_contribution} onChange={(e) => setIncomeForm((f) => ({ ...f, employer_retirement_contribution: e.target.value }))} placeholder="0.00" data-testid="ba-income-employer-retirement" /><p className="text-[10px] text-muted-foreground mt-1">{incomeFunding.effective.er === "deducted" ? "Deducted from this payment" : incomeFunding.effective.er === "after" ? "Funded separately, not deducted from this payment" : "Paid by the company in addition to this payment"}</p></div>)}
                       {showField("healthcare_deduction") && (<div><Label className="text-xs text-muted-foreground mb-1.5 block">Health Insurance<LegacyNote field="healthcare_deduction" /></Label><Input type="number" min="0" step="0.01" value={incomeForm.healthcare_deduction} onChange={(e) => setIncomeForm((f) => ({ ...f, healthcare_deduction: e.target.value }))} placeholder="0.00" /></div>)}
                       {showField("hsa_contribution") && (<div><Label className="text-xs text-muted-foreground mb-1.5 block">Employee HSA Contribution<LegacyNote field="hsa_contribution" /></Label><Input type="number" min="0" step="0.01" value={incomeForm.hsa_contribution} onChange={(e) => setIncomeForm((f) => ({ ...f, hsa_contribution: e.target.value }))} placeholder="0.00" data-testid="ba-income-employee-hsa" /></div>)}
                       {showField("employer_hsa_contribution") && (<div><Label className="text-xs text-muted-foreground mb-1.5 block">Employer HSA Contribution<LegacyNote field="employer_hsa_contribution" /></Label><Input type="number" min="0" step="0.01" value={incomeForm.employer_hsa_contribution} onChange={(e) => setIncomeForm((f) => ({ ...f, employer_hsa_contribution: e.target.value }))} placeholder="0.00" data-testid="ba-income-employer-hsa" /><p className="text-[10px] text-muted-foreground mt-1">{employerReducesPaycheck.hsa ? "Deducted from your paycheck based on this company's settings" : "Not deducted from your paycheck"}</p></div>)}
@@ -2749,25 +2737,10 @@ export default function Transactions() {
                     </div>
                   )}
 
-                  {(num(incomeForm.retirement_401k) > 0 || num(incomeForm.employer_retirement_contribution) > 0) && (
-                    <div className="space-y-2" data-testid="ba-income-retirement-funding">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        {num(incomeForm.retirement_401k) > 0 && (
-                          <RetirementFundingSelect side="employee" testId="ba-income-funding-employee" value={incomeFunding.effective.ee}
-                            onChange={(v) => setIncomeFunding({ funding_employee: v })} />
-                        )}
-                        {num(incomeForm.employer_retirement_contribution) > 0 && (
-                          <RetirementFundingSelect side="employer" testId="ba-income-funding-employer" value={incomeFunding.effective.er}
-                            onChange={(v) => setIncomeFunding({ funding_employer: v })} />
-                        )}
-                      </div>
-                      <p className="text-[10px] text-muted-foreground">
-                        Only the expected bank deposit changes. The contribution stays saved on this payment and is counted once.
-                        {incomeRetirementCash.afterDeposit > 0 && grossIncome > 0 && (
-                          <> Remaining cash after you fund {fmt(incomeRetirementCash.afterDeposit)} yourself: <strong data-testid="ba-income-remaining-cash">{fmt(Math.max(0, (num(incomeForm.net_received) || calculatedNet) - incomeRetirementCash.afterDeposit))}</strong>.</>
-                        )}
-                      </p>
-                    </div>
+                  {incomeRetirementCash.afterDeposit > 0 && grossIncome > 0 && (
+                    <p className="text-[10px] text-muted-foreground" data-testid="ba-income-retirement-funding">
+                      Remaining cash after you fund {fmt(incomeRetirementCash.afterDeposit)} of retirement contributions separately: <strong data-testid="ba-income-remaining-cash">{fmt(Math.max(0, (num(incomeForm.net_received) || calculatedNet) - incomeRetirementCash.afterDeposit))}</strong>.
+                    </p>
                   )}
 
 

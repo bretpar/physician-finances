@@ -22,8 +22,7 @@ import { recommendDeferralAdjustments } from "@/lib/annualPayrollTax";
 import { InvestmentIncompleteNotice } from "@/components/tax/InvestmentIncompleteNotice";
 import { FSA_KINDS, FSA_LABELS, fsaTotal, readPlannerFsa, plannerFsaNotes, projectFsa, readFsaConfigs, type FsaKind } from "@/lib/fsaDeductions";
 import { PLANNER_DEDUCTION_FIELDS, resolvePaycheckFieldVisibility } from "@/lib/paycheckFieldVisibility";
-import RetirementFundingSelect from "@/components/RetirementFundingSelect";
-import { resolveFormFunding, resolveRetirementFundingDefaults } from "@/lib/paymentCashTreatment";
+import { resolveRetirementFundingDefaults } from "@/lib/paymentCashTreatment";
 import { retirementCashSplit, type EmployeeRetirementFunding, type EmployerRetirementFunding, type RetirementFunding } from "@/lib/payrollDetail";
 import { employerMatchFormulaByStream, isW2CompanyType, plannerEmployerInput, plannerEmployerNotes } from "@/lib/employerMatchPaycheck";
 import { fsaConfigsByStream, healthcarePretaxByStream } from "@/hooks/useProjectedIncome";
@@ -2816,7 +2815,7 @@ export default function ProjectedIncome() {
                       {showField("retirement_401k") && (
                         <div className="space-y-1.5">
                           <Label className="text-xs text-muted-foreground">
-                            {showField("roth_retirement") || num(form.retirement_roth) > 0 ? "Traditional 401(k) / 403(b) / TSP" : "401(k) / 403(b) / Solo 401(k)"}
+                            {showField("roth_retirement") || num(form.retirement_roth) > 0 ? "Pre-tax 401(k) / 403(b) / TSP" : "401(k) / 403(b) / Solo 401(k)"}
                             <DefaultBadge field="retirement_401k" />
                           </Label>
                           <Input type="number" min="0" step="0.01" placeholder="0.00"
@@ -2831,7 +2830,7 @@ export default function ProjectedIncome() {
                       )}
                       {showField("roth_retirement") && (
                         <div className="space-y-1.5">
-                          <Label className="text-xs text-muted-foreground">Roth 401(k) / 403(b) / TSP</Label>
+                          <Label className="text-xs text-muted-foreground">Roth (post-tax) 401(k) / 403(b) / TSP</Label>
                           <Input type="number" min="0" step="0.01" placeholder="0.00"
                             data-testid="planner-roth-retirement"
                             value={form.retirement_roth}
@@ -2840,7 +2839,7 @@ export default function ProjectedIncome() {
                       )}
                       {showField("mandatory_pension") && (
                         <div className="space-y-1.5">
-                          <Label className="text-xs text-muted-foreground">Mandatory pension (after-tax)</Label>
+                          <Label className="text-xs text-muted-foreground">Mandatory pension (post-tax)</Label>
                           <Input type="number" min="0" step="0.01" placeholder="0.00"
                             data-testid="planner-mandatory-pension"
                             value={form.mandatory_pension}
@@ -2856,26 +2855,6 @@ export default function ProjectedIncome() {
                             onChange={(e) => setField("employer_retirement_contribution", e.target.value)} />
                         </div>
                       )}
-                      {(() => {
-                        // Funding methods: picked, else saved on this plan / copied paycheck, else the employer default.
-                        const view = resolveFormFunding({
-                          chosen: { employee: form.funding_employee, employer: form.funding_employer },
-                          saved: formClassifiedSource?.detail.fund, defaults: editingId ? null : formFundingDefaults,
-                          employerReduces: formEmployerReduces.retirement,
-                        }).effective;
-                        return (
-                          <>
-                            {num(form.retirement_401k) + num(form.retirement_roth) > 0 && (
-                              <RetirementFundingSelect side="employee" testId="planner-funding-employee" value={view.ee}
-                                onChange={(v) => setForm((p) => ({ ...p, funding_employee: v }))} />
-                            )}
-                            {num(form.employer_retirement_contribution) > 0 && (
-                              <RetirementFundingSelect side="employer" testId="planner-funding-employer" value={view.er}
-                                onChange={(v) => setForm((p) => ({ ...p, funding_employer: v }))} />
-                            )}
-                          </>
-                        );
-                      })()}
                       {showField("employer_db_pension") && (
                         <div className="space-y-1.5">
                           <Label className="text-xs text-muted-foreground">Employer pension funding</Label>
@@ -2929,7 +2908,7 @@ export default function ProjectedIncome() {
                       ))}
                       {showField("after_tax_deductions") && (
                         <div className="space-y-1.5">
-                          <Label className="text-xs text-muted-foreground">Other after-tax deductions</Label>
+                          <Label className="text-xs text-muted-foreground">Other post-tax deductions</Label>
                           <Input type="number" min="0" step="0.01" placeholder="0.00"
                             data-testid="planner-after-tax"
                             value={form.after_tax_deductions}
@@ -3216,31 +3195,12 @@ export default function ProjectedIncome() {
                           <AccordionItem value="retirement" className={cn(!showsDeductions && "border-b-0")}>
                             <AccordionTrigger className="py-2 text-sm">Retirement</AccordionTrigger>
                             <AccordionContent className="grid grid-cols-2 gap-2 pb-3">
-                              {ovVis.show("retirement_401k") && field(ovVis.show("roth_retirement") || rothAmt > 0 ? "Traditional contribution" : "Employee contribution", "retirement_401k", "override-employee-retirement")}
-                              {ovVis.show("roth_retirement") && field("Roth contribution", "retirement_roth", "override-roth-retirement")}
-                              {ovVis.show("mandatory_pension") && field("Mandatory pension (after-tax)", "mandatory_pension", "override-mandatory-pension")}
+                              {ovVis.show("retirement_401k") && field(ovVis.show("roth_retirement") || rothAmt > 0 ? "Pre-tax contribution" : "Employee contribution", "retirement_401k", "override-employee-retirement")}
+                              {ovVis.show("roth_retirement") && field("Roth contribution (post-tax)", "retirement_roth", "override-roth-retirement")}
+                              {ovVis.show("mandatory_pension") && field("Mandatory pension (post-tax)", "mandatory_pension", "override-mandatory-pension")}
                               {ovVis.show("employer_retirement_contribution") &&
                                 field("Employer contribution", "employer_retirement_contribution", "override-employer-retirement")}
                               {ovVis.show("employer_db_pension") && field("Employer pension funding", "employer_db_pension", "override-employer-db-pension")}
-                              {(() => {
-                                const m = overrideMoney();
-                                const view = resolveFormFunding({
-                                  chosen: { employee: overrideForm.funding_employee, employer: overrideForm.funding_employer },
-                                  saved: m.savedFunding, employerReduces: m.employerReduces,
-                                }).effective;
-                                return (
-                                  <>
-                                    {num(overrideForm.retirement_401k) + num(overrideForm.retirement_roth) > 0 && (
-                                      <RetirementFundingSelect side="employee" testId="override-funding-employee" value={view.ee}
-                                        onChange={(v) => setOverrideForm((p) => ({ ...p, funding_employee: v }))} />
-                                    )}
-                                    {(num(overrideForm.employer_retirement_contribution) > 0 || Number(overridePayroll?.entry?.employerRetirementContribution) > 0) && (
-                                      <RetirementFundingSelect side="employer" testId="override-funding-employer" value={view.er}
-                                        onChange={(v) => setOverrideForm((p) => ({ ...p, funding_employer: v }))} />
-                                    )}
-                                  </>
-                                );
-                              })()}
                               {!ovVis.show("roth_retirement") && rothAmt > 0 && (
                                 <p className="col-span-2 text-xs text-muted-foreground" data-testid="override-roth-kept-note">
                                   Also keeps {fmtFull(rothAmt)} Roth, which this employer's settings hide.
@@ -3264,7 +3224,7 @@ export default function ProjectedIncome() {
                                     onChange={(e) => setOverrideForm((p) => ({ ...p, fsa_included: { ...p.fsa_included, [k]: e.target.value } }))} />
                                 </div>
                               ))}
-                              {ovVis.show("after_tax_deductions") && field("Other after-tax", "after_tax_deductions", "override-after-tax")}
+                              {ovVis.show("after_tax_deductions") && field("Other post-tax", "after_tax_deductions", "override-after-tax")}
                             </AccordionContent>
                           </AccordionItem>
                           )}
@@ -3661,8 +3621,8 @@ export default function ProjectedIncome() {
                 return [
                   ...(c.traditional > 0 ? [{ label: c.roth > 0 ? "− Traditional retirement" : "− 401(k)", value: fmtFull(c.traditional), mono: true }] : []),
                   ...(c.roth > 0 ? [{ label: "− Roth retirement", value: fmtFull(c.roth), mono: true }] : []),
-                  ...(c.pension > 0 ? [{ label: "− Mandatory pension (after-tax)", value: fmtFull(c.pension), mono: true }] : []),
-                  ...(c.otherAfterTax > 0 ? [{ label: "− Other after-tax", value: fmtFull(c.otherAfterTax), mono: true }] : []),
+                  ...(c.pension > 0 ? [{ label: "− Mandatory pension (post-tax)", value: fmtFull(c.pension), mono: true }] : []),
+                  ...(c.otherAfterTax > 0 ? [{ label: "− Other post-tax", value: fmtFull(c.otherAfterTax), mono: true }] : []),
                 ];
               })(),
               ...FSA_KINDS.filter((k) => (e.fsaDeductions?.[k] || 0) > 0).map((k) => ({ label: `− ${FSA_LABELS[k]}`, value: fmtFull(e.fsaDeductions?.[k] ?? 0), mono: true })),

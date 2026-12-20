@@ -107,7 +107,7 @@ export interface ReportsRetirementArgs {
 }
 
 const PRE_TAX = "Pre-tax (traditional) — reduces federal taxable wages; counts toward the elective deferral limit";
-const ROTH = "Roth (after-tax) — counts toward the elective deferral limit; does not reduce taxable wages";
+const ROTH = "Roth (post-tax) — counts toward the elective deferral limit; does not reduce taxable wages";
 const STANDALONE_PRE_TAX = "Pre-tax as recorded (standalone records do not record a Roth split)";
 
 export function buildReportsRetirement(args: ReportsRetirementArgs): ReportsRetirement {
@@ -222,7 +222,7 @@ export function buildReportsRetirement(args: ReportsRetirementArgs): ReportsReti
       side = "review"; label = `${seg} — ${r.accountLabel ?? "SEP IRA"} employee contribution`; treatment = "Needs review — not counted as a deferral or employer deposit";
     } else if (r.category === "ira") {
       side = "ira"; label = r.accountLabel ?? "IRA";
-      treatment = accountType === "roth_ira" ? "Roth (after-tax)" : "Traditional — deductibility not determined";
+      treatment = accountType === "roth_ira" ? "Roth (post-tax)" : "Traditional — deductibility not determined";
     } else if (r.funding === "Employer") {
       side = "employer"; treatment = "Employer-funded";
       label = r.source === "Paycheck" ? `${seg} employer contributions (recorded with pay)` : `${seg} employer contributions — standalone ${r.accountLabel ?? ""}`.trim();
@@ -271,7 +271,7 @@ export function buildReportsRetirement(args: ReportsRetirementArgs): ReportsReti
     "Roth deferrals are listed separately where a paycheck or year-to-date summary records them; deferrals with no Roth amount recorded are shown as pre-tax. Both count toward the elective deferral limit; only pre-tax deferrals reduce federal taxable wages. Confirm the split against pay statements.",
   ];
   const money = (n: number) => `$${r2(n).toLocaleString("en-US", { minimumFractionDigits: 2 })}`;
-  if (pension.employee > 0 || pension.employer > 0) notes.push(`Pension, not included in any total above: ${money(pension.employee)} of mandatory after-tax employee pension contributions and ${money(pension.employer)} of employer pension funding recorded on paychecks. Neither is an elective deferral or an employer plan contribution here.`);
+  if (pension.employee > 0 || pension.employer > 0) notes.push(`Pension, not included in any total above: ${money(pension.employee)} of mandatory post-tax employee pension contributions and ${money(pension.employer)} of employer pension funding recorded on paychecks. Neither is an elective deferral or an employer plan contribution here.`);
   if (pension.employeeInSummaries > 0 || pension.employerInSummaries > 0) notes.push(`Year-to-date summaries record ${money(pension.employeeInSummaries)} of mandatory employee pension contributions and ${money(pension.employerInSummaries)} of employer pension funding for their whole periods; these may repeat paychecks recorded in the same period and are not included in any total.`);
   if (out.some((l) => l.earner === "not_recorded")) notes.push("Contributions with no company (such as IRAs) do not record whether they belong to the taxpayer or the spouse.");
   if (sources.droppedDuplicateIds.length > 0) notes.push(`${sources.droppedDuplicateIds.length} standalone ${sources.droppedDuplicateIds.length === 1 ? "record is" : "records are"} linked to a paycheck and counted once, on the paycheck.`);

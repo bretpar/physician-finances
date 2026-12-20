@@ -77,8 +77,7 @@ import {
 import { isW2FilingType } from "@/lib/filingTypes";
 import { getTotalFederalPaid, getCanonicalTotalFederalPayrollTaxes, getFederalIncomeTaxWithheld } from "@/lib/federalWithholding";
 import { postTaxTotal, readPayrollDetail } from "@/lib/payrollDetail";
-import RetirementFundingSelect from "@/components/RetirementFundingSelect";
-import { resolveFormFunding, resolveRetirementFundingDefaults } from "@/lib/paymentCashTreatment";
+import { resolveRetirementFundingDefaults } from "@/lib/paymentCashTreatment";
 import type { EmployeeRetirementFunding, EmployerRetirementFunding } from "@/lib/payrollDetail";
 import { buildPaycheckMoneyPayload, hydratePaycheckClassified, paycheckCalculatedNet, paycheckTraditionalRetirement, type PaycheckMoneyContext } from "@/lib/personalPaycheckPayload";
 import { calculatePaycheckProfileSavings } from "@/lib/paycheckProfileSavings";
@@ -520,17 +519,6 @@ export default function PersonalIncome() {
     savedRetirement: savedMoney.retirement,
     fundingDefaults,
   }), [stateIncomeTaxEnabled, employerReducesPaycheck, savedMoney, fundingDefaults]);
-  /** Funding methods the form shows (picked, else saved, else default / legacy behaviour). */
-  const fundingView = resolveFormFunding({
-    chosen: { employee: form.funding_employee, employer: form.funding_employer },
-    saved: readPayrollDetail(savedMoney.notes).fund, defaults: fundingDefaults, employerReduces: employerReducesPaycheck.retirement,
-  }).effective;
-  /** Change a funding method; a Net Received still equal to the estimate follows it, a typed amount is kept. */
-  const setFunding = (patch: Partial<Pick<FormState, "funding_employee" | "funding_employer">>) => setForm((f) => {
-    const next = { ...f, ...patch };
-    const followsEstimate = f.net_received !== "" && Math.abs(num(f.net_received) - paycheckCalculatedNet(f, moneyCtx)) < 0.005;
-    return followsEstimate ? { ...next, net_received: String(paycheckCalculatedNet(next, moneyCtx)) } : next;
-  });
   // Traditional elective deferrals only: Roth and after-tax pension money
   // never lower taxable wages or the paycheck recommendation.
   const traditionalRetirement = useMemo(() => paycheckTraditionalRetirement(form, moneyCtx), [form, moneyCtx]);
@@ -1709,7 +1697,7 @@ export default function PersonalIncome() {
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       {showField("retirement_401k") && (
                         <div>
-                          <Label className="text-xs text-muted-foreground mb-1.5 block">{rothVisible || num(form.retirement_roth) > 0 ? "Traditional retirement contribution" : "Employee retirement contribution"}</Label>
+                          <Label className="text-xs text-muted-foreground mb-1.5 block">{rothVisible || num(form.retirement_roth) > 0 ? "Pre-tax retirement contribution" : "Employee retirement contribution"}</Label>
                           <Input data-testid="paycheck-401k-input" type="number" min="0" step="0.01" placeholder="0.00" value={form.retirement_pretax} onChange={(e) => setField("retirement_pretax", e.target.value)} />
                           {!rothVisible && num(form.retirement_roth) > 0 && (
                             <p className="text-[10px] text-muted-foreground mt-1" data-testid="paycheck-hidden-roth-note">Plus {fmt(num(form.retirement_roth))} Roth on this paycheck, kept as Roth. This employer's settings hide the Roth field.</p>
@@ -1719,7 +1707,7 @@ export default function PersonalIncome() {
                       {rothVisible && (
                         <div>
                           <Label className="text-xs text-muted-foreground mb-1.5 flex items-center gap-1">
-                            Roth retirement contribution
+                            Roth retirement contribution (post-tax)
                             <InfoTooltip label="About Roth retirement contributions">
                               Your Roth contribution from this paycheck (Roth 401(k), 403(b), TSP or 457(b)). Lowers your take-home pay, not your taxable wages. Counts toward your yearly contribution limit.
                             </InfoTooltip>
@@ -1727,16 +1715,12 @@ export default function PersonalIncome() {
                           <Input data-testid="paycheck-roth-input" type="number" min="0" step="0.01" placeholder="0.00" value={form.retirement_roth} onChange={(e) => setField("retirement_roth", e.target.value)} />
                         </div>
                       )}
-                      {num(form.retirement_pretax) + num(form.retirement_roth) > 0 && (
-                        <RetirementFundingSelect side="employee" testId="paycheck-funding-employee" value={fundingView.ee}
-                          onChange={(v) => setFunding({ funding_employee: v })} />
-                      )}
                       {showField("mandatory_pension") && (
                         <div>
                           <Label className="text-xs text-muted-foreground mb-1.5 flex items-center gap-1">
-                            Mandatory after-tax pension
+                            Mandatory post-tax pension
                             <InfoTooltip label="About mandatory pension contributions">
-                              A required pension contribution taken after tax (for example FERS). Lowers your take-home pay only; it is not an elective retirement contribution and never lowers taxable wages.
+                              A required post-tax pension contribution (for example FERS). Lowers your take-home pay only; it is not an elective retirement contribution and never lowers taxable wages.
                             </InfoTooltip>
                           </Label>
                           <Input data-testid="paycheck-pension-input" type="number" min="0" step="0.01" placeholder="0.00" value={form.mandatory_pension} onChange={(e) => setField("mandatory_pension", e.target.value)} />
@@ -1764,8 +1748,6 @@ export default function PersonalIncome() {
                               )}
                             </p>
                           )}
-                          <RetirementFundingSelect side="employer" className="mt-1.5" testId="paycheck-funding-employer" value={fundingView.er}
-                            onChange={(v) => setFunding({ funding_employer: v })} />
                         </div>
                       )}
                       {showField("employer_db_pension") && (
@@ -1859,9 +1841,9 @@ export default function PersonalIncome() {
                       {showField("after_tax_deductions") && (
                         <div>
                           <Label className="text-xs text-muted-foreground mb-1.5 flex items-center gap-1">
-                            Other after-tax deductions
-                            <InfoTooltip label="About other after-tax deductions">
-                              Deductions taken after tax (for example life insurance or union dues). Lower your take-home pay only.
+                            Other post-tax deductions
+                            <InfoTooltip label="About other post-tax deductions">
+                              Post-tax deductions (for example life insurance or union dues). Lower your take-home pay only.
                             </InfoTooltip>
                           </Label>
                           <Input data-testid="paycheck-after-tax-input" type="number" min="0" step="0.01" placeholder="0.00" value={form.after_tax_deductions} onChange={(e) => setField("after_tax_deductions", e.target.value)} />

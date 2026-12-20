@@ -474,14 +474,14 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                   )}
                   {fieldShown("postTax") && (
                     <div className="space-y-2">
-                      <MoneyField label="After-tax deductions" value={f.postTax} onChange={(v) => { keep("postTax"); setField({ postTax: v }); }} />
+                      <MoneyField label="Post-tax deductions" value={f.postTax} onChange={(v) => { keep("postTax"); setField({ postTax: v }); }} />
                       {actions("postTax")}
                     </div>
                   )}
                   {fieldShown("pension") && (
                     <div className="space-y-2">
                       <MoneyField
-                        label="After-tax pension contribution" testId="setup-mandatory-pension" value={f.pension}
+                        label="Mandatory post-tax pension contribution" testId="setup-mandatory-pension" value={f.pension}
                         onChange={(v) => { keep("pension"); setField({ pension: v }); }}
                         hint="Lowers your deposit, not your taxable wages."
                       />

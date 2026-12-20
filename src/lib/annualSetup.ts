@@ -792,8 +792,8 @@ export interface StagedAnnualSetup {
 }
 
 const BENEFIT_LABEL: Record<SetupBenefitField, string> = {
-  healthcare: "Healthcare premium", hsa: "HSA", dental: "Dental", vision: "Vision", otherPreTax: "Other pre-tax", postTax: "After-tax",
-  pension: "After-tax pension contribution", employerDb: "Employer pension funding",
+  healthcare: "Healthcare premium", hsa: "HSA", dental: "Dental", vision: "Vision", otherPreTax: "Other pre-tax", postTax: "Post-tax",
+  pension: "Mandatory post-tax pension contribution", employerDb: "Employer pension funding",
   fsa_health: "Health FSA", fsa_dependent_care: "Dependent Care FSA", fsa_limited_purpose: "Limited Purpose FSA",
 };
 export const SETUP_BENEFIT_FIELDS = Object.keys(BENEFIT_LABEL) as SetupBenefitField[];

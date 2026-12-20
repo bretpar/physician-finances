@@ -95,7 +95,7 @@ describe("recorded retirement contributions", () => {
   });
 
   it("classifies Roth where the record establishes it and counts a linked payroll mirror once", () => {
-    expect(line("not_recorded", /Roth IRA/)).toMatchObject({ amount: 7_000, treatment: "Roth (after-tax)" });
+    expect(line("not_recorded", /Roth IRA/)).toMatchObject({ amount: 7_000, treatment: "Roth (post-tax)" });
     expect(r.employeeTotal).toBe(2_300);
     expect(r.employerTotal).toBe(7_000);
     expect(r.iraTotal).toBe(7_000);

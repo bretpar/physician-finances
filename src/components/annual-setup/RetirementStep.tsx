@@ -218,7 +218,7 @@ function RetirementSource({ source, year, company, paycheck, yearRow, deposits, 
             <SelectTrigger><SelectValue placeholder="Traditional" /></SelectTrigger>
             <SelectContent>
               <SelectItem value="traditional">Traditional (before tax)</SelectItem>
-              <SelectItem value="roth">Roth (after tax)</SelectItem>
+              <SelectItem value="roth">Roth (post-tax)</SelectItem>
             </SelectContent>
           </Select>
         </Field>

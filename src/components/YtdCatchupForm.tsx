@@ -377,7 +377,7 @@ export function YtdCatchupForm({ initial, onSaved, onCancel, incomeProfileType, 
             <Input type="number" inputMode="decimal" value={postTax} onChange={(e) => setPostTax(e.target.value)} placeholder="0.00" />
             {isW2Source && (
               <div className="mt-3">
-                <Label htmlFor="ytd-mandatory-pension">Required after-tax pension contributions</Label>
+                <Label htmlFor="ytd-mandatory-pension">Mandatory post-tax pension contributions</Label>
                 <Input id="ytd-mandatory-pension" data-testid="ytd-catchup-mandatory-pension" type="number" inputMode="decimal" value={pension} onChange={(e) => setPension(e.target.value)} placeholder="0.00" />
                 <p className="mt-1 text-xs text-muted-foreground">For example FERS. Enter it here, not in the total above or in retirement contributions.</p>
               </div>

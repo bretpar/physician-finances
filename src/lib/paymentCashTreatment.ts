@@ -34,13 +34,13 @@ export interface PaymentCashTreatment {
 /* ─── Funding method: labels, company defaults, payment notes ─── */
 
 export const EMPLOYEE_FUNDING_LABELS: Record<EmployeeRetirementFunding, string> = {
-  deducted: "Deducted before deposit",
-  after: "Contributed after deposit",
+  deducted: "Payroll deduction (taken out of my pay)",
+  after: "Funded separately (I contribute after I'm paid)",
 };
 export const EMPLOYER_FUNDING_LABELS: Record<EmployerRetirementFunding, string> = {
-  deducted: "Deducted before deposit",
-  after: "Contributed after deposit",
-  addition: "Employer-funded in addition to pay",
+  deducted: "Payroll deduction (reduces my pay)",
+  after: "Funded separately (contributed after I'm paid)",
+  addition: "Paid by employer in addition to my pay",
 };
 
 /** Company default keys, stored beside the existing "reduces my paycheck" setting. */
