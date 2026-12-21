@@ -19,6 +19,7 @@ import { useRetirementContributions } from "@/hooks/useRetirementContributions";
 import { useTaxPayments } from "@/hooks/useTaxPayments";
 import { useTaxSavings } from "@/hooks/useTaxSavings";
 import { useCompanies } from "@/contexts/CompanyContext";
+import { buildReportCompanyResolver } from "@/lib/reportsCompany";
 import { useMileageYTD, useMileageEntries } from "@/hooks/useMileage";
 import { buildProfitLoss } from "@/lib/reportsProfitLoss";
 import { buildReportsRetirement } from "@/lib/reportsRetirement";
@@ -166,6 +167,9 @@ export default function Reports() {
   const { data: lineageRows } = useLineageConfirmationsQuery();
   const { confirmedGroupIds: lineageConfirmations } = useMemo(() => parseLineageConfirmations(lineageRows), [lineageRows]);
 
+  // Records follow their saved company id, so a renamed company keeps its history.
+  const companyResolver = useMemo(() => buildReportCompanyResolver(companies as any[]), [companies]);
+
   // One recorded-actuals dataset for the summary, worksheets, PDF and CSV.
   const dataset = useMemo(
     () =>
@@ -300,7 +304,7 @@ export default function Reports() {
     // Payroll premiums are already out of W-2 wages — informational.
     const payrollHealthPremiums = personalEntries
       .filter((e: any) => e.include_in_tax_estimate !== false && !isAwaitingActualReview(e) && inReportPeriod(e.income_date, taxYearNum, cutoff))
-      .filter((e: any) => taxCompany === "all" || e.company === taxCompany)
+      .filter((e: any) => companyResolver.matches(e, taxCompany))
       .reduce((s, e) => s + Number((e as any).healthcare_deduction || 0), 0);
     // Standalone employee plan contributions come from the same deduplicated
     // records as the retirement section: paycheck-linked mirrors are excluded,
@@ -327,7 +331,7 @@ export default function Reports() {
       retirementReview,
       ownerLevelTotal: hsaSummary.deductibleTotal + selfEmployedHealth,
     };
-  }, [hsaRows, today, personalEntries, dataset.enrichmentEntries, sched, k1Active, retirement.standaloneEmployee, taxYearNum, cutoff, taxCompany, taxSettings?.hsaCoverageType, taxSettings?.hsaAge55Catchup, taxSettings?.hsaCoveragePeriods]);
+  }, [hsaRows, today, personalEntries, dataset.enrichmentEntries, sched, k1Active, retirement.standaloneEmployee, taxYearNum, cutoff, taxCompany, companyResolver, taxSettings?.hsaCoverageType, taxSettings?.hsaAge55Catchup, taxSettings?.hsaCoveragePeriods]);
 
   // Recorded estimated payments: one rule (applied tax year + reporting cutoff)
   // for the annual total and the quarterly rows. Withholding is never included.
@@ -575,11 +579,8 @@ export default function Reports() {
     URL.revokeObjectURL(url);
   }
 
-  const companyNames = useMemo(() => {
-    const names = new Set(transactions.map((t) => t.entity).filter(Boolean));
-    companies.forEach((c) => names.add(c.name));
-    return [...names].filter((n) => n !== "Unassigned").sort();
-  }, [transactions, companies]);
+  // One option per company (current name); a saved name is listed only when it matches no company.
+  const companyNames = useMemo(() => companyResolver.options(transactions), [companyResolver, transactions]);
 
   // Every year that has any saved record — not only business transactions.
   const years = useMemo(() => {

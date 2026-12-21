@@ -11,6 +11,7 @@
  *   • mileage dollars           → `getMileageEntryDeduction`
  * Saved records are never changed; lineage gross is an in-memory copy.
  */
+import { buildReportCompanyResolver } from "@/lib/reportsCompany";
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
 import { buildIncomeClassifier } from "@/lib/incomeTransactionClassification";
 import { applyYtdMirrorAmounts } from "@/lib/ytdBusinessReconciliation";
@@ -255,10 +256,9 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
   const cutoff = args.cutoff || `${taxYear}-12-31`;
   const companies = args.companies as Row[];
   const byId = new Map(companies.map((c) => [String(c.id), c]));
-  const byName = new Map(companies.map((c) => [String(c.name), c]));
-  const companyOf = (t: Row): Row | undefined => (t.source_id && byId.get(String(t.source_id))) || byName.get(String(t.entity || ""));
-  const passesFilter = (name: string | undefined, entity?: string | null) =>
-    companyFilter === "all" || name === companyFilter || (!!entity && entity === companyFilter);
+  // Saved company id first, saved name only for older records (reportsCompany.ts).
+  const resolver = buildReportCompanyResolver(companies);
+  const companyOf = (t: Row): Row | undefined => resolver.companyOf(t);
 
   const active = (args.transactions as Row[]).filter((t) => !t.status || t.status === "active");
   const entriesAll = ((args.incomeEntries ?? []) as Row[]);
@@ -293,7 +293,7 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
   for (const t of countable) {
     if (isExcludedFromBusiness(t)) continue; // transfers, report-excluded, personal
     if (!inReportPeriod(t.transaction_date, taxYear, cutoff)) continue;
-    if (!passesFilter(companyOf(t)?.name, t.entity)) continue;
+    if (!resolver.matches(t, companyFilter)) continue;
     if (isAwaitingActualReview(t)) { pendingCount += 1; pendingAmount += abs(t.amount); continue; }
     eligible.push(t);
   }
@@ -333,7 +333,7 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
   let unmapped = 0;
   const worksheets: ReportWorksheet[] = [];
   for (const c of companies) {
-    if (!isBusinessReportingCompany(c as any) || !passesFilter(c.name)) continue;
+    if (!isBusinessReportingCompany(c as any) || (companyFilter !== "all" && c.name !== companyFilter)) continue;
     const txs = txBy.get(String(c.id)) ?? [];
     const mileage = mileageBy.get(String(c.id)) || 0;
     const homeOffice = homeBy.get(String(c.id)) || 0;

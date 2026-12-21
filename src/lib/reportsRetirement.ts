@@ -13,6 +13,7 @@
  * Mandatory after-tax pension and employer pension funding are reported apart
  * and are never part of the employee, employer or grand totals.
  */
+import { buildReportCompanyResolver } from "@/lib/reportsCompany";
 import { annualizeContributionAmount, getAccountTypeLabel } from "@/hooks/useRetirementContributions";
 import { dedupeRetirementSources } from "@/lib/retirementCanonicalInput";
 import { buildPlannerHistory } from "@/lib/retirementPlannerView";
@@ -114,7 +115,7 @@ export function buildReportsRetirement(args: ReportsRetirementArgs): ReportsReti
   const { taxYear, cutoff, companyFilter = "all" } = args;
   const companies = args.companies as Row[];
   const byId = new Map(companies.map((c) => [String(c.id), c]));
-  const byName = new Map(companies.map((c) => [String(c.name), c]));
+  const resolver = buildReportCompanyResolver(companies);
 
   // Recorded paychecks: in the period, counted, confirmed as actual, once each.
   const seen = new Set<string>();
@@ -130,7 +131,7 @@ export function buildReportsRetirement(args: ReportsRetirementArgs): ReportsReti
     if (e.include_in_tax_estimate === false && !isReconciledYtdLedgerCopy(e, args.ytdSummaries)) return [];
     if (isAwaitingActualReview(e) || !inReportPeriod(e.income_date, taxYear, cutoff)) return [];
     seen.add(String(e.id));
-    const company = (e.source_id && byId.get(String(e.source_id))) || byName.get(String(e.company || ""));
+    const company = resolver.companyOf(e);
     // Traditional + Roth, a year-to-date ledger copy at its reconciled remainder.
     const amounts = ledgerRetirementAmounts(e, args.ytdSummaries);
     rothOf.set(String(e.id), Math.max(0, r2(amounts.employee - amounts.pretax)));
@@ -278,7 +279,7 @@ export function buildReportsRetirement(args: ReportsRetirementArgs): ReportsReti
   if (possibleDuplicateAmount > 0) notes.push(`$${r2(possibleDuplicateAmount).toLocaleString("en-US", { minimumFractionDigits: 2 })} of standalone contributions matches a paycheck amount and may be the same money; both are shown until confirmed.`);
   if (scheduleDerivedTotal > 0) notes.push(`$${r2(scheduleDerivedTotal).toLocaleString("en-US", { minimumFractionDigits: 2 })} comes from recurring contribution schedules up to the cutoff. These are scheduled amounts, not verified payments; confirm against account statements.`);
   const uncountedNote = describeUncountedRetirement(
-    (args.uncountedRecords ?? []).filter((r) => inReportPeriod(r.date, taxYear, cutoff) && (companyFilter === "all" || r.companyName === companyFilter)),
+    (args.uncountedRecords ?? []).filter((r) => inReportPeriod(r.date, taxYear, cutoff) && resolver.matches(r, companyFilter)),
   );
   if (uncountedNote) notes.push(uncountedNote);
   if (reviewTotal > 0) notes.push("SEP IRA employee contributions are listed for review and are not included in the employee or employer totals.");

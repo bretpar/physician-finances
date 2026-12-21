@@ -11,7 +11,8 @@
  * reduces the category; a negative income row is a reversal.
  */
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
-import { getBusinessReportingCompanyNames } from "@/lib/reportingAggregation";
+import { isBusinessReportingCompany } from "@/lib/reportingAggregation";
+import { buildReportCompanyResolver } from "@/lib/reportsCompany";
 import { getMileageEntryDeduction } from "@/hooks/useMileage";
 import { mapLegacyCategory } from "@/components/ExpenseCategoryCombobox";
 import { getScheduleCMeta } from "@/lib/scheduleC";
@@ -41,7 +42,7 @@ export function buildProfitLoss(args: {
   /** Lineage-applied active transactions (all years). */
   transactions: readonly Row[];
   companies: readonly Row[];
-  /** "all" or a company name. */
+  /** "all" or a company's current name. */
   company?: string;
   from?: string | null;
   to?: string | null;
@@ -54,17 +55,20 @@ export function buildProfitLoss(args: {
   const from = args.from || "";
   const to = args.to || "";
   const companies = args.companies as Row[];
-  const businessNames = getBusinessReportingCompanyNames(companies as any);
-  const allowed = (name: string | null | undefined) =>
-    !!name && businessNames.has(name) && (company === "all" || name === company);
-  const nameOf = (id: unknown) => companies.find((c) => c.id === id)?.name as string | undefined;
+  // A record follows its saved company id, so a renamed company keeps its history;
+  // the saved name is only used for older records without an id.
+  const resolver = buildReportCompanyResolver(companies);
+  const allowed = (row: Row) => {
+    const c = resolver.companyOf(row);
+    return !!c && isBusinessReportingCompany(c as any) && (company === "all" || c.name === company);
+  };
 
   let grossIncome = 0, txExpenses = 0, expenseCredits = 0, pendingCount = 0, pendingAmount = 0;
   const byCategory: Record<string, number> = {};
   const expenseRows: Row[] = [];
   for (const t of args.transactions as Row[]) {
     if (t.transaction_type !== "income" && t.transaction_type !== "expense") continue;
-    if (isExcludedFromBusiness(t as any) || !allowed(t.entity)) continue;
+    if (isExcludedFromBusiness(t as any) || !allowed(t)) continue;
     const date = String(t.transaction_date || "").slice(0, 10);
     if ((from && date < from) || (to && date > to)) continue;
     const amount = Number(t.amount) || 0;
@@ -87,7 +91,7 @@ export function buildProfitLoss(args: {
   const fromMonth = from.slice(0, 7), toMonth = to.slice(0, 7);
   let mileage = 0;
   for (const e of (args.mileageEntries ?? []) as Row[]) {
-    if (!allowed(nameOf(e.company_id))) continue;
+    if (!allowed({ company_id: e.company_id })) continue;
     const key = `${e.year}-${String(e.month).padStart(2, "0")}`;
     if ((fromMonth && key < fromMonth) || (toMonth && key > toMonth)) continue;
     mileage += getMileageEntryDeduction(e);
@@ -104,7 +108,7 @@ export function buildProfitLoss(args: {
   for (const d of (args.homeOfficeDeductions ?? []) as Row[]) {
     if (!d.include_in_tax_calculation || d.status !== "active" || d.tax_year == null) continue;
     if (Number(d.tax_year) < fromYear || Number(d.tax_year) > toYear) continue;
-    if (!allowed(nameOf(d.company_id))) continue;
+    if (!allowed({ company_id: d.company_id })) continue;
     homeOffice += Number(d.allowed_amount) || 0;
   }
   if (homeOffice > 0) byCategory[HOME_OFFICE_REPORT_LABEL] = r2(homeOffice);

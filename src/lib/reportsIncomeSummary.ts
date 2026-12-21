@@ -11,6 +11,7 @@
  * Scope is recorded activity in the tax year up to the reporting cutoff
  * (no Planner projections, no conversions still awaiting review).
  */
+import { buildReportCompanyResolver } from "@/lib/reportsCompany";
 import { classifyPersonalIncome } from "@/lib/incomeClassification";
 import { computeInvestmentPosition, type InvestmentPosition } from "@/lib/investmentCalculation";
 import { isExcludedFromBusiness } from "@/lib/businessExclusion";
@@ -79,6 +80,7 @@ export function buildReportsIncomeSummary(args: ReportsIncomeSummaryArgs): Repor
   const { taxYear, companyFilter = "all", cutoff = null } = args;
   const companyByName = new Map(args.companies.map((c: any) => [c.name, c]));
   const companyById = new Map(args.companies.map((c: any) => [String(c.id), c]));
+  const resolver = buildReportCompanyResolver(args.companies as any[]);
 
   let bizW2 = 0, biz1099 = 0, k1Active = 0, k1Passive = 0, bizOther = 0, ledgerInterest = 0;
   // Same canonical classification as the tax estimate and Business Profit.
@@ -89,7 +91,7 @@ export function buildReportsIncomeSummary(args: ReportsIncomeSummaryArgs): Repor
     if (t.status && t.status !== "active") continue;
     if (!inReportPeriod(t.transaction_date, taxYear, cutoff)) continue;
     if (isAwaitingActualReview(t)) continue;
-    if (!args.transactionsPrefiltered && companyFilter !== "all" && t.entity !== companyFilter) continue;
+    if (!args.transactionsPrefiltered && !resolver.matches(t, companyFilter)) continue;
     const mirrorAmount = args.ytdMirrorAmounts?.get(String(t.id));
     const amt = mirrorAmount !== undefined ? mirrorAmount : Math.abs(Number(t.amount) || 0);
     const classified = classifier.classify(t);
@@ -107,7 +109,7 @@ export function buildReportsIncomeSummary(args: ReportsIncomeSummaryArgs): Repor
 
   // Same Personal Income rows the tax estimate counts.
   const personal = args.personalEntries.filter(
-    (e) => e.include_in_tax_estimate !== false && !isAwaitingActualReview(e) && (companyFilter === "all" || e.company === companyFilter),
+    (e) => e.include_in_tax_estimate !== false && !isAwaitingActualReview(e) && resolver.matches(e, companyFilter),
   );
   const investmentPosition = computeInvestmentPosition({
     investmentEntries: args.investmentEntries as any[],
