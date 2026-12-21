@@ -16,7 +16,7 @@ import { useTaxSettings } from "@/hooks/useTaxSettings";
 import { useFeatureAccess } from "@/hooks/useFeatureAccess";
 import { closedCompanyIdsOn } from "@/lib/companyClosure";
 import { useAnnualSetupRecords, useApproveAnnualSetup, usePrepareAnnualSetupApproval, useSaveAnnualSetupDraft } from "@/hooks/useAnnualSetup";
-import { plannerApprovalAllowed, plannerApprovalTitle, stableJson, type ApprovalPreparation } from "@/lib/annualSetupApproval";
+import { plannerApprovalAllowed, plannerApprovalTitle, setupApprovalState, stableJson, type ApprovalPreparation } from "@/lib/annualSetupApproval";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -183,7 +183,9 @@ export default function AnnualSetup() {
 
   const approving = save.isPending || prepareApproval.isPending || approvePlan.isPending;
   const unsaved = !record || stableJson(record.draft_inputs) !== stableJson(draft);
-  const alreadyApproved = record?.status === "active" && !unsaved;
+  // Approved means the saved revision is the approved one; saved changes still wait for approval.
+  const approvalState = setupApprovalState(record, unsaved);
+  const alreadyApproved = approvalState === "approved";
   // Approval needs the saved setup (database change 0012), a finished summary and nothing left to fix.
   const canApprove = plannerApprovalAllowed(plannerAccess) && available && !!planContext && planContext.draft === draft && planContext.blockingCount === 0
     && (planContext.baseline != null || record?.status === "active") && !alreadyApproved && !approving;
@@ -287,9 +289,11 @@ export default function AnnualSetup() {
         <div className="flex gap-3 rounded-lg border border-primary/20 bg-primary/5 p-3 text-sm">
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden />
           <p>
-            {unsaved
-              ? `Your ${targetYear} plan is approved. Changes you make here apply once you approve the plan again.`
-              : `Your ${targetYear} plan is already approved. This shows the details saved with it.`}
+            {approvalState === "approved"
+              ? `Your ${targetYear} plan is already approved. This shows the details saved with it.`
+              : approvalState === "saved_changes"
+                ? `Your ${targetYear} plan is approved, but the changes saved here are not part of it yet. They apply once you approve the plan again.`
+                : `Your ${targetYear} plan is approved. Changes you make here apply once you approve the plan again.`}
           </p>
         </div>
       )}

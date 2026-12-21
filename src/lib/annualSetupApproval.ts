@@ -86,6 +86,22 @@ export interface ApprovalPreparation {
 
 const PLAN_KEYS: ReadonlyArray<keyof ActivationPlan> = ["new_companies", "end_streams", "update_streams", "new_streams", "new_bonuses", "company_meta", "prior_year_tax_input"];
 
+/**
+ * Where an approved setup stands on screen. A saved draft is the approved plan
+ * only when its revision is the approved one: saving changes makes a newer
+ * revision, which stays unapproved until it is approved itself, also after the
+ * setup is closed and reopened.
+ */
+export type SetupApprovalState = "not_approved" | "approved" | "saved_changes" | "unsaved_changes";
+export function setupApprovalState(
+  record: { status: "draft" | "active"; revision: number; active_revision?: number | null } | null | undefined,
+  unsaved: boolean,
+): SetupApprovalState {
+  if (!record || record.status !== "active") return "not_approved";
+  if (unsaved) return "unsaved_changes";
+  return record.active_revision != null && record.active_revision === record.revision ? "approved" : "saved_changes";
+}
+
 /** Key order and `undefined` do not matter: the saved copy comes back from the database reordered. */
 export function stableJson(value: unknown): string {
   const walk = (v: unknown): unknown => {
