@@ -2,7 +2,8 @@
  * Employer elections that start with a tax year (Annual Financial Setup).
  *
  * A plan approved before its year begins must not change the running year,
- * so Form W-4 entries, Step 4(c) extra withholding and who works the job are
+ * so Form W-4 entries, Step 4(c) extra withholding, who works the job and the
+ * tax treatment of the mandatory retirement / pension contribution are
  * stored per starting year in the company's settings
  * (`advanced_field_visibility.annual_elections["2027"]`) instead of in the
  * company's own columns. An election applies to its year and every later
@@ -20,9 +21,14 @@ export interface CompanyYearElection {
   extraW4?: number;
   /** Form W-4 entries, in the shape saved under `w4_elections`. */
   w4?: Record<string, unknown>;
+  /** Tax treatment of the mandatory employee retirement / pension contribution on NEW payments. */
+  pensionTax?: PensionTaxElection;
 }
-export type ElectionField = "employeeRole" | "extraW4" | "w4";
-const FIELDS: ElectionField[] = ["employeeRole", "extraW4", "w4"];
+export type PensionTaxElection = "pretax" | "posttax";
+export type ElectionField = "employeeRole" | "extraW4" | "w4" | "pensionTax";
+const FIELDS: ElectionField[] = ["employeeRole", "extraW4", "w4", "pensionTax"];
+/** Company setting the election overlays (see `resolveMandatoryPensionTax`). */
+export const MANDATORY_PENSION_TAX_SETTING = "mandatory_pension_tax";
 
 const asObject = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
@@ -38,6 +44,7 @@ export function readCompanyYearElections(meta: unknown): Array<{ year: number; e
     if (v.employeeRole === "primary" || v.employeeRole === "spouse") election.employeeRole = v.employeeRole;
     if (v.extraW4 != null && Number.isFinite(Number(v.extraW4))) election.extraW4 = Math.max(0, Number(v.extraW4));
     if (v.w4 && typeof v.w4 === "object") election.w4 = v.w4 as Record<string, unknown>;
+    if (v.pensionTax === "pretax" || v.pensionTax === "posttax") election.pensionTax = v.pensionTax;
     if (FIELDS.some((f) => election[f] !== undefined)) out.push({ year, election });
   }
   return out.sort((a, b) => a.year - b.year);
@@ -56,6 +63,15 @@ export function electionInForce<F extends ElectionField>(meta: unknown, taxYear:
 /** Who works the job in a tax year: the election in force, else the company's saved role. */
 export function resolveElectionRole(meta: unknown, savedRole: unknown, taxYear: number): string | null {
   return electionInForce(meta, taxYear, "employeeRole") ?? (typeof savedRole === "string" && savedRole ? savedRole : null);
+}
+
+/**
+ * Tax treatment of the mandatory retirement / pension contribution for new
+ * payments dated in a tax year: the election in force, else the company's own
+ * setting (absent = post-tax). A saved payment keeps the treatment recorded with it.
+ */
+export function mandatoryPensionTaxForYear(meta: unknown, taxYear: number): PensionTaxElection {
+  return electionInForce(meta, taxYear, "pensionTax") ?? (asObject(meta)[MANDATORY_PENSION_TAX_SETTING] === "pretax" ? "pretax" : "posttax");
 }
 
 /** The `annual_elections` value with this year's election merged in (other years kept). */

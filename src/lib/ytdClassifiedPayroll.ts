@@ -16,7 +16,7 @@
  * Pure.
  */
 import {
-  mandatoryPensionAfterTax, normalizePayrollDetail, readPayrollDetail, splitEmployeeDeferral, withPayrollDetail,
+  mandatoryPensionAfterTax, mandatoryPensionPreTax, normalizePayrollDetail, readPayrollDetail, splitEmployeeDeferral, withPayrollDetail,
   type DeferralSplit, type PayrollDetail,
 } from "./payrollDetail";
 import { isInTaxYear } from "./taxYearScope";
@@ -34,8 +34,10 @@ export interface YtdClassifiedForm {
   /** Traditional (or unclassified legacy) elective contributions; never includes the Roth part. */
   traditional: string;
   roth: string;
-  /** Mandatory after-tax pension contributions for the period. */
+  /** Mandatory employee retirement / pension contributions for the period. */
   pension: string;
+  /** Their tax treatment. Absent = keep the summary's saved treatment (post-tax when it has none). */
+  pensionTax?: "pretax" | "posttax";
   /** Employer pension funding for the period (informational). */
   employerDb: string;
 }
@@ -43,16 +45,34 @@ export interface YtdClassifiedForm {
 /** Form values for a saved summary (a new one starts empty). */
 export function hydrateYtdClassified(entry?: YtdRow | null): YtdClassifiedForm {
   const h = hydratePlannerClassified(plannerClassifiedSource(entry));
-  return { traditional: h.retirement_401k, roth: h.retirement_roth, pension: h.mandatory_pension, employerDb: h.employer_db_pension };
+  const detail = readPayrollDetail(entry?.notes);
+  return {
+    traditional: h.retirement_401k, roth: h.retirement_roth, pension: h.mandatory_pension, employerDb: h.employer_db_pension,
+    // Only a summary that records a contribution has a treatment of its own.
+    ...(pos(detail.pension) > 0 ? { pensionTax: detail.pensionPretax ? "pretax" as const : "posttax" as const } : {}),
+  };
+}
+
+/**
+ * "Other pre-tax" field of a saved summary. A pre-tax mandatory contribution
+ * is part of the saved `other_pretax` total (so every calculation already
+ * counts it once) but has its own field in the form.
+ */
+export function hydrateYtdOtherPretax(entry?: (YtdRow & { other_pretax?: unknown }) | null): number {
+  return cents(Math.max(0, pos(entry?.other_pretax) - mandatoryPensionPreTax(readPayrollDetail(entry?.notes))));
 }
 
 /** Saved `retirement_401k` (traditional + Roth) and notes (with the detail tag) of a summary. */
-export function buildYtdClassified(form: YtdClassifiedForm, entry?: YtdRow | null): { retirement_401k: number; notes: string } {
+export function buildYtdClassified(form: YtdClassifiedForm, entry?: YtdRow | null): {
+  retirement_401k: number; notes: string;
+  /** Pre-tax mandatory contribution: add it to the form's Other pre-tax amount to get the saved `other_pretax`. */
+  preTaxPension: number;
+} {
   const built = buildPlannerClassified({
     retirement_401k: form.traditional, retirement_roth: form.roth, mandatory_pension: form.pension,
     employer_db_pension: form.employerDb, after_tax_deductions: "",
-  }, plannerClassifiedSource(entry));
-  return { retirement_401k: built.retirement401k, notes: built.withNotes(entry?.notes) };
+  }, plannerClassifiedSource(entry), form.pensionTax ? { pensionTaxChoice: form.pensionTax } : undefined);
+  return { retirement_401k: built.retirement401k, notes: built.withNotes(entry?.notes), preTaxPension: mandatoryPensionPreTax(built.detail) };
 }
 
 /** The classification a summary carries (retirement split, pension, employer pension funding). */

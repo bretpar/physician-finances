@@ -253,6 +253,10 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
     const directEdits = [
       ...(updates.employeeRole !== undefined ? ["employeeRole" as const] : []),
       ...(updates.currentExtraW4Withholding !== undefined ? ["extraW4" as const] : []),
+      // The Pre-tax / Post-tax choice for the mandatory retirement / pension contribution, changed in Settings.
+      ...(updates.advancedFieldVisibility !== undefined
+        && (updates.advancedFieldVisibility as Record<string, unknown>).mandatory_pension_tax !== (companies.find((c) => c.id === id)?.advancedFieldVisibility as Record<string, unknown> | undefined)?.mandatory_pension_tax
+        ? ["pensionTax" as const] : []),
     ];
     if (directEdits.length > 0) {
       const meta = (dbUpdates.advanced_field_visibility ?? companies.find((c) => c.id === id)?.advancedFieldVisibility ?? {}) as Record<string, unknown>;

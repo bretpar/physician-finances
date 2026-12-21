@@ -12,7 +12,8 @@ import { useTaxSettings } from "@/hooks/useTaxSettings";
 import type { IncomeProfileType } from "@/lib/onboarding";
 import { useOptionalCompanies } from "@/contexts/CompanyContext";
 import { resolveIncomeEarnerFor, earnerToOwnerPerson } from "@/lib/incomeEarner";
-import { buildYtdClassified, hydrateYtdClassified } from "@/lib/ytdClassifiedPayroll";
+import { buildYtdClassified, hydrateYtdClassified, hydrateYtdOtherPretax } from "@/lib/ytdClassifiedPayroll";
+import { mandatoryPensionTaxForYear } from "@/lib/companyYearElections";
 
 interface Props {
   initial?: YtdCatchupEntry;
@@ -85,7 +86,16 @@ export function YtdCatchupForm({ initial, onSaved, onCancel, incomeProfileType, 
   const [hsa, setHsa] = useState(String(initial?.hsa_contribution ?? ""));
   const [healthcare, setHealthcare] = useState(String(initial?.healthcare_premiums ?? ""));
   const [dental, setDental] = useState(String(initial?.dental_vision ?? ""));
-  const [otherPretax, setOtherPretax] = useState(String(initial?.other_pretax ?? ""));
+  // A pre-tax mandatory contribution has its own field; it is never shown inside Other pre-tax.
+  const [otherPretax, setOtherPretax] = useState(initial ? String(hydrateYtdOtherPretax(initial)) : "");
+  // Pre-tax / Post-tax: the user's pick, else the saved summary's own, else this employer's setting for the year.
+  const [pensionTaxChoice, setPensionTaxChoice] = useState<"pretax" | "posttax" | null>(null);
+  const employerPensionTax = useMemo(() => {
+    const name = companyName.trim().toLowerCase();
+    const company = name ? (companiesCtx?.companies ?? []).find((c: any) => [c.name, c.nickname].some((n) => String(n ?? "").trim().toLowerCase() === name)) : undefined;
+    return mandatoryPensionTaxForYear((company as any)?.advancedFieldVisibility, taxYear);
+  }, [companyName, companiesCtx?.companies, taxYear]);
+  const pensionTax = pensionTaxChoice ?? savedClassified.pensionTax ?? employerPensionTax;
   const [showPosttax, setShowPosttax] = useState(false);
   const [postTax, setPostTax] = useState(String(initial?.post_tax_deductions ?? ""));
   const [error, setError] = useState<string | null>(null);
@@ -165,7 +175,7 @@ export function YtdCatchupForm({ initial, onSaved, onCancel, incomeProfileType, 
 
     const classified = buildYtdClassified(
       isW2Source
-        ? { traditional: r401k, roth: rothRetirement, pension, employerDb: savedClassified.employerDb }
+        ? { traditional: r401k, roth: rothRetirement, pension, employerDb: savedClassified.employerDb, pensionTax }
         : { traditional: "", roth: "", pension: "", employerDb: "" },
       initial,
     );
@@ -199,7 +209,8 @@ export function YtdCatchupForm({ initial, onSaved, onCancel, incomeProfileType, 
           hsa_contribution: isW2Source ? num(hsa) : 0,
           healthcare_premiums: isW2Source ? num(healthcare) : 0,
           dental_vision: isW2Source ? num(dental) : 0,
-          other_pretax: isW2Source ? num(otherPretax) : 0,
+          // The pre-tax mandatory contribution is a labelled part of this total, counted once.
+          other_pretax: isW2Source ? Math.round((num(otherPretax) + classified.preTaxPension) * 100) / 100 : 0,
           post_tax_deductions: num(postTax),
         }),
         new Promise((_, reject) =>
@@ -377,9 +388,21 @@ export function YtdCatchupForm({ initial, onSaved, onCancel, incomeProfileType, 
             <Input type="number" inputMode="decimal" value={postTax} onChange={(e) => setPostTax(e.target.value)} placeholder="0.00" />
             {isW2Source && (
               <div className="mt-3">
-                <Label htmlFor="ytd-mandatory-pension">Mandatory post-tax pension contributions</Label>
-                <Input id="ytd-mandatory-pension" data-testid="ytd-catchup-mandatory-pension" type="number" inputMode="decimal" value={pension} onChange={(e) => setPension(e.target.value)} placeholder="0.00" />
-                <p className="mt-1 text-xs text-muted-foreground">For example FERS. Enter it here, not in the total above or in retirement contributions.</p>
+                <Label htmlFor="ytd-mandatory-pension">Mandatory employee retirement / pension contributions</Label>
+                <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
+                  <Input id="ytd-mandatory-pension" data-testid="ytd-catchup-mandatory-pension" type="number" inputMode="decimal" value={pension} onChange={(e) => setPension(e.target.value)} placeholder="0.00" />
+                  <Select value={pensionTax} onValueChange={(v) => setPensionTaxChoice(v as "pretax" | "posttax")}>
+                    <SelectTrigger className="sm:w-36" aria-label="Mandatory contribution tax treatment" data-testid="ytd-catchup-mandatory-pension-tax"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="pretax">Pre-tax</SelectItem>
+                      <SelectItem value="posttax">Post-tax</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  For example TRS (pre-tax) or FERS (post-tax). Enter it only here, not in the totals above, Other pre-tax or retirement contributions.
+                  {pensionTax === "pretax" ? " Pre-tax lowers federal taxable wages, not Social Security or Medicare wages." : " Post-tax lowers take-home pay only."}
+                </p>
               </div>
             )}
           </div>

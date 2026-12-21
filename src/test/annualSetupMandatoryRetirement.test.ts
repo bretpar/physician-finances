@@ -14,7 +14,10 @@ import { buildAnnualFinancialPreview } from "@/lib/annualFinancialPreview";
 import { buildSetupRetirementSummary } from "@/lib/annualSetupRetirement";
 import { employeeDeferralExclusionLimits } from "@/lib/employeeDeferralExclusion";
 import { classifyPaycheck, postTaxTotal, readPayrollDetail, withPayrollDetail } from "@/lib/payrollDetail";
-import { buildPaycheckMoneyPayload, type PaycheckMoneyForm } from "@/lib/personalPaycheckPayload";
+import { buildPaycheckMoneyPayload, hydrateOtherPreTax, type PaycheckMoneyForm } from "@/lib/personalPaycheckPayload";
+import { dropElectionFields, mandatoryPensionTaxForYear } from "@/lib/companyYearElections";
+import { buildPlannerClassified, hydratePlannerClassified, plannerClassifiedSource } from "@/lib/plannerPaycheckDetail";
+import { buildYtdClassified, hydrateYtdClassified, hydrateYtdOtherPretax, ytdSummaryDetail, ytdSummaryPension } from "@/lib/ytdClassifiedPayroll";
 import { employerRetirementReducesByStream, generateYearScopedProjectedPaychecks } from "@/hooks/useProjectedIncome";
 
 const YEAR = 2027;
@@ -160,8 +163,9 @@ describe("existing classifications and other entry points", () => {
     expect(fresh.pre_tax_deductions).toBe(800);
     expect(fresh.deposited_amount).toBe(6935);
     expect(readPayrollDetail(fresh.notes).pensionPretax).toBe(true);
-    // Saving it again unchanged (Other pre-tax now shows the saved total) counts the contribution once.
-    const again = buildPaycheckMoneyPayload({ ...form, deductions_pre_tax: "800" }, { stateIncomeTaxEnabled: false, pensionPretax: true, savedNotes: fresh.notes, savedRetirement: 500 });
+    // Reopened: the contribution has its own field, so Other pre-tax shows only the rest; saving again counts it once.
+    expect(hydrateOtherPreTax(fresh)).toBe(0);
+    const again = buildPaycheckMoneyPayload(form, { stateIncomeTaxEnabled: false, pensionPretax: true, savedNotes: fresh.notes, savedRetirement: 500 });
     expect(again.pre_tax_deductions).toBe(800);
     expect(again.deposited_amount).toBe(6935);
     // A paycheck saved post-tax keeps that treatment although the employer is now pre-tax.
@@ -172,11 +176,82 @@ describe("existing classifications and other entry points", () => {
   });
 });
 
-describe("approval and the employer's setting", () => {
+describe("approval and the employer's setting, by tax year", () => {
   const c = company("Agency", { mandatory_pension: true, mandatory_pension_tax: "pretax" });
   const patchOf = (r: ReturnType<typeof plan>) => r.staged.plan.company_meta.find((m) => m.id === c.id)?.patch ?? {};
 
   it("an inherited post-tax treatment never overwrites the Pre-tax setting chosen in Settings", () => {
     expect(patchOf(plan(c, 440, { pensionPretax: false }))).not.toHaveProperty("mandatory_pension_tax");
+  });
+
+  it("a choice approved before the plan year is saved for that year only and read by year", () => {
+    const post = company("District", { mandatory_pension: true });
+    let draft = prefillAnnualSetupDraft({ targetYear: YEAR, companies: [post], streams: [], taxSettings: { filingStatus: "single" } });
+    const key = draft.sources.find((s) => s.companyId === post.id)!.key;
+    draft = setSetupSourceAction(draft, key, "new");
+    draft = { ...draft, sources: draft.sources.map((s) => (s.key !== key ? s : {
+      ...s, payFrequency: "monthly", grossPerPaycheck: 10000, pensionPretax: true, pensionPretaxChosen: true,
+      fields: { ...s.fields, federal: { mode: "entered" as const, amount: 1000 }, pension: 800 },
+    })) };
+    // Approved in December of the year before: the running year must not change.
+    const dated = stageAnnualSetup(draft, { streams: [], bonuses: [], companies: [post], today: `${YEAR - 1}-12-21` });
+    const patch = dated.plan.company_meta.find((m) => m.id === post.id)!.patch as Record<string, any>;
+    expect(patch).not.toHaveProperty("mandatory_pension_tax");
+    expect(patch.annual_elections[String(YEAR)].pensionTax).toBe("pretax");
+    const meta = { ...post.advancedFieldVisibility, ...patch };
+    expect(mandatoryPensionTaxForYear(meta, YEAR - 1)).toBe("posttax");
+    expect(mandatoryPensionTaxForYear(meta, YEAR)).toBe("pretax");
+    expect(mandatoryPensionTaxForYear(meta, YEAR + 1)).toBe("pretax");
+    // The schedule that the Planner and the scheduled conversion read carries the treatment itself.
+    const stream: any = dated.streams.find((x) => x.id === dated.streamIdBySource[key])!;
+    expect(readPayrollDetail(stream.notes).pensionPretax).toBe(true);
+    expect(stream.pre_tax_deductions).toBe(800);
+    // Approved inside its own year: the employer's setting itself changes.
+    const inYear = stageAnnualSetup(draft, { streams: [], bonuses: [], companies: [post], today: `${YEAR}-02-01` });
+    expect((inYear.plan.company_meta.find((m) => m.id === post.id)!.patch as any).mandatory_pension_tax).toBe("pretax");
+    // A direct change in Settings replaces the election in force, and later years keep theirs.
+    const dropped = dropElectionFields(meta, ["pensionTax"], YEAR) as Record<string, any>;
+    expect(mandatoryPensionTaxForYear({ ...meta, annual_elections: dropped }, YEAR)).toBe("posttax");
+  });
+});
+
+describe("year-to-date catch-up", () => {
+  it("a new pre-tax summary keeps the contribution out of Other pre-tax and counts it once", () => {
+    const built = buildYtdClassified({ traditional: "3000", roth: "", pension: "4800", employerDb: "", pensionTax: "pretax" }, null);
+    expect(built.retirement_401k).toBe(3000);
+    expect(built.preTaxPension).toBe(4800);
+    const saved = { retirement_401k: built.retirement_401k, notes: built.notes, other_pretax: 250 + built.preTaxPension };
+    expect(ytdSummaryDetail(saved).pensionPretax).toBe(true);
+    expect(ytdSummaryPension(saved)).toBe(0); // inside the pre-tax total, never a second deduction
+    expect(hydrateYtdOtherPretax(saved)).toBe(250);
+    expect(hydrateYtdClassified(saved)).toMatchObject({ pension: "4800", pensionTax: "pretax" });
+    // Editing only Other pre-tax leaves the contribution alone, and the reverse.
+    const edited = buildYtdClassified({ ...hydrateYtdClassified(saved), pension: "5000" }, saved);
+    expect(hydrateYtdOtherPretax(saved) + edited.preTaxPension).toBe(5250);
+  });
+
+  it("a post-tax summary and an existing record are unchanged", () => {
+    const legacy = { retirement_401k: 3000, notes: withPayrollDetail("Summary", { pension: 2640 }), other_pretax: 250 };
+    const h = hydrateYtdClassified(legacy);
+    expect(h.pensionTax).toBe("posttax");
+    const rebuilt = buildYtdClassified(h, legacy);
+    expect(rebuilt.notes).toBe(legacy.notes);
+    expect(rebuilt.preTaxPension).toBe(0);
+    expect(hydrateYtdOtherPretax(legacy)).toBe(250);
+    expect(ytdSummaryPension(legacy)).toBe(2640);
+  });
+});
+
+describe("Planner editors keep the mandatory amount apart from Other pre-tax", () => {
+  it("only the change of the pre-tax contribution moves the saved pre-tax total", () => {
+    const source = plannerClassifiedSource({ retirement_401k: 500, notes: withPayrollDetail("", { pension: 800, pensionPretax: true }) });
+    const form = hydratePlannerClassified(source);
+    expect(buildPlannerClassified(form, source).preTaxPensionDelta).toBe(0);
+    expect(buildPlannerClassified({ ...form, mandatory_pension: "900" }, source).preTaxPensionDelta).toBe(100);
+    expect(buildPlannerClassified({ ...form, mandatory_pension: "" }, source).preTaxPensionDelta).toBe(-800);
+    // A new plan at a pre-tax employer adds the whole amount; at a post-tax employer nothing.
+    const fresh = { ...form, mandatory_pension: "800" };
+    expect(buildPlannerClassified(fresh, null, { employerAmount: 0, pensionPretax: true }).preTaxPensionDelta).toBe(800);
+    expect(buildPlannerClassified(fresh, null, { employerAmount: 0, pensionPretax: false }).preTaxPensionDelta).toBe(0);
   });
 });

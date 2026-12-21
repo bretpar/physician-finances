@@ -13,7 +13,8 @@ import { firstPayDateOnOrAfter, payDatesInYear } from "@/lib/paySchedule";
 import { rescaleAutomaticPayrollTax } from "@/lib/paycheckPlanMethods";
 import { hydrateOverridePayrollTax, finalizeOverridePayrollTax, type OverridePayrollHydration } from "@/lib/plannerPayrollOverride";
 import { carryPayrollTaxTreatment, withAutomaticPayrollNote } from "../../supabase/functions/_shared/payrollTaxCore";
-import { carryPayrollDetail, hasPayrollDetail, stripPayrollDetail } from "@/lib/payrollDetail";
+import { carryPayrollDetail, hasPayrollDetail, mandatoryPensionPreTax, stripPayrollDetail, type PayrollDetail } from "@/lib/payrollDetail";
+import { mandatoryPensionTaxForYear } from "@/lib/companyYearElections";
 import {
   buildPlannerClassified, hydratePlannerClassified, plannerClassifiedLines, plannerClassifiedSource, preTaxWithIncludedFsa, previousPaycheckPlanSource,
   type PlannerClassifiedSource, type PreviousPaycheckPlanSource,
@@ -89,7 +90,7 @@ import {
 } from "@/components/SourceEmployerCombobox";
 import { useCreateIncomeSource, type SourceKind } from "@/hooks/useIncomeSources";
 import {
-  normalizeFilingType, resolveHealthcarePretaxPayroll, resolveMandatoryPensionTax,
+  normalizeFilingType, resolveHealthcarePretaxPayroll,
   resolveEmployerPaycheckReduction,
   toCanonicalIncomeType,
   type ToggleKey,
@@ -980,7 +981,7 @@ export default function ProjectedIncome() {
       {
         employerAmount: num(form.employer_retirement_contribution), defaults: editingId ? null : formFundingDefaults, employerReduces: formEmployerReduces.retirement,
         // The company's tax treatment reaches a plan that has no mandatory contribution of its own yet.
-        pensionPretax: resolveMandatoryPensionTax(companies.find((c) => c.id === form.source_id)?.advancedFieldVisibility as any) === "pretax",
+        pensionPretax: mandatoryPensionTaxForYear(companies.find((c) => c.id === form.source_id)?.advancedFieldVisibility, Number(String(form.start_date || "").slice(0, 4)) || planYear) === "pretax",
       },
     );
     return {
@@ -989,6 +990,20 @@ export default function ProjectedIncome() {
       preTax: Math.max(0, (preTaxHidden
         ? preTaxWithIncludedFsa(saved?.pre_tax_deductions, readPlannerFsa(savedNotes), included)
         : num(form.pre_tax_deductions)) + classified.preTaxPensionDelta),
+    };
+  };
+
+  /**
+   * "Other pre-tax" as the editors show it. The editor's own value is the saved
+   * pre-tax total, which holds a pre-tax mandatory retirement / pension
+   * contribution; that part has its own field, so it is taken out of what is
+   * shown and put back when the field is edited. Editing either leaves the other alone.
+   */
+  const otherPreTaxField = (value: string, loaded: PayrollDetail | null | undefined) => {
+    const pension = mandatoryPensionPreTax(loaded);
+    return {
+      value: pension > 0 ? String(Math.max(0, Math.round((num(value) - pension) * 100) / 100)) : value,
+      toForm: (typed: string) => (pension > 0 ? String(Math.round((num(typed) + pension) * 100) / 100) : typed),
     };
   };
 
@@ -1011,7 +1026,7 @@ export default function ProjectedIncome() {
       // A blank employer field means "automatic": the occurrence's own amount keeps its method.
       employerAmount: overrideForm.employer_retirement_contribution.trim() === "" ? Number(entry?.employerRetirementContribution) || 0 : num(overrideForm.employer_retirement_contribution),
       employerReduces,
-      pensionPretax: resolveMandatoryPensionTax(companies.find((c) => c.id === stream?.source_id)?.advancedFieldVisibility as any) === "pretax",
+      pensionPretax: mandatoryPensionTaxForYear(companies.find((c) => c.id === stream?.source_id)?.advancedFieldVisibility, Number(String(overrideForm.new_date || overrideTarget?.date || "").slice(0, 4)) || planYear) === "pretax",
     });
     // A pre-tax mandatory contribution is part of the Other Pre-Tax total: only its change is added.
     const form = classified.preTaxPensionDelta
@@ -2902,9 +2917,9 @@ export default function ProjectedIncome() {
                             Other pre-tax deductions
                             <DefaultBadge field="pre_tax_deductions" />
                           </Label>
-                          <Input type="number" min="0" step="0.01" placeholder="0.00"
-                            value={form.pre_tax_deductions}
-                            onChange={(e) => setField("pre_tax_deductions", e.target.value)} />
+                          <Input type="number" min="0" step="0.01" placeholder="0.00" data-testid="planner-other-pretax"
+                            value={otherPreTaxField(form.pre_tax_deductions, formClassifiedSource?.detail).value}
+                            onChange={(e) => setField("pre_tax_deductions", otherPreTaxField(form.pre_tax_deductions, formClassifiedSource?.detail).toForm(e.target.value))} />
                         </div>
                       )}
                       {/* FSA follows the employer's FSA settings only, never the Other pre-tax field. */}
@@ -3225,7 +3240,14 @@ export default function ProjectedIncome() {
                             <AccordionContent className="grid grid-cols-2 gap-2 pb-3">
                               {ovVis.show("healthcare_deduction") && field("Health insurance", "healthcare_deduction", "override-healthcare")}
                               {ovVis.show("hsa_contribution") && field("HSA", "hsa_contribution", "override-hsa")}
-                              {ovVis.show("pre_tax_deductions") && field("Other pre-tax", "pre_tax_deductions", "override-other-pretax")}
+                              {ovVis.show("pre_tax_deductions") && (mandatoryPensionPreTax(overridePayroll?.entry?.payrollDetail) > 0 ? (
+                                <div className="space-y-1">
+                                  <Label className="text-xs text-muted-foreground">Other pre-tax</Label>
+                                  <Input type="number" inputMode="decimal" min="0" step="0.01" className="h-9 tabular-nums" data-testid="override-other-pretax"
+                                    value={otherPreTaxField(overrideForm.pre_tax_deductions, overridePayroll?.entry?.payrollDetail).value}
+                                    onChange={(e) => setOverrideForm((p) => ({ ...p, pre_tax_deductions: otherPreTaxField(p.pre_tax_deductions, overridePayroll?.entry?.payrollDetail).toForm(e.target.value), detailed: true }))} />
+                                </div>
+                              ) : field("Other pre-tax", "pre_tax_deductions", "override-other-pretax"))}
                               {ovVis.fsaKinds.map((k) => (
                                 <div key={k} className="space-y-1">
                                   <Label className="text-xs text-muted-foreground">{FSA_LABELS[k]} included in pre-tax</Label>
@@ -3631,12 +3653,12 @@ export default function ProjectedIncome() {
                 return [
                   ...(c.traditional > 0 ? [{ label: c.roth > 0 ? "− Traditional retirement" : "− 401(k)", value: fmtFull(c.traditional), mono: true }] : []),
                   ...(c.roth > 0 ? [{ label: "− Roth retirement", value: fmtFull(c.roth), mono: true }] : []),
-                  ...(c.pension > 0 ? [{ label: c.pensionPretax ? "Mandatory retirement / pension (pre-tax, inside Other pre-tax)" : "− Mandatory retirement / pension (post-tax)", value: fmtFull(c.pension), mono: true }] : []),
+                  ...(c.pension > 0 ? [{ label: c.pensionPretax ? "− Mandatory retirement / pension (pre-tax)" : "− Mandatory retirement / pension (post-tax)", value: fmtFull(c.pension), mono: true }] : []),
                   ...(c.otherAfterTax > 0 ? [{ label: "− Other post-tax", value: fmtFull(c.otherAfterTax), mono: true }] : []),
                 ];
               })(),
               ...FSA_KINDS.filter((k) => (e.fsaDeductions?.[k] || 0) > 0).map((k) => ({ label: `− ${FSA_LABELS[k]}`, value: fmtFull(e.fsaDeductions?.[k] ?? 0), mono: true })),
-              ...(Math.max(0, e.preTaxDeductions - fsaTotal(e.fsaDeductions ?? {})) > 0 ? [{ label: "− Other pre-tax", value: fmtFull(Math.max(0, e.preTaxDeductions - fsaTotal(e.fsaDeductions ?? {}))), mono: true }] : []),
+              ...(Math.max(0, e.preTaxDeductions - fsaTotal(e.fsaDeductions ?? {}) - mandatoryPensionPreTax(e.payrollDetail)) > 0.004 ? [{ label: "− Other pre-tax", value: fmtFull(Math.max(0, e.preTaxDeductions - fsaTotal(e.fsaDeductions ?? {}) - mandatoryPensionPreTax(e.payrollDetail))), mono: true }] : []),
               ...(e.healthcareDeduction > 0 ? [{ label: "− Healthcare", value: fmtFull(e.healthcareDeduction), mono: true }] : []),
               { label: "Expected bank deposit", value: fmtFull(Math.max(0, e.netAmount ?? 0)), mono: true },
               ...(Number(e.payrollDetail?.employerDb) > 0 ? [{ label: "Employer pension funding", value: fmtFull(Number(e.payrollDetail?.employerDb)), mono: true }] : []),

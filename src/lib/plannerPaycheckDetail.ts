@@ -98,19 +98,19 @@ export function buildPlannerClassified(
   form: PlannerClassifiedForm,
   source?: PlannerClassifiedSource | null,
   /** Employer amount in the editor, the company's funding defaults (new plans only) and its legacy setting. */
-  funding?: { employerAmount?: unknown; defaults?: RetirementFundingDefaults | null; employerReduces?: boolean; /** Company setting, for a plan with no mandatory contribution yet. */ pensionPretax?: boolean },
+  funding?: { employerAmount?: unknown; defaults?: RetirementFundingDefaults | null; employerReduces?: boolean; /** Company setting, for a plan with no mandatory contribution yet. */ pensionPretax?: boolean; /** A treatment picked in the form itself. */ pensionTaxChoice?: "pretax" | "posttax" },
 ): PlannerClassifiedResult {
   const detail = normalizePayrollDetail(paycheckDetail(
     {
       retirement_pretax: form.retirement_401k, retirement_roth: form.retirement_roth, mandatory_pension: form.mandatory_pension,
       employer_db_pension: form.employer_db_pension, after_tax_deductions: form.after_tax_deductions,
       funding_employee: form.funding_employee, funding_employer: form.funding_employer,
-      ...(funding ? { employer_retirement_contribution: String(pos(funding.employerAmount)) } : {}),
+      ...(funding && "employerAmount" in funding ? { employer_retirement_contribution: String(pos(funding.employerAmount)) } : {}),
     },
     {
       savedNotes: sourceNotes(source), savedRetirement: source?.retirement401k ?? 0,
       fundingDefaults: funding?.defaults, employerReduces: { retirement: !!funding?.employerReduces, hsa: false },
-      pensionPretax: funding?.pensionPretax,
+      pensionPretax: funding?.pensionPretax, pensionTaxChoice: funding?.pensionTaxChoice,
     },
   ));
   return {

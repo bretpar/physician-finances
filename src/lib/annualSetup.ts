@@ -24,10 +24,10 @@ import { firstPayDateOnOrAfter, fullYearPayDates } from "./paySchedule";
 import { EMPLOYEE_SOCIAL_SECURITY_RATE } from "./annualPayrollTax";
 import { REGULAR_MEDICARE_TAX_RATE } from "./additionalMedicare";
 import { getFederalIncomeTaxWithheld } from "./federalWithholding";
-import { MANDATORY_PENSION_TAX_KEY, normalizeFilingType, resolveHealthcarePretaxPayroll, resolveMandatoryPensionTax, toCanonicalIncomeType, type FilingType } from "./filingTypes";
+import { MANDATORY_PENSION_TAX_KEY, normalizeFilingType, resolveHealthcarePretaxPayroll, toCanonicalIncomeType, type FilingType } from "./filingTypes";
 import { mandatoryPensionPreTax, readPayrollDetail, section125Detail, splitEmployeeDeferral, stripPayrollDetail, withPayrollDetail, type Pension415Treatment, type RetirementFunding, type RetirementKind } from "./payrollDetail";
 import { readRetirementFunding, resolveRetirementFundingDefaults } from "./paymentCashTreatment";
-import { ANNUAL_ELECTIONS_KEY, companiesForTaxYear, dropElectionFields, mergeCompanyYearElection } from "./companyYearElections";
+import { ANNUAL_ELECTIONS_KEY, companiesForTaxYear, dropElectionFields, mandatoryPensionTaxForYear, mergeCompanyYearElection } from "./companyYearElections";
 import { getTodayLocalDateString } from "./localDate";
 import { previousPaycheckPlanSource } from "./plannerPaycheckDetail";
 import { resolvePaycheckFieldVisibility } from "./paycheckFieldVisibility";
@@ -334,7 +334,8 @@ export function newSetupSource(input: {
     grossProvenance: "entered",
     fields: { ...emptyFields(), federal: { mode: type === "w2" ? "auto" : "entered", amount: 0 } },
     healthcarePretax: c ? resolveHealthcarePretaxPayroll(normalizeFilingType(c.companyType as any), c.advancedFieldVisibility) : type === "w2",
-    pensionPretax: resolveMandatoryPensionTax(c?.advancedFieldVisibility) === "pretax",
+    // The employer's treatment for the plan's year (an election approved for that year, else its setting).
+    pensionPretax: mandatoryPensionTaxForYear(c?.advancedFieldVisibility, input.targetYear) === "pretax",
     retirementKinds: {},
     retirementConfirmed: false,
     w4: (c && readW4Elections(c.advancedFieldVisibility)) || defaultW4Elections(input.filingStatus),
@@ -1126,23 +1127,26 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
       const roleChange = isW2 && src.taxpayer !== (existingCompany.employeeRole === "spouse" ? "spouse" : "primary") ? src.taxpayer : undefined;
       const extraChange = isW2 && pos(src.step4cExtra) !== pos(existingCompany.currentExtraW4Withholding) ? pos(src.step4cExtra) : undefined;
       const savedMeta = existingCompany.advancedFieldVisibility ?? {};
+      // Only a treatment chosen on page 2 changes what new payments of the plan's year use; one inherited
+      // from a saved schedule or paycheck never overwrites the employer's setting. Earlier years are untouched.
+      const chosenPensionTax = src.pensionPretax ? "pretax" as const : "posttax" as const;
+      const pensionTaxChange = isW2 && src.pensionPretaxChosen && pos(src.fields.pension) > 0 && mandatoryPensionTaxForYear(savedMeta, year) !== chosenPensionTax
+        ? chosenPensionTax : undefined;
       if (datedElections) {
         // Nothing about the running year changes: the elections are saved for the target year only.
         if (isW2) {
           patch[ANNUAL_ELECTIONS_KEY] = mergeCompanyYearElection(savedMeta, year, {
             w4: { ...src.w4 }, ...(roleChange ? { employeeRole: roleChange } : {}), ...(extraChange != null ? { extraW4: extraChange } : {}),
+            ...(pensionTaxChange ? { pensionTax: pensionTaxChange } : {}),
           });
         }
       } else {
         if (isW2) patch[W4_ELECTIONS_KEY] = { ...src.w4 };
-        // Only a treatment chosen on page 2 updates the employer's setting for new payments;
-        // one inherited from a saved schedule or paycheck never overwrites what Settings says.
-        const pensionTax = src.pensionPretax ? "pretax" : "posttax";
-        if (isW2 && src.pensionPretaxChosen && pos(src.fields.pension) > 0 && resolveMandatoryPensionTax(savedMeta) !== pensionTax) patch[MANDATORY_PENSION_TAX_KEY] = pensionTax;
+        if (pensionTaxChange) patch[MANDATORY_PENSION_TAX_KEY] = pensionTaxChange;
         if (roleChange) meta.employee_role = roleChange;
         if (extraChange != null) meta.current_extra_w4_withholding = extraChange;
         // A change made during the year replaces what an earlier approval set for it.
-        const changed = [...(isW2 ? ["w4" as const] : []), ...(roleChange ? ["employeeRole" as const] : []), ...(extraChange != null ? ["extraW4" as const] : [])];
+        const changed = [...(isW2 ? ["w4" as const] : []), ...(roleChange ? ["employeeRole" as const] : []), ...(extraChange != null ? ["extraW4" as const] : []), ...(pensionTaxChange ? ["pensionTax" as const] : [])];
         const remaining = changed.length ? dropElectionFields(savedMeta, changed, year) : null;
         if (remaining) patch[ANNUAL_ELECTIONS_KEY] = remaining;
       }

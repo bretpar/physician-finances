@@ -47,13 +47,13 @@ import {
   EMPLOYER_RETIREMENT_REDUCES_PAYCHECK_KEY,
   HEALTHCARE_PRETAX_PAYROLL_KEY,
   MANDATORY_PENSION_TAX_KEY,
-  resolveMandatoryPensionTax,
   EMPLOYER_HSA_REDUCES_PAYCHECK_KEY,
   normalizeFilingType,
   resolveHealthcareTreatment,
 
   type FilingType,
 } from "@/lib/filingTypes";
+import { mandatoryPensionTaxForYear } from "@/lib/companyYearElections";
 import { ledgerForIncomeType, ledgerLabel } from "@/lib/ledgerRouting";
 import {
   K1_TAX_TREATMENT_OPTIONS,
@@ -1578,7 +1578,7 @@ export function CompaniesSection() {
                                     <div className="ml-2 space-y-1 border-l border-border pl-4" data-testid="settings-company-mandatory_pension_tax">
                                       <p className="text-[11px] text-muted-foreground">Tax treatment. Separate from 401(k) contribution limits.</p>
                                       <Select
-                                        value={resolveMandatoryPensionTax(savedVisibility as Record<string, unknown>)}
+                                        value={mandatoryPensionTaxForYear(savedVisibility, new Date().getFullYear())}
                                         onValueChange={(v) => setField(company.id, "advancedFieldVisibility", { ...savedVisibility, [MANDATORY_PENSION_TAX_KEY]: v } as unknown as typeof savedVisibility)}
                                       >
                                         <SelectTrigger className="h-8 text-[11px]"><SelectValue /></SelectTrigger>

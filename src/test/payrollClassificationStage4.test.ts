@@ -203,7 +203,7 @@ describe("Year-to-date summary: classified retirement", () => {
   it("a legacy summary stays traditional and saves exactly as before", () => {
     const legacy = { retirement_401k: 5000, notes: "" };
     expect(hydrateYtdClassified(legacy)).toEqual({ traditional: "5000", roth: "", pension: "", employerDb: "" });
-    expect(buildYtdClassified(hydrateYtdClassified(legacy), legacy)).toEqual({ retirement_401k: 5000, notes: "" });
+    expect(buildYtdClassified(hydrateYtdClassified(legacy), legacy)).toMatchObject({ retirement_401k: 5000, notes: "" });
     expect(ytdDeferralResidual(legacy)).toMatchObject({ total: 5000, traditional: 5000, sharedTraditional: 5000, sharedRoth: 0 });
     expect(ytdMirrorNotes("Setup income through May 2026", legacy)).toBe("Setup income through May 2026");
   });
@@ -212,7 +212,7 @@ describe("Year-to-date summary: classified retirement", () => {
     const saved = buildYtdClassified({ traditional: "6000", roth: "4000", pension: "2500", employerDb: "" }, null);
     expect(saved.retirement_401k).toBe(10000);
     expect(readPayrollDetail(saved.notes)).toEqual({ ret: { roth_401k: 4000 }, pension: 2500 });
-    expect(hydrateYtdClassified(saved)).toEqual({ traditional: "6000", roth: "4000", pension: "2500", employerDb: "" });
+    expect(hydrateYtdClassified(saved)).toMatchObject({ traditional: "6000", roth: "4000", pension: "2500", employerDb: "" });
     expect(ytdSummaryPension(saved)).toBe(2500);
     // Editing keeps a Roth TSP label and clearing the Roth amount is explicit.
     const tsp = { retirement_401k: 1000, notes: withPayrollDetail("", { ret: { traditional_tsp: 600, roth_tsp: 400 } }) };

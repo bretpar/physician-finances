@@ -84,6 +84,8 @@ export interface PaycheckMoneyContext {
    * (a saved one keeps the treatment recorded with it).
    */
   pensionPretax?: boolean;
+  /** A treatment the user picked in the form itself (year-to-date catch-up): it wins over the saved one. */
+  pensionTaxChoice?: "pretax" | "posttax";
 }
 
 const ROTH_COUNTERPART: Partial<Record<RetirementKind, RetirementKind>> = {
@@ -164,12 +166,13 @@ export function paycheckRetirementTotal(form: PaycheckMoneyForm, _ctx?: Paycheck
 export function paycheckDetail(
   form: Pick<PaycheckMoneyForm, "retirement_pretax" | "retirement_roth" | "mandatory_pension" | "employer_db_pension" | "after_tax_deductions">
     & Partial<Pick<PaycheckMoneyForm, "funding_employee" | "funding_employer" | "employer_retirement_contribution">>,
-  ctx: Pick<PaycheckMoneyContext, "savedNotes" | "savedRetirement" | "fundingDefaults" | "employerReduces" | "pensionPretax">,
+  ctx: Pick<PaycheckMoneyContext, "savedNotes" | "savedRetirement" | "fundingDefaults" | "employerReduces" | "pensionPretax" | "pensionTaxChoice">,
 ): PayrollDetail {
   const base = readPayrollDetail(ctx.savedNotes);
   const next: PayrollDetail = { ...base, pension: pos(form.mandatory_pension), employerDb: pos(form.employer_db_pension), postTax: pos(form.after_tax_deductions) };
   // Tax treatment of the mandatory contribution: the saved payment's own, else the company setting.
-  const pensionPretax = pos(base.pension) > 0 ? base.pensionPretax === true : !!ctx.pensionPretax;
+  const pensionPretax = ctx.pensionTaxChoice ? ctx.pensionTaxChoice === "pretax"
+    : pos(base.pension) > 0 ? base.pensionPretax === true : !!ctx.pensionPretax;
   if (pos(next.pension) > 0 && pensionPretax) next.pensionPretax = true; else delete next.pensionPretax;
   // Funding methods: the user's pick, else the saved one, else (new paycheck only) the company default.
   const fund = resolveFormFunding({
@@ -190,17 +193,24 @@ const fsaOf = (form: PaycheckMoneyForm) =>
   fsaTotal({ health: pos(form.fsa_health), dependent_care: pos(form.fsa_dependent_care), limited_purpose: pos(form.fsa_limited_purpose) });
 
 /**
- * Change of the pre-tax mandatory contribution against the saved payment. The
- * form's Other Pre-Tax field already holds the saved pre-tax part, so only the
- * change joins the total: the amount is inside Other Pre-Tax exactly once.
+ * The pre-tax mandatory retirement / pension contribution as the form would
+ * save it. The form's Other Pre-Tax field never holds it (`hydrateOtherPreTax`
+ * removes the saved part), so it joins the saved pre-tax total exactly once
+ * and editing either field leaves the other alone.
  */
-export function paycheckPreTaxPensionDelta(form: PaycheckMoneyForm, ctx: PaycheckMoneyContext): number {
-  return cents(mandatoryPensionPreTax(paycheckDetail(form, ctx)) - mandatoryPensionPreTax(readPayrollDetail(ctx.savedNotes)));
+export function paycheckPreTaxPension(form: PaycheckMoneyForm, ctx: PaycheckMoneyContext): number {
+  return mandatoryPensionPreTax(paycheckDetail(form, ctx));
 }
 
-/** The paycheck's Other Pre-Tax total: the field, the labelled FSA amounts and the pre-tax mandatory contribution. */
+/** "Other pre-tax" field value of a saved row: its pre-tax total without the labelled FSA and pre-tax mandatory amounts. */
+export function hydrateOtherPreTax(row: { pre_tax_deductions?: unknown; fsa_health?: unknown; fsa_dependent_care?: unknown; fsa_limited_purpose?: unknown; notes?: string | null }): number {
+  const fsa = fsaTotal({ health: pos(row.fsa_health), dependent_care: pos(row.fsa_dependent_care), limited_purpose: pos(row.fsa_limited_purpose) });
+  return cents(Math.max(0, pos(row.pre_tax_deductions) - fsa - mandatoryPensionPreTax(readPayrollDetail(row.notes))));
+}
+
+/** The paycheck's saved Other Pre-Tax total: the field, the labelled FSA amounts and the pre-tax mandatory contribution. */
 const otherPreTaxOf = (form: PaycheckMoneyForm, ctx: PaycheckMoneyContext) =>
-  cents(Math.max(0, pos(form.deductions_pre_tax) + fsaOf(form) + paycheckPreTaxPensionDelta(form, ctx)));
+  cents(pos(form.deductions_pre_tax) + fsaOf(form) + paycheckPreTaxPension(form, ctx));
 
 /** Inputs of the one net calculation the preview and the save fallback share. */
 export function paycheckNetInput(form: PaycheckMoneyForm, ctx: PaycheckMoneyContext): EstimatedNetInput {
@@ -252,7 +262,7 @@ export function buildPaycheckMoneyPayload(form: PaycheckMoneyForm, ctx: Paycheck
     retirement_401k: paycheckRetirementTotal(form, ctx),
     // FSA amounts are a labelled part of the pre-tax total (engines read only the total).
     // A pre-tax mandatory retirement / pension contribution is a labelled part of it too.
-    pre_tax_deductions: num(form.deductions_pre_tax) + fsaOf(form) + paycheckPreTaxPensionDelta(form, ctx),
+    pre_tax_deductions: num(form.deductions_pre_tax) + fsaOf(form) + paycheckPreTaxPension(form, ctx),
     fsa_health: num(form.fsa_health),
     fsa_dependent_care: num(form.fsa_dependent_care),
     fsa_limited_purpose: num(form.fsa_limited_purpose),

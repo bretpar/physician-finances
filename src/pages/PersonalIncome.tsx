@@ -74,12 +74,13 @@ import {
   resolveIncomeTaxStatus,
   shortTypeChip,
 } from "@/lib/transactionDetailPresentation";
-import { isW2FilingType, resolveMandatoryPensionTax } from "@/lib/filingTypes";
+import { isW2FilingType } from "@/lib/filingTypes";
+import { mandatoryPensionTaxForYear } from "@/lib/companyYearElections";
 import { getTotalFederalPaid, getCanonicalTotalFederalPayrollTaxes, getFederalIncomeTaxWithheld } from "@/lib/federalWithholding";
 import { postTaxTotal, readPayrollDetail } from "@/lib/payrollDetail";
 import { resolveRetirementFundingDefaults } from "@/lib/paymentCashTreatment";
 import type { EmployeeRetirementFunding, EmployerRetirementFunding } from "@/lib/payrollDetail";
-import { buildPaycheckMoneyPayload, hydratePaycheckClassified, paycheckCalculatedNet, paycheckPreTaxPensionDelta, paycheckTraditionalRetirement, type PaycheckMoneyContext } from "@/lib/personalPaycheckPayload";
+import { buildPaycheckMoneyPayload, hydrateOtherPreTax, hydratePaycheckClassified, paycheckCalculatedNet, paycheckPreTaxPension, paycheckTraditionalRetirement, type PaycheckMoneyContext } from "@/lib/personalPaycheckPayload";
 import { calculatePaycheckProfileSavings } from "@/lib/paycheckProfileSavings";
 import { buildReminderComparison } from "@/lib/incomeRecommendationSurface";
 import { buildPersonalPreviewInput, buildPersonalSaveInput, recommendationDisplayCents } from "@/lib/personalIncomeRecommendationAdapters";
@@ -519,10 +520,11 @@ export default function PersonalIncome() {
     savedRetirement: savedMoney.retirement,
     fundingDefaults,
     // Company setting; a saved paycheck keeps the treatment recorded with it.
-    pensionPretax: resolveMandatoryPensionTax(companies.find((c) => c.id === form.source_id)?.advancedFieldVisibility as any) === "pretax",
-  }), [stateIncomeTaxEnabled, employerReducesPaycheck, savedMoney, fundingDefaults, companies, form.source_id]);
-  // Pre-tax mandatory retirement / pension not yet inside the Other Pre-Tax field (a new or changed amount).
-  const pensionPreTaxDelta = useMemo(() => paycheckPreTaxPensionDelta(form, moneyCtx), [form, moneyCtx]);
+    // The employer's treatment for the paycheck's own year (a later year's election never reaches back).
+    pensionPretax: mandatoryPensionTaxForYear(companies.find((c) => c.id === form.source_id)?.advancedFieldVisibility, Number(String(form.date || "").slice(0, 4)) || selectedYear) === "pretax",
+  }), [stateIncomeTaxEnabled, employerReducesPaycheck, savedMoney, fundingDefaults, companies, form.source_id, form.date, selectedYear]);
+  // Pre-tax mandatory retirement / pension: kept out of the Other Pre-Tax field, part of the pre-tax total.
+  const pensionPreTax = useMemo(() => paycheckPreTaxPension(form, moneyCtx), [form, moneyCtx]);
   // Traditional elective deferrals only: Roth and after-tax pension money
   // never lower taxable wages or the paycheck recommendation.
   const traditionalRetirement = useMemo(() => paycheckTraditionalRetirement(form, moneyCtx), [form, moneyCtx]);
@@ -653,7 +655,7 @@ export default function PersonalIncome() {
     // 2. Eligible pre-tax deductions for this paycheck.
     const eligibleDeductions =
       traditionalRetirement +
-      num(form.deductions_pre_tax) + fsaFormTotal(form) + pensionPreTaxDelta +
+      num(form.deductions_pre_tax) + fsaFormTotal(form) + pensionPreTax +
       num(form.healthcare_deduction) +
       num(form.hsa_contribution);
 
@@ -740,7 +742,7 @@ export default function PersonalIncome() {
     traditionalRetirement,
     form.healthcare_deduction,
     form.deductions_pre_tax,
-    pensionPreTaxDelta,
+    pensionPreTax,
     form.fsa_health, form.fsa_dependent_care, form.fsa_limited_purpose,
     form.hsa_contribution,
     form.federal_withholding,
@@ -830,7 +832,8 @@ export default function PersonalIncome() {
       // taxes_withheld → split-fields fallback for legacy rows).
       total_federal_payroll_taxes: String(getCanonicalTotalFederalPayrollTaxes(entry as any)),
       ...hydratePaycheckClassified({ retirement_401k: entry.retirement_401k, notes: plannerEmployerNotes(entry.notes || "") }),
-      deductions_pre_tax: String(Math.max(0, Math.round((Number(entry.pre_tax_deductions) - fsaTotal({ health: Number((entry as any).fsa_health) || 0, dependent_care: Number((entry as any).fsa_dependent_care) || 0, limited_purpose: Number((entry as any).fsa_limited_purpose) || 0 })) * 100) / 100)),
+      // Labelled FSA and a pre-tax mandatory retirement / pension contribution have their own fields.
+      deductions_pre_tax: String(hydrateOtherPreTax(entry as any)),
       fsa_health: String((entry as any).fsa_health || 0),
       fsa_dependent_care: String((entry as any).fsa_dependent_care || 0),
       fsa_limited_purpose: String((entry as any).fsa_limited_purpose || 0),
@@ -2177,7 +2180,7 @@ export default function PersonalIncome() {
                             retirement401k: traditionalRetirement,
                             healthInsurance: num(form.healthcare_deduction),
                             hsa: num(form.hsa_contribution),
-                            otherPreTax: num(form.deductions_pre_tax) + fsaFormTotal(form) + pensionPreTaxDelta,
+                            otherPreTax: num(form.deductions_pre_tax) + fsaFormTotal(form) + pensionPreTax,
                           }}
                         />
                       </p>
