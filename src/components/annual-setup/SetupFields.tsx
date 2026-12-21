@@ -69,7 +69,7 @@ export function PreviewRow({ label, value, strong }: { label: string; value: str
 
 /** One expandable company section. */
 export function SourceSection({ title, subtitle, summary, defaultOpen, children, testId, compact }: {
-  title: string; subtitle: string; summary?: string; defaultOpen?: boolean; children: ReactNode; testId?: string;
+  title: string; subtitle: string; summary?: ReactNode; defaultOpen?: boolean; children: ReactNode; testId?: string;
   /** Tighter spacing for pages made of several collapsible groups. */
   compact?: boolean;
 }) {

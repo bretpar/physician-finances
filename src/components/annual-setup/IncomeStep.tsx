@@ -115,6 +115,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
 }) {
   const year = draft.targetYear;
   const isW2 = source.incomeType === "w2";
+  const amountLabel = isW2 ? "Gross pay" : source.incomeType === "1099" ? "Revenue" : source.incomeType === "k1" ? "Taxable income" : "Income";
   const editable = source.action === "modify" || source.action === "new";
   const f = source.fields;
 
@@ -139,9 +140,15 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
       : source.action === "modify" ? `Changing ${shortDate(source.effectiveDate)}`
         : source.action === "new" ? `New · starts ${shortDate(source.effectiveDate)}`
           : "Continues unchanged";
-  const summary = source.action === "end" ? undefined
-    : isW2 ? `${setupMoney(paycheck.gross)} gross · ${setupMoney(paycheck.net)} deposit`
-      : `${setupMoney(paycheck.gross)} · ${setupFrequencyLabel(source.payFrequency)}`;
+  const summary = source.action === "end" ? undefined : (
+    <span className="flex flex-col items-end gap-0.5">
+      <span className="flex items-baseline gap-1.5 whitespace-nowrap">
+        <span className="text-base font-semibold leading-tight text-card-foreground sm:text-lg">{money2(paycheck.gross)}</span>
+        <span className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{amountLabel}</span>
+      </span>
+      <span className="text-xs font-normal text-muted-foreground">{setupFrequencyLabel(source.payFrequency)}</span>
+    </span>
+  );
 
   // Deductions follow the employer's saved field settings; unused ones stay out of the way until added. Presentation only.
   const [editing, setEditing] = useState<SetupBenefitField[]>([]);
@@ -195,11 +202,12 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
     <SourceSection
       testId={`setup-income-${source.key}`}
       title={source.companyName}
-      subtitle={`${SETUP_INCOME_TYPE_LABEL[source.incomeType] ?? "Income"}${isW2 ? (source.taxpayer === "spouse" ? " · Spouse" : " · You") : ""} · ${status}`}
+      subtitle={`${SETUP_INCOME_TYPE_LABEL[source.incomeType] ?? "Income"}${isW2 ? (source.taxpayer === "spouse" ? " · Spouse" : " · You") : ""}`}
       summary={summary}
       defaultOpen={focused}
       compact
     >
+      <p className="text-xs text-muted-foreground" data-testid={`setup-income-status-${source.key}`}>{status}</p>
       {issues.map((i) => <IssueLine key={i.message} issue={i} />)}
 
       {source.action === "end" && (
@@ -212,7 +220,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
         <>
           <div className="divide-y divide-border">
             <PreviewRow label="Pay schedule" value={setupFrequencyLabel(source.payFrequency)} />
-            <PreviewRow label={isW2 ? "Gross pay each paycheck" : "Income each period"} value={money2(paycheck.gross)} />
+            <PreviewRow label={`${amountLabel} each ${isW2 ? "paycheck" : "period"}`} value={money2(paycheck.gross)} />
             {isW2 && <PreviewRow label="Federal withholding each paycheck" value={money2(paycheck.federal)} />}
             {isW2 && <PreviewRow label="Your retirement contribution each paycheck" value={money2(paycheck.retirement)} />}
             {isW2 && <PreviewRow label="Employer retirement contribution each paycheck" value={money2(paycheck.employerRetirement)} />}
@@ -537,7 +545,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
             <div>
               <p className="text-xs font-medium text-muted-foreground">{isW2 ? "One paycheck" : "One period"}</p>
               <div className="mt-1 divide-y divide-border">
-                <PreviewRow label={isW2 ? "Gross pay" : "Income"} value={money2(paycheck.gross)} />
+                <PreviewRow label={amountLabel} value={money2(paycheck.gross)} />
                 {isW2 && <PreviewRow label="Federal withholding" value={money2(paycheck.federal)} />}
                 {isW2 && paycheck.state > 0 && <PreviewRow label="State withholding" value={money2(paycheck.state)} />}
                 {isW2 && <PreviewRow label="Social Security and Medicare" value={money2(paycheck.socialSecurity + paycheck.medicare)} />}
@@ -566,7 +574,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                     </>
                   ) : (
                     <>
-                      <PreviewRow label={source.incomeType === "k1" ? "Taxable income" : "Income"} value={setupMoney(yearTotals.businessRevenue + yearTotals.grossCompensation)} />
+                      <PreviewRow label={amountLabel} value={setupMoney(yearTotals.businessRevenue + yearTotals.grossCompensation)} />
                       {source.incomeType === "k1" && <PreviewRow label="Cash distributed" value={setupMoney(yearTotals.expectedDeposits)} />}
                       <PreviewRow label="Planned expenses" value={setupMoney(yearTotals.businessExpenses)} />
                       <PreviewRow label="Set aside for tax" value={setupMoney(yearTotals.taxReserves)} />
