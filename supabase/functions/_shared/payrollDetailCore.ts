@@ -244,15 +244,6 @@ export function mandatoryPensionAfterTax(d: PayrollDetail | null | undefined): n
   return d && d.pensionPretax !== true ? pos(d.pension) : 0;
 }
 
-/**
- * Other Pre-Tax total after an edit of the mandatory contribution: the loaded
- * total follows the change of its pre-tax part, so the amount is in the total
- * exactly once whichever treatment it has.
- */
-export function preTaxWithPension(loadedPreTax: unknown, loaded: PayrollDetail | null | undefined, next: PayrollDetail | null | undefined): number {
-  return pos(pos(loadedPreTax) - mandatoryPensionPreTax(loaded) + mandatoryPensionPreTax(next));
-}
-
 /** All after-tax money in no other field (other after-tax + after-tax mandatory pension): lowers the deposit only. */
 export function postTaxTotal(d: PayrollDetail | null | undefined): number {
   return pos(otherAfterTaxTotal(d) + mandatoryPensionAfterTax(d));

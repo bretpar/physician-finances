@@ -448,7 +448,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                             ? "Lowers federal taxable wages, not Social Security or Medicare wages. Separate from 401(k) limits."
                             : "Lowers your deposit, not your taxable wages. Separate from 401(k) limits."}
                         />
-                        <Select value={source.pensionPretax ? "pretax" : "posttax"} onValueChange={(v) => onSource({ pensionPretax: v === "pretax" })}>
+                        <Select value={source.pensionPretax ? "pretax" : "posttax"} onValueChange={(v) => onSource({ pensionPretax: v === "pretax", pensionPretaxChosen: true })}>
                           <SelectTrigger className="h-9 text-xs" aria-label="Mandatory contribution tax treatment" data-testid="setup-mandatory-pension-tax"><SelectValue /></SelectTrigger>
                           <SelectContent>
                             <SelectItem value="pretax">Pre-tax</SelectItem>

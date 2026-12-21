@@ -135,6 +135,8 @@ export interface SetupSource {
    * Pre-Tax total. Absent/false = post-tax (lowers the deposit only).
    */
   pensionPretax?: boolean;
+  /** The treatment was chosen on page 2 (not inherited from a saved schedule or paycheck): only then does approval update the employer's setting. */
+  pensionPretaxChosen?: boolean;
   w4: W4Elections;
   /** Form W-4 Step 4(c): extra federal withholding each paycheck at this employer. */
   step4cExtra: number;
@@ -1133,9 +1135,10 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
         }
       } else {
         if (isW2) patch[W4_ELECTIONS_KEY] = { ...src.w4 };
-        // New payments at this employer follow the treatment the plan was approved with.
+        // Only a treatment chosen on page 2 updates the employer's setting for new payments;
+        // one inherited from a saved schedule or paycheck never overwrites what Settings says.
         const pensionTax = src.pensionPretax ? "pretax" : "posttax";
-        if (isW2 && pos(src.fields.pension) > 0 && resolveMandatoryPensionTax(savedMeta) !== pensionTax) patch[MANDATORY_PENSION_TAX_KEY] = pensionTax;
+        if (isW2 && src.pensionPretaxChosen && pos(src.fields.pension) > 0 && resolveMandatoryPensionTax(savedMeta) !== pensionTax) patch[MANDATORY_PENSION_TAX_KEY] = pensionTax;
         if (roleChange) meta.employee_role = roleChange;
         if (extraChange != null) meta.current_extra_w4_withholding = extraChange;
         // A change made during the year replaces what an earlier approval set for it.

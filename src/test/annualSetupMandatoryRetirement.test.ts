@@ -171,3 +171,12 @@ describe("existing classifications and other entry points", () => {
     expect(readPayrollDetail(legacy.notes).pensionPretax).toBeUndefined();
   });
 });
+
+describe("approval and the employer's setting", () => {
+  const c = company("Agency", { mandatory_pension: true, mandatory_pension_tax: "pretax" });
+  const patchOf = (r: ReturnType<typeof plan>) => r.staged.plan.company_meta.find((m) => m.id === c.id)?.patch ?? {};
+
+  it("an inherited post-tax treatment never overwrites the Pre-tax setting chosen in Settings", () => {
+    expect(patchOf(plan(c, 440, { pensionPretax: false }))).not.toHaveProperty("mandatory_pension_tax");
+  });
+});
