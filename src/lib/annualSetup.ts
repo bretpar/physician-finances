@@ -26,7 +26,7 @@ import { REGULAR_MEDICARE_TAX_RATE } from "./additionalMedicare";
 import { getFederalIncomeTaxWithheld } from "./federalWithholding";
 import { normalizeFilingType, resolveHealthcarePretaxPayroll, toCanonicalIncomeType, type FilingType } from "./filingTypes";
 import { readPayrollDetail, section125Detail, splitEmployeeDeferral, stripPayrollDetail, withPayrollDetail, type Pension415Treatment, type RetirementFunding, type RetirementKind } from "./payrollDetail";
-import { readRetirementFunding } from "./paymentCashTreatment";
+import { readRetirementFunding, resolveRetirementFundingDefaults } from "./paymentCashTreatment";
 import { ANNUAL_ELECTIONS_KEY, companiesForTaxYear, dropElectionFields, mergeCompanyYearElection } from "./companyYearElections";
 import { getTodayLocalDateString } from "./localDate";
 import { previousPaycheckPlanSource } from "./plannerPaycheckDetail";
@@ -996,7 +996,14 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
     const fsaAt = (date: string) => setupEmployerFsa(src, companyById.get(sourceId!), date);
     const baseNotes = stripPayrollDetail(existing?.notes ?? "");
     // The copied paycheck's funding methods win part by part; otherwise the saved schedule's carry on.
-    const mergedFund = { ...(readRetirementFunding(existing?.notes) ?? {}), ...(src.retirementFunding ?? {}) };
+    const fundingCompany = companyById.get(sourceId!);
+    const newFundingDefaults = (src.incomeType === "1099" || src.incomeType === "k1") && !existing && !src.representativeEntryId
+      ? resolveRetirementFundingDefaults(normalizeFilingType(fundingCompany?.companyType ?? src.incomeType), fundingCompany?.advancedFieldVisibility)
+      : null;
+    const mergedFund = {
+      ...(newFundingDefaults ? { ee: newFundingDefaults.employee, er: newFundingDefaults.employer } : {}),
+      ...(readRetirementFunding(existing?.notes) ?? {}), ...(src.retirementFunding ?? {}),
+    };
     const baseFund = mergedFund.ee || mergedFund.er ? mergedFund : undefined;
     const p = resolveSetupPaycheck(src, year, startDate, fsaAt(startDate));
     paychecks[src.key] = p;

@@ -4,10 +4,11 @@
  * is entered twice. Elections are never capped: contributions above a limit
  * are shown as anticipated excess, with the existing suggestion to lower them.
  */
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle, Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import RetirementFundingSelect from "@/components/RetirementFundingSelect";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
@@ -21,7 +22,8 @@ import {
 import type { RetirementLimitBucket, SetupRetirementSourceYear, SetupRetirementSummary } from "@/lib/annualSetupRetirement";
 import { estimatePaycheckEmployerMatch, paycheckFormulaForCompany } from "@/lib/employerMatchPaycheck";
 import { isGovernmental457Kind, isRothKind, RETIREMENT_KINDS, type RetirementKind } from "@/lib/payrollDetail";
-import { resolvePaymentCashTreatment } from "@/lib/paymentCashTreatment";
+import { readRetirementFunding, resolveFormFunding, resolvePaymentCashTreatment, resolveRetirementFundingDefaults } from "@/lib/paymentCashTreatment";
+import { ADVANCED_FIELDS_BY_TYPE, normalizeFilingType, resolveAdvancedVisibility } from "@/lib/filingTypes";
 import { settingsLink } from "@/lib/settingsDeepLink";
 import { Field, MoneyField, PreviewRow, SETUP_INCOME_TYPE_LABEL, setupMoney, SourceSection, SetupSubsection } from "./SetupFields";
 import { useStagedSetupYear } from "./useStagedSetupYear";
@@ -181,6 +183,14 @@ function RetirementSource({ source, year, company, paycheck, yearRow, fundingNot
   onRemoveAdjustment: () => void;
 }) {
   const isW2 = source.incomeType === "w2";
+  const isBusiness = source.incomeType === "1099" || source.incomeType === "k1";
+  const filingType = normalizeFilingType(company?.companyType ?? source.incomeType);
+  const visibility = resolveAdvancedVisibility(filingType, company?.advancedFieldVisibility);
+  const supportedFields = ADVANCED_FIELDS_BY_TYPE[filingType];
+  const [addedEmployee, setAddedEmployee] = useState(false);
+  const [addedEmployer, setAddedEmployer] = useState(false);
+  const showEmployee = !isBusiness || addedEmployee || visibility.retirement_401k || paycheck.retirement > 0 || Object.keys(source.retirementKinds).length > 0;
+  const showEmployer = !isBusiness || addedEmployer || visibility.employer_retirement_contribution || source.fields.employerRetirement > 0;
   const editable = source.action === "modify" || source.action === "new";
   const percentMode = source.retirementPercent != null;
   const kinds = paycheck.retirementKinds ?? {};
@@ -202,7 +212,13 @@ function RetirementSource({ source, year, company, paycheck, yearRow, fundingNot
     { source_id: source.companyId, company: source.companyName, notes: fundingNotes, income_type: company?.companyType },
     company ? [company] : [],
   );
-  const employerFunding = cashTreatment.funding?.er ?? (cashTreatment.employerRetirementReducesPaycheck ? "deducted" : "addition");
+  const funding = resolveFormFunding({
+    chosen: {},
+    saved: { ...readRetirementFunding(fundingNotes), ...source.retirementFunding },
+    defaults: isBusiness && !source.streamId && !source.representativeEntryId ? resolveRetirementFundingDefaults(filingType, company?.advancedFieldVisibility) : undefined,
+    employerReduces: cashTreatment.employerRetirementReducesPaycheck,
+  }).effective;
+  const employerFunding = funding.er;
   const employerFundingHint = employerFunding === "deducted"
     ? `Deducted from your ${isW2 ? "paycheck" : "payment"} before deposit, using the existing funding method.`
     : employerFunding === "after"
@@ -269,14 +285,14 @@ function RetirementSource({ source, year, company, paycheck, yearRow, fundingNot
           <>
             <p className="text-xs text-muted-foreground">Shared with Page 2; changes update the same draft.</p>
             <div className="grid gap-3 sm:grid-cols-2">
-              <MoneyField
+              {showEmployee && <MoneyField
                 label={`Your contribution each ${isW2 ? "paycheck" : "period"}`}
                 testId="setup-retirement-amount"
                 value={paycheck.retirement}
                 onChange={(v) => onSource((s) => setSetupRetirementAmount(percentMode ? setSetupRetirementPercent(s, null, year) : s, v))}
                 hint={percentMode ? `Currently ${source.retirementPercent}% of gross pay. Editing this amount switches to dollars; change the percentage in Advanced settings.` : kindKeys.length > 1 ? "Changing the amount keeps each plan's share." : undefined}
-              />
-              <MoneyField
+              />}
+              {showEmployer && <MoneyField
                 label={isW2 ? "Employer contribution each paycheck" : "Employer (business) contribution each period"}
                 value={source.fields.employerRetirement}
                 onChange={(v) => onSource((s) => ({ ...s, fields: { ...s.fields, employerRetirement: v } }))}
@@ -285,7 +301,7 @@ function RetirementSource({ source, year, company, paycheck, yearRow, fundingNot
                     ? `Left empty, your saved match formula estimates ${money2(matchEstimate)} each paycheck. ${employerFundingHint}`
                     : employerFundingHint
                 }
-              />
+              />}
             </div>
               {isW2 && company && (
                 <div className="self-end pb-2.5 text-xs text-muted-foreground">
@@ -293,6 +309,22 @@ function RetirementSource({ source, year, company, paycheck, yearRow, fundingNot
                 </div>
               )}
             <SetupSubsection title="Advanced settings" summary="Plan, tax treatment and allocations" testId="setup-retirement-advanced">
+              {isBusiness && (
+                <div className="space-y-3" data-testid="setup-retirement-business-funding">
+                  <p className="text-xs text-muted-foreground">Use either or both contributions only if your plan supports them. Funding changes cash timing, not classification or tax treatment.</p>
+                  <div className="flex flex-wrap gap-2">
+                    {!showEmployee && supportedFields.includes("retirement_401k") && <Button type="button" variant="outline" size="sm" onClick={() => setAddedEmployee(true)}>Add employee contribution</Button>}
+                    {!showEmployer && supportedFields.includes("employer_retirement_contribution") && <Button type="button" variant="outline" size="sm" onClick={() => setAddedEmployer(true)}>Add employer contribution</Button>}
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {showEmployee && <RetirementFundingSelect side="employee" label="Employee contribution funding" testId="setup-retirement-employee-funding" value={funding.ee}
+                      onChange={(ee) => onSource((s) => ({ ...s, retirementFunding: { ...funding, ...s.retirementFunding, ee } }))} />}
+                    {showEmployer && <RetirementFundingSelect side="employer" label="Employer / business contribution funding" testId="setup-retirement-employer-funding" value={funding.er}
+                      onChange={(er) => onSource((s) => ({ ...s, retirementFunding: { ...funding, ...s.retirementFunding, er } }))} />}
+                  </div>
+                </div>
+              )}
+              {showEmployee && <>
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="Your contribution is entered as">
                   <Select
@@ -344,6 +376,7 @@ function RetirementSource({ source, year, company, paycheck, yearRow, fundingNot
                   </div>
                 )}
               </div>
+              </>}
             </SetupSubsection>
 
             {adjustment && after && (

@@ -6,7 +6,7 @@ import { RetirementStep } from "@/components/annual-setup/RetirementStep";
 import { prefillAnnualSetupDraft, stageAnnualSetup, type AnnualSetupDraft, type SetupCompany } from "@/lib/annualSetup";
 import { setSetupSourceAction } from "@/lib/annualSetupEdits";
 import { withRetirementFunding } from "@/lib/paymentCashTreatment";
-import { withPayrollDetail } from "@/lib/payrollDetail";
+import { readPayrollDetail, withPayrollDetail } from "@/lib/payrollDetail";
 import { buildAnnualFinancialPreview } from "@/lib/annualFinancialPreview";
 import { buildSetupRetirementSummary } from "@/lib/annualSetupRetirement";
 import { employeeDeferralExclusionLimits } from "@/lib/employeeDeferralExclusion";
@@ -38,9 +38,10 @@ vi.mock("@/components/annual-setup/useStagedSetupYear", () => ({
 }));
 afterEach(cleanup);
 
-function mount() {
+function mount(transform: (draft: AnnualSetupDraft) => AnnualSetupDraft = (draft) => draft) {
   let draft = prefillAnnualSetupDraft({ targetYear: 2027, companies, streams, taxSettings: { filingStatus: "single" } });
   for (const s of draft.sources) draft = setSetupSourceAction(draft, s.key, "modify");
+  draft = transform(draft);
   const onChange = vi.fn();
   function Harness() {
     const [value, setValue] = useState(draft);
@@ -51,6 +52,64 @@ function mount() {
 }
 
 describe("Page 3 compact retirement cards", () => {
+  it("edits Solo 401(k) employee and employer funding independently without changing amounts or classification", () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    const { draft, onChange } = mount();
+    const source = draft.sources.find((s) => s.companyId === "practice")!;
+    const card = screen.getByTestId(`setup-retirement-${source.key}`);
+    fireEvent.click(within(card).getByRole("button", { name: /Practice/ }));
+    fireEvent.click(within(card).getByRole("button", { name: /Advanced settings/ }));
+    expect(within(card).getByTestId("setup-retirement-employee-funding")).toHaveTextContent("Payroll deduction");
+    expect(within(card).getByTestId("setup-retirement-employer-funding")).toHaveTextContent("Funded separately");
+    fireEvent.keyDown(within(card).getByTestId("setup-retirement-employee-funding"), { key: "Enter" });
+    fireEvent.click(screen.getByRole("option", { name: "Funded separately (I contribute after I'm paid)" }));
+    fireEvent.keyDown(within(card).getByTestId("setup-retirement-employer-funding"), { key: "Enter" });
+    fireEvent.click(screen.getByRole("option", { name: "Payroll deduction (reduces my pay)" }));
+    const next = onChange.mock.calls.at(-1)![0] as AnnualSetupDraft;
+    const edited = next.sources.find((s) => s.key === source.key)!;
+    expect(edited.retirementFunding).toEqual({ ee: "after", er: "deducted" });
+    expect(edited.retirementKinds).toEqual(source.retirementKinds);
+    expect(edited.fields).toEqual(source.fields);
+    const staged = stageAnnualSetup(next, { streams, bonuses: [], companies });
+    const scheduled = staged.streams.find((s) => s.id === staged.streamIdBySource[source.key])!;
+    expect(readPayrollDetail(scheduled.notes).fund).toEqual({ ee: "after", er: "deducted" });
+    expect(readPayrollDetail(scheduled.notes).ret).toEqual({ solo_401k_employee: 1000 });
+    const paychecks = generateYearScopedProjectedPaychecks(staged.streams, [], [], [], [], [], employerRetirementReducesByStream(staged.streams, companies), null, undefined, undefined, 2027);
+    const p = paychecks.find((p) => p.streamId === scheduled.id)!;
+    expect(p.retirement401k).toBe(1000);
+    expect(p.employerRetirementContribution).toBe(300);
+    expect(p.netAmount).toBe(9700);
+    const activation = staged.plan.new_streams.find((s) => s.id === scheduled.id)!;
+    expect(readPayrollDetail(String(activation.fields.notes)).fund).toEqual({ ee: "after", er: "deducted" });
+    expect(streams.find((s) => s.source_id === "practice").employer_retirement_contribution).toBe(300);
+  });
+
+  it.each(["employee", "employer"])("supports a business with only %s contributions without assuming both", (side) => {
+    const { draft } = mount((d) => ({ ...d, sources: d.sources.map((s) => s.companyId !== "practice" ? s : {
+      ...s, retirementKinds: side === "employee" ? s.retirementKinds : {},
+      fields: { ...s.fields, retirement: side === "employee" ? 1000 : 0, employerRetirement: side === "employer" ? 300 : 0 },
+    }) }));
+    const source = draft.sources.find((s) => s.companyId === "practice")!;
+    const card = screen.getByTestId(`setup-retirement-${source.key}`);
+    fireEvent.click(within(card).getByRole("button", { name: /Practice/ }));
+    expect(within(card).getAllByRole("spinbutton")).toHaveLength(1);
+    fireEvent.click(within(card).getByRole("button", { name: /Advanced settings/ }));
+    expect(within(card).getByRole("button", { name: side === "employee" ? "Add employer contribution" : "Add employee contribution" })).toBeInTheDocument();
+  });
+
+  it("stamps company funding defaults on a new business schedule while draft choices win", () => {
+    const cs = companies.map((c) => c.id !== "practice" ? c : { ...c, advancedFieldVisibility: { employee_retirement_funding: "after", employer_retirement_contribution: true, employer_retirement_reduces_paycheck: true } });
+    let draft = prefillAnnualSetupDraft({ targetYear: 2027, companies: cs, streams: [] });
+    const source = draft.sources.find((s) => s.companyId === "practice")!;
+    draft = setSetupSourceAction(draft, source.key, "new");
+    draft = { ...draft, sources: draft.sources.map((s) => s.key !== source.key ? s : { ...s, grossPerPaycheck: 10000, fields: { ...s.fields, retirement: 1000, employerRetirement: 300 } }) };
+    const staged = stageAnnualSetup(draft, { streams: [], bonuses: [], companies: cs });
+    const scheduled = staged.streams.find((s) => s.id === staged.streamIdBySource[source.key])!;
+    expect(readPayrollDetail(scheduled.notes).fund).toEqual({ ee: "after", er: "deducted" });
+    const revised = stageAnnualSetup({ ...draft, sources: draft.sources.map((s) => s.key !== source.key ? s : { ...s, retirementFunding: { er: "after" } }) }, { streams: [], bonuses: [], companies: cs });
+    expect(readPayrollDetail(revised.streams.find((s) => s.id === revised.streamIdBySource[source.key])!.notes).fund).toEqual({ ee: "after", er: "after" });
+  });
+
   it.each(["hospital", "practice"])("inherits %s contributions, keeps one pair of amount fields, and synchronizes edits without changing classification or funding", (id) => {
     const { draft, onChange } = mount();
     const company = companies.find((c) => c.id === id)!;
