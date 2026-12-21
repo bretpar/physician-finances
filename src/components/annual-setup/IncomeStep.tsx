@@ -197,7 +197,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
       title={source.companyName}
       subtitle={`${SETUP_INCOME_TYPE_LABEL[source.incomeType] ?? "Income"}${isW2 ? (source.taxpayer === "spouse" ? " · Spouse" : " · You") : ""} · ${status}`}
       summary={summary}
-      defaultOpen={editable || focused}
+      defaultOpen={focused}
       compact
     >
       {issues.map((i) => <IssueLine key={i.message} issue={i} />)}
@@ -229,7 +229,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
       {editable && (
         <>
           <SetupSubsection
-            testId="setup-section-paycheck" defaultOpen
+            testId="setup-section-paycheck"
             title={isW2 ? "Paycheck details" : "Payment details"}
             summary={`${money2(paycheck.gross)} · ${setupFrequencyLabel(source.payFrequency)} · from ${shortDate(source.effectiveDate)}`}
           >

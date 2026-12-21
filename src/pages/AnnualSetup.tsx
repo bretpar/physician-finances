@@ -5,7 +5,7 @@
  * record's draft columns; active companies, schedules and tax settings change
  * only through the approval request on page 5, never from editing. Separate from first-time onboarding.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { AlertTriangle, Check, Info, Loader2 } from "lucide-react";
 import { toast } from "sonner";
@@ -92,6 +92,30 @@ export default function AnnualSetup() {
     : resolveAnnualSetupTarget(today, records).targetYear;
   const record = records.find((r) => r.target_year === targetYear) ?? null;
   const step = clampStep(params.get("step") ?? record?.current_step ?? 1);
+  const wizardRef = useRef<HTMLDivElement>(null);
+  const navigationRef = useRef<HTMLElement>(null);
+  const [navigationHeight, setNavigationHeight] = useState(100);
+  const loading = recordsLoading || streamsLoading || settingsLoading || companiesLoading;
+  const focusedSource = step === 2 ? params.get("source") : null;
+
+  // The app scrolls inside <main>, not the browser window. Let employer deep
+  // links keep their own scroll target after the step has mounted.
+  useLayoutEffect(() => {
+    if (loading || focusedSource) return;
+    const scroller = wizardRef.current?.closest("main");
+    if (scroller) scroller.scrollTo({ top: 0, behavior: "instant" });
+    else window.scrollTo({ top: 0, behavior: "instant" });
+  }, [step, targetYear, focusedSource, loading]);
+
+  useLayoutEffect(() => {
+    const bar = navigationRef.current;
+    if (!bar) return;
+    const measure = () => setNavigationHeight(Math.ceil(bar.getBoundingClientRect().height));
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, [loading, step]);
 
   const baseDraft = useMemo<AnnualSetupDraft>(() => {
     const ts: any = taxSettings ?? {};
@@ -145,7 +169,6 @@ export default function AnnualSetup() {
   const move = async (next: number, sourceKey?: string) => {
     if (await persist(next)) {
       goTo(next, sourceKey);
-      window.scrollTo({ top: 0 });
     }
   };
 
@@ -224,7 +247,7 @@ export default function AnnualSetup() {
   }
 
   return (
-    <div data-testid="annual-setup-wizard" className="mx-auto max-w-3xl space-y-5 pb-12">
+    <div ref={wizardRef} data-testid="annual-setup-wizard" className="mx-auto max-w-3xl space-y-5" style={{ paddingBottom: navigationHeight + 16 }}>
       <header>
         <p className="text-xs font-medium text-muted-foreground">{targetYear} Annual Financial Setup</p>
         <h1 className="mt-1 text-2xl font-semibold text-foreground">{STEP_TITLES[step - 1]}</h1>
@@ -303,23 +326,25 @@ export default function AnnualSetup() {
         </div>
       )}
 
-      <footer className="flex flex-col-reverse gap-2 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
-        <Button variant="ghost" onClick={saveAndExit} disabled={save.isPending} data-testid="annual-setup-save-exit">
-          Save & Exit
-        </Button>
-        <div className="flex gap-2">
-          <Button variant="outline" className="flex-1 sm:flex-none" onClick={() => move(step - 1)} disabled={step === 1 || save.isPending}>
+      <footer ref={navigationRef} aria-label="Annual Setup navigation" data-testid="annual-setup-navigation"
+        className="fixed bottom-0 left-0 right-0 z-30 border-t border-border bg-card shadow-[0_-2px_8px_rgba(0,0,0,0.06)] lg:left-60"
+        style={{ paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 0.75rem)", paddingLeft: "max(env(safe-area-inset-left, 0px), 1rem)", paddingRight: "max(env(safe-area-inset-right, 0px), 1rem)" }}>
+        <div className="mx-auto grid max-w-3xl grid-cols-[1fr_auto_1fr] items-stretch gap-2 pt-3 sm:flex sm:items-center">
+          <Button variant="outline" className="min-h-10 sm:min-w-24" onClick={() => move(step - 1)} disabled={step === 1 || save.isPending}>
             Back
           </Button>
+          <Button variant="ghost" className="min-h-10 px-2 sm:px-4" onClick={saveAndExit} disabled={save.isPending} data-testid="annual-setup-save-exit">
+            Save & Exit
+          </Button>
           {step < TOTAL && (
-            <Button className="flex-1 sm:flex-none" onClick={() => move(step + 1)} disabled={save.isPending}>
+            <Button className="min-h-10 sm:ml-auto sm:min-w-24" onClick={() => move(step + 1)} disabled={save.isPending}>
               Next
             </Button>
           )}
           {step === TOTAL && (
             // Enabled only when the setup can be saved and the summary shows nothing to fix; every safeguard runs again on click.
             <Button
-              className="flex-1 sm:flex-none"
+              className="h-auto min-h-10 whitespace-normal px-2 py-2 text-center leading-tight sm:ml-auto sm:px-4"
               disabled={!canApprove}
               title={plannerApprovalTitle(plannerAccess) ?? (!available ? "Approving a plan isn't available yet" : alreadyApproved ? "This plan is already approved" : undefined)}
               onClick={reviewApproval}
