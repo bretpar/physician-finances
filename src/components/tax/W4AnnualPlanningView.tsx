@@ -137,6 +137,7 @@ export default function W4AnnualPlanningView() {
             key={e.streamId}
             employer={e}
             taxYear={plan.taxYear}
+            readOnly={plan.taxYear > currentTaxYear()}
             onSaveCurrent={async (next) => {
               if (e.companyId) await updateCompany(e.companyId, { currentExtraW4Withholding: next });
             }}
@@ -232,10 +233,12 @@ export default function W4AnnualPlanningView() {
 function EmployerCard({
   employer: e,
   taxYear,
+  readOnly,
   onSaveCurrent,
 }: {
   employer: AnnualW4EmployerPlan;
   taxYear: number;
+  readOnly: boolean;
   onSaveCurrent: (next: number) => Promise<void> | void;
 }) {
   const slug = employerSlug(e.company);
@@ -314,7 +317,21 @@ function EmployerCard({
           </p>
         )}
 
-        <CurrentExtraW4Field slug={`annual-${slug}`} companyId={e.companyId} value={e.currentStep4c} onSave={onSaveCurrent} />
+        {readOnly ? (
+          <div className="rounded-lg border border-border bg-muted/30 p-3" data-testid={`w4-future-election-${slug}`}>
+            <p className="text-sm font-medium text-foreground">Step 4(c) for {taxYear} is read-only here.</p>
+            <p className="text-xs text-muted-foreground mt-1">
+              Make future-year changes in Annual Financial Setup so your current-year employer election stays unchanged.
+            </p>
+            <Button asChild size="sm" variant="outline" className="mt-3">
+              <Link to={`/annual-setup?year=${taxYear}`} data-testid={`w4-future-setup-${slug}`}>
+                Open {taxYear} Annual Setup
+              </Link>
+            </Button>
+          </div>
+        ) : (
+          <CurrentExtraW4Field slug={`annual-${slug}`} companyId={e.companyId} value={e.currentStep4c} onSave={onSaveCurrent} />
+        )}
       </CardContent>
     </Card>
   );
