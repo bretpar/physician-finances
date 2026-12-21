@@ -71,7 +71,7 @@ import { resolveApplicableHsaLimit } from "@/lib/hsaLimits";
 import { buildEngineItemizedInputs } from "@/lib/saltDeduction";
 import { resolveIncomeEarnerFor } from "@/lib/incomeEarner";
 import { payrollTaxpayerOfKey } from "../../supabase/functions/_shared/payrollTaxCore";
-import { applyAnnualTaxProfile, remainingForecastIncome, type AnnualSetupAssumptions } from "@/lib/annualSetup";
+import { applyAnnualTaxProfile, forecastIncomeForEstimate, remainingForecastIncome, type AnnualSetupAssumptions } from "@/lib/annualSetup";
 import { useActiveAnnualSetupAssumptions } from "@/hooks/useAnnualSetup";
 import { companiesForTaxYear } from "@/lib/companyYearElections";
 import { readPayrollDetail, splitEmployeeDeferral } from "@/lib/payrollDetail";
@@ -1876,9 +1876,10 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         roth: roth457,
       });
       // Anticipated income from the Annual Financial Setup that is not recorded
-      // yet. Forecast only: it never enters the actual-only figures.
+      // yet. It counts only in the setup's own preview (planOverride): an
+      // approved plan never adds it to Dashboard, Tax Overview or W-4 figures.
       const forecastIncomeAddOn = remainingForecastIncome({
-        forecast: incomeScope === "actualPlusPlanned" ? setupAssumptions?.forecastIncome : null,
+        forecast: incomeScope === "actualPlusPlanned" ? forecastIncomeForEstimate(setupAssumptions, { scenario: !!planOverride }) : null,
         taxYear: currentYear,
         today: todayStr,
         // Recorded ordinary investment income of every kind replaces the forecast:

@@ -1303,6 +1303,20 @@ export interface ForecastIncomeAddOn {
 }
 
 /**
+ * The anticipated income a tax estimate may count. It belongs to the Annual
+ * Financial Setup's own scenario (`scenario` = the plan being previewed
+ * there). Everywhere else, an approved plan included, the estimate counts
+ * only recorded income and scheduled Planner income, so this gives null.
+ */
+export function forecastIncomeForEstimate(
+  assumptions: AnnualSetupAssumptions | null | undefined,
+  options: { scenario: boolean },
+): SetupForecastIncome | null {
+  return options.scenario ? assumptions?.forecastIncome ?? null : null;
+}
+
+
+/**
  * Anticipated investment and other income that is NOT yet recorded. It is a
  * forecast only: recorded investment income for the year replaces it dollar
  * for dollar (never both), other anticipated income counts for the part of
