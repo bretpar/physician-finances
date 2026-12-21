@@ -3,12 +3,15 @@
  * shows the same staged year pages 2 and 3 use, priced with the shared tax
  * estimate. Nothing is saved or applied from here. The W-4 recommendations
  * are the W-4 Annual Planning logic over that same year (annualSetupW4.ts);
- * they are suggestions and only link back to page 2.
+ * they are suggestions and only link back to page 2. Estimated payments, safe
+ * harbor and reserves (annualSetupEstimatedTax.ts) are suggestions too; the
+ * only thing edited here is the draft's own planned quarterly payments.
  */
-import { useEffect, useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { AlertTriangle, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { useTaxEstimate } from "@/hooks/useTaxEstimate";
 import { useTaxPayments } from "@/hooks/useTaxPayments";
 import { useTaxSettings } from "@/hooks/useTaxSettings";
@@ -19,6 +22,8 @@ import { annualSetupAssumptions, type AnnualSetupDraft, type SetupCompany, type 
 import { getTodayLocalDateString } from "@/lib/localDate";
 import { buildSetupPlanView, prepareSetupBaseline, setupForecastIncomeFromInputs, setupMonthName, setupPlanEstimate, setupTaxFiguresFromEstimate, type SetupPlanSourceRow } from "@/lib/annualSetupSummary";
 import { buildSetupW4Recommendations, type SetupW4Employer, type SetupW4Recommendations } from "@/lib/annualSetupW4";
+import { buildSetupEstimatedTaxPlan, type SetupEstimatedQuarter, type SetupEstimatedTaxPlan } from "@/lib/annualSetupEstimatedTax";
+import { setSetupPlannedFederalPayment } from "@/lib/annualSetupEdits";
 import { cn } from "@/lib/utils";
 import { PreviewRow, SETUP_INCOME_TYPE_LABEL, setupMoney, SourceSection } from "./SetupFields";
 import { useStagedSetupYear } from "./useStagedSetupYear";
@@ -197,6 +202,191 @@ function W4Recommendations({ w4, calculating, onReview }: { w4: SetupW4Recommend
   );
 }
 
+const longDate = (iso: string) => `${setupMonthName(Number(iso.slice(5, 7)) - 1)} ${Number(iso.slice(8, 10))}, ${iso.slice(0, 4)}`;
+const SubHeading = ({ children }: { children: ReactNode }) => <h3 className="pt-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{children}</h3>;
+
+/** One quarter: the suggested payment next to the amount the draft plans. The amount is kept when the field is left. */
+function QuarterPaymentRow({ q, onPlan }: { q: SetupEstimatedQuarter; onPlan?: (amount: number) => void }) {
+  const [text, setText] = useState(q.planned > 0 ? String(q.planned) : "");
+  useEffect(() => { setText(q.planned > 0 ? String(q.planned) : ""); }, [q.planned]);
+  const commit = () => {
+    const next = Math.max(0, Number(text) || 0);
+    if (Math.abs(next - q.planned) > 0.004) onPlan?.(next);
+  };
+  const id = `plan-estimated-${q.quarter}`;
+  return (
+    <div className="rounded-lg border border-border p-3" data-testid={`plan-estimated-quarter-${q.quarter}`} data-recommended={q.recommended}>
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 space-y-0.5">
+          <p className="text-sm font-medium text-card-foreground">{q.quarter} · due {longDate(q.dueDate)}</p>
+          <p className="text-sm text-card-foreground">
+            {q.recommended > 0.5 ? `Suggested payment ${setupMoney(q.recommended)}` : q.paid > 0.5 ? "Covered by the payment already made" : "No payment suggested"}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            {q.paid > 0.5 && `${setupMoney(q.paid)} already paid. `}
+            {q.reserved > 0.5
+              ? `${setupMoney(q.reservedAvailable)} set aside from this quarter's income${q.reserveShortfall > 0.5 ? `, ${setupMoney(q.reserveShortfall)} less than the suggested payment.` : "."}`
+              : q.recommended > 0.5 ? "Nothing is set aside for it in this quarter." : ""}
+          </p>
+        </div>
+        <div className="w-full shrink-0 sm:w-40">
+          <label htmlFor={id} className="text-xs font-medium text-muted-foreground">Payment you plan</label>
+          <div className="relative mt-1">
+            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">$</span>
+            <Input
+              id={id} data-testid={id} type="number" inputMode="decimal" min={0} step="1" className="pl-7" placeholder="0"
+              disabled={!onPlan} value={text}
+              onChange={(e) => setText(e.target.value)} onBlur={commit}
+              onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function EstimatedTaxRecommendations({ plan, calculating, hasW4, onReview, onPlanPayment }: {
+  plan: SetupEstimatedTaxPlan; calculating: boolean; hasW4: boolean;
+  onReview: (step: number, sourceKey?: string) => void;
+  onPlanPayment?: (q: SetupEstimatedQuarter, amount: number) => void;
+}) {
+  const year = plan.taxYear;
+  const sh = plan.safeHarbor;
+  const r = plan.reserves;
+  const showReserves = r.sources.length > 0 || r.planned > 0.5;
+  return (
+    <div className="glass-card space-y-3 rounded-xl p-4" data-testid="plan-estimated-tax" data-status={plan.status}>
+      <div>
+        <h2 className="text-sm font-semibold text-card-foreground">Estimated payments and safe harbor</h2>
+        <p className="text-xs text-muted-foreground">Optional. Federal tax for {year}, as the plan stands.</p>
+      </div>
+      {plan.status !== "ready" ? (
+        <p className="text-sm text-muted-foreground" data-testid="plan-estimated-unavailable">
+          {calculating && <Loader2 className="mr-1 inline h-3 w-3 animate-spin" aria-hidden />}
+          {calculating ? "Calculating…" : "A tax estimate for this plan is not available, so no payment is suggested."}
+        </p>
+      ) : (
+        <>
+          <div className="divide-y divide-border/60" data-testid="plan-estimated-funding">
+            <PreviewRow label={`Projected federal tax for ${year}`} value={setupMoney(plan.federalTax)} />
+            <PreviewRow label="Withholding and payroll credits from paychecks" value={setupMoney(plan.withholdingAndCredits)} />
+            <PreviewRow label="Estimated payments already made" value={setupMoney(plan.recordedFederalPayments)} />
+            <PreviewRow label="Estimated payments you plan" value={setupMoney(plan.plannedFederalPayments)} />
+            <PreviewRow label="Paid or scheduled during the year" value={setupMoney(plan.paidOrScheduled)} strong />
+            <PreviewRow
+              label={plan.paidBeyondTax > 0.5 ? "Paid beyond the projected tax" : "Left to pay"}
+              value={setupMoney(plan.paidBeyondTax > 0.5 ? plan.paidBeyondTax : plan.leftToPay)}
+            />
+          </div>
+          {plan.unclassifiedPayments > 0.5 && (
+            <p className="text-xs text-muted-foreground">
+              {setupMoney(plan.unclassifiedPayments)} of recorded payments is not marked federal or state, so it is not counted here.
+            </p>
+          )}
+
+          <div className="flex items-center justify-between gap-3">
+            <SubHeading>Safe harbor</SubHeading>
+            <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => onReview(4)}>Change {year - 1} figures</Button>
+          </div>
+          <div className="divide-y divide-border/60" data-testid="plan-safe-harbor" data-basis={sh.basisUsed} data-met={sh.totalMeetsRequiredAmount}>
+            <PreviewRow label={`90% of the projected ${year} tax`} value={setupMoney(sh.currentYear90)} />
+            <PreviewRow
+              label={sh.priorYearAmount != null ? `${sh.priorYearMultiplier === 1.1 ? "110%" : "100%"} of your ${year - 1} tax` : `Your ${year - 1} tax`}
+              value={sh.priorYearAmount != null ? setupMoney(sh.priorYearAmount) : "Not entered"}
+            />
+            <PreviewRow label="Amount to pay during the year (the smaller)" value={setupMoney(sh.requiredAnnualPayment)} strong />
+            <PreviewRow
+              label={sh.totalMeetsRequiredAmount ? "Paid or scheduled beyond that amount" : "Still short of that amount"}
+              value={setupMoney(sh.totalMeetsRequiredAmount ? sh.totalPaid - sh.requiredAnnualPayment : sh.shortfall)}
+              strong
+            />
+          </div>
+          <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
+            {sh.notes.map((n, i) => <li key={i}>{n}</li>)}
+            <li>Money set aside does not count toward this amount until it is sent as a payment.</li>
+          </ul>
+
+          <SubHeading>Quarterly estimated payments</SubHeading>
+          {plan.outsidePaychecks <= 0.5 && plan.recommendedPaymentsTotal <= 0.5 ? (
+            <p className="text-sm text-muted-foreground" data-testid="plan-estimated-none">
+              {plan.withholdingShortfallLeftToW4 > 0.5
+                ? "No estimated payment is suggested: the tax not yet covered is a paycheck shortfall, which the W-4 recommendations above address."
+                : "No estimated payment is suggested: withholding and payments already cover the projected federal tax."}
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              {setupMoney(plan.outsidePaychecks)} of federal tax is not handled through paychecks. It is divided across the four payments
+              {plan.recordedFederalPayments > 0.5 ? ", less what you already paid" : ""}.
+            </p>
+          )}
+          <div className="space-y-2">
+            {plan.quarters.map((q) => <QuarterPaymentRow key={q.quarter} q={q} onPlan={onPlanPayment ? (amount) => onPlanPayment(q, amount) : undefined} />)}
+          </div>
+          <div className="divide-y divide-border/60">
+            <PreviewRow label="Suggested payments in total" value={setupMoney(plan.recommendedPaymentsTotal)} />
+            <PreviewRow label="Payments you plan" value={setupMoney(plan.plannedFederalPayments)} />
+            {plan.paymentsNotPlannedTotal > 0.5 && <PreviewRow label="Suggested but not planned yet" value={setupMoney(plan.paymentsNotPlannedTotal)} strong />}
+          </div>
+          {plan.withholdingShortfallLeftToW4 > 0.5 && hasW4 && (
+            <p className="text-xs text-muted-foreground" data-testid="plan-estimated-w4-note">
+              The {setupMoney(plan.withholdingShortfallLeftToW4)} paycheck shortfall is left to the W-4 recommendations above, so it is not asked for
+              twice. If you keep your withholding as it is, plan that amount as payments here instead.
+            </p>
+          )}
+
+          {showReserves && (
+            <>
+              <SubHeading>Money set aside for tax</SubHeading>
+              <div className="divide-y divide-border/60" data-testid="plan-reserves">
+                <PreviewRow label="Set aside from business income in this plan" value={setupMoney(r.planned)} />
+                {r.usedByRecordedPayments > 0.5 && <PreviewRow label="Already sent as estimated payments" value={`−${setupMoney(r.usedByRecordedPayments)}`} />}
+                <PreviewRow label="Needed for the suggested federal payments" value={setupMoney(r.neededForFederalPayments)} />
+                {r.neededForStateTax > 0.5 && <PreviewRow label="Needed for state tax still due" value={setupMoney(r.neededForStateTax)} />}
+                <PreviewRow
+                  label={r.shortfall > 0.5 ? "More to set aside over the year" : "Set aside beyond what is needed"}
+                  value={setupMoney(r.shortfall > 0.5 ? r.shortfall : r.surplus)}
+                  strong
+                />
+              </div>
+              {r.sources.map((s) => (
+                <div key={s.rowKey} className="rounded-lg border border-border p-3" data-testid={`plan-reserve-source-${s.rowKey}`}>
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-sm font-medium text-card-foreground [overflow-wrap:anywhere]">{s.name}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {setupMoney(s.plannedAnnual)} set aside over the year{s.plannedPct != null ? ` (${s.plannedPct}% of taxed income)` : ""}
+                      </p>
+                      {s.recommendedAnnual - s.plannedAnnual > 0.5 ? (
+                        <p className="text-sm font-semibold text-card-foreground">
+                          Set aside {s.morePerPeriod > 0 ? `about ${setupMoney(s.morePerPeriod)} more each period` : `${setupMoney(s.recommendedAnnual - s.plannedAnnual)} more`}
+                          <span className="font-normal text-muted-foreground"> · {setupMoney(s.recommendedAnnual)} for the year{s.recommendedPct != null ? ` (${s.recommendedPct}%)` : ""}</span>
+                        </p>
+                      ) : (
+                        <p className="text-sm text-card-foreground">No change suggested.</p>
+                      )}
+                    </div>
+                    {s.sourceKey && (
+                      <Button variant="outline" size="sm" className="h-8 shrink-0 text-xs" data-testid={`plan-reserve-review-${s.rowKey}`} onClick={() => onReview(2, s.sourceKey!)}>
+                        Review income settings
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </>
+          )}
+          <p className="text-xs text-muted-foreground">
+            Money set aside stays in your account and is not tax paid; it becomes a payment only when you send it. A planned payment is a
+            reminder in this plan: approving it records no payment and changes nothing already recorded. These figures compare totals for the
+            year and cannot rule out a penalty.
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** The plan exactly as shown on this page, for the Approve button. */
 export interface PlanApprovalContext {
   draft: AnnualSetupDraft;
@@ -207,8 +397,10 @@ export interface PlanApprovalContext {
   blockingCount: number;
 }
 
-export function PlanSummaryStep({ draft, companies, onEditStep, onApprovalContext }: {
+export function PlanSummaryStep({ draft, companies, onEditStep, onApprovalContext, onChange }: {
   draft: AnnualSetupDraft; companies: ReadonlyArray<SetupCompany>; onEditStep: (step: number, sourceKey?: string) => void;
+  /** Draft edits made on this page: the planned quarterly payments only. */
+  onChange?: (next: AnnualSetupDraft) => void;
   onApprovalContext?: (context: PlanApprovalContext | null) => void;
 }) {
   const year = draft.targetYear;
@@ -252,6 +444,15 @@ export function PlanSummaryStep({ draft, companies, onEditStep, onApprovalContex
       excessSocialSecurityCredit: Number(debug?.actualExcessSocialSecurityCredit ?? 0) + Number(debug?.projectedExcessSocialSecurityCredit ?? 0),
     }) : null),
     [plan, draft, estimate, taxLoading, debug, fundBusinessThroughPayroll],
+  );
+
+  // Estimated payments, safe harbor and reserves: the shared helpers over the same year, estimate and W-4 split.
+  const estimatedTax = useMemo(
+    () => (plan && preview ? buildSetupEstimatedTaxPlan({
+      draft, view: plan, paychecks: preview.paychecks, estimate: taxLoading ? null : estimate, w4,
+      recordedPayments: payments ?? [], quarterMethod: taxSettings?.quarterlyTrackerMethod === "dynamic" ? "dynamic" : "even",
+    }) : null),
+    [plan, preview, draft, estimate, taxLoading, w4, payments, taxSettings?.quarterlyTrackerMethod],
   );
 
   const { data: savedStreams } = useProjectedStreams();
@@ -392,6 +593,12 @@ export function PlanSummaryStep({ draft, companies, onEditStep, onApprovalContex
           </Card>
 
           {w4 && <W4Recommendations w4={w4} calculating={taxLoading} onReview={onEditStep} />}
+          {estimatedTax && (
+            <EstimatedTaxRecommendations
+              plan={estimatedTax} calculating={taxLoading} hasW4={!!w4 && w4.status === "ready"} onReview={onEditStep}
+              onPlanPayment={onChange ? (q, amount) => onChange(setSetupPlannedFederalPayment(draft, q.quarter, amount, q.dueDate)) : undefined}
+            />
+          )}
 
           <div className="flex items-center justify-between pt-2">
             <h2 className="text-sm font-semibold text-foreground">By employer and business</h2>

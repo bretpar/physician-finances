@@ -330,6 +330,24 @@ export function updateSetupTaxProfile(draft: AnnualSetupDraft, patch: Partial<Se
   return { ...draft, taxProfile: { ...draft.taxProfile, ...patch }, taxProfileProvenance: `Reviewed for ${draft.targetYear} in this setup. Your saved Tax Profile is not changed.` };
 }
 
+/**
+ * The federal estimated payment the plan intends for one quarter of its year.
+ * Kept in the draft only: it never becomes a payment record. 0 removes it.
+ */
+export function setSetupPlannedFederalPayment(
+  draft: AnnualSetupDraft, quarter: "Q1" | "Q2" | "Q3" | "Q4", amount: number, date: string,
+): AnnualSetupDraft {
+  const year = draft.targetYear;
+  const others = (draft.plannedPayments ?? []).filter((p) => !(p.appliedTaxYear === year && p.quarter === quarter && p.jurisdiction === "federal"));
+  const value = money(amount);
+  return {
+    ...draft,
+    plannedPayments: value > 0
+      ? [...others, { id: newSetupId(), date, appliedTaxYear: year, quarter, jurisdiction: "federal", amount: value }]
+      : others,
+  };
+}
+
 /** Recurring anticipated income for the year. Forecast only: recorded transactions are never edited. */
 export function updateSetupForecastIncome(draft: AnnualSetupDraft, patch: Partial<Omit<SetupForecastIncome, "oneTimeEvents">>): AnnualSetupDraft {
   const clean = Object.fromEntries(Object.entries(patch).map(([k, v]) => [k, money(v)]));

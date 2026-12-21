@@ -283,7 +283,7 @@ export default function AnnualSetup() {
         {step === 2 && <IncomeStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} />}
         {step === 3 && <RetirementStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} />}
         {step === 4 && <TaxProfileStep draft={draft} onChange={setEdited} />}
-        {step > 4 && <PlanSummaryStep draft={draft} companies={(companies ?? []) as any} onEditStep={move} onApprovalContext={onApprovalContext} />}
+        {step > 4 && <PlanSummaryStep draft={draft} companies={(companies ?? []) as any} onEditStep={move} onApprovalContext={onApprovalContext} onChange={setEdited} />}
       </section>
 
       {step === TOTAL && (
