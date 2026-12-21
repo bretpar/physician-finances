@@ -87,6 +87,6 @@ describe("future-year W-4 elections", () => {
     const input = screen.getByTestId("w4-current-extra-annual-optum");
     fireEvent.change(input, { target: { value: "125" } });
     fireEvent.blur(input);
-    expect(mocks.updateCompany).toHaveBeenCalledWith("optum", { currentExtraW4Withholding: 125 });
+    expect(mocks.updateCompany).toHaveBeenCalledWith("optum", { currentExtraW4Withholding: 125 }, { taxYear: 2026 });
   });
 });

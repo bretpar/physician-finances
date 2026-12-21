@@ -975,7 +975,7 @@ function W4CatchUpView() {
                       onSave={async (next) => {
                         const cid = (r as any).companyId as string | null;
                         if (!cid) return;
-                        await updateCompany(cid, { currentExtraW4Withholding: next });
+                        await updateCompany(cid, { currentExtraW4Withholding: next }, { taxYear: w4TaxYear });
                       }}
                     />
 

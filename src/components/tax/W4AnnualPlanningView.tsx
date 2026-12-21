@@ -139,7 +139,7 @@ export default function W4AnnualPlanningView() {
             taxYear={plan.taxYear}
             readOnly={plan.taxYear > currentTaxYear()}
             onSaveCurrent={async (next) => {
-              if (e.companyId) await updateCompany(e.companyId, { currentExtraW4Withholding: next });
+              if (e.companyId) await updateCompany(e.companyId, { currentExtraW4Withholding: next }, { taxYear: plan.taxYear });
             }}
           />
         ))}

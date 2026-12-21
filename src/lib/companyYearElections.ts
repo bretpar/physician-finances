@@ -5,7 +5,7 @@
  * a given tax year.
  */
 import {
-  ANNUAL_ELECTIONS_KEY, electionInForce, readCompanyYearElections,
+  ANNUAL_ELECTIONS_KEY, electionInForce, mergeCompanyYearElection, readCompanyYearElections,
 } from "../../supabase/functions/_shared/companyYearElectionsCore";
 import { W4_ELECTIONS_KEY } from "./federalWithholdingEstimate";
 
@@ -55,4 +55,48 @@ export function companyForTaxYear<T extends ElectionCompany>(company: T, taxYear
 export function companiesForTaxYear<T extends ElectionCompany>(companies: ReadonlyArray<T>, taxYear: number): T[] {
   const list = companies as T[];
   return list.some(hasCompanyYearElections) ? list.map((c) => companyForTaxYear(c, taxYear)) : list;
+}
+
+/** The company's settings as saved: a year view's Form W-4 entries are put back to the company's own. */
+export function savedCompanyMeta(company: ElectionCompany | null | undefined, meta?: unknown): Record<string, unknown> {
+  const next = { ...((meta && typeof meta === "object" ? meta : company ? metaOf(company) : {}) as Record<string, unknown>) };
+  const base = company?.electionBase;
+  if (base) { if (base.w4 === undefined) delete next[W4_ELECTIONS_KEY]; else next[W4_ELECTIONS_KEY] = base.w4; }
+  return next;
+}
+
+/**
+ * A withholding amount changed directly (Settings, Taxes → W-4) is saved as
+ * the selected tax year's election, the way Annual Setup saves it. The
+ * company's own columns are what earlier years without an election read, so
+ * they are never rewritten, and earlier years' elections are kept. The year
+ * and later ones follow the change until a newer election.
+ *
+ * `expectedFederalWithholdingPerPaycheck` is the total each paycheck (normal
+ * plus Step 4(c)); clearing it removes that year's own normal amount.
+ * Returns the settings to save, or null when no withholding amount changed.
+ */
+export function directWithholdingElectionMeta(
+  company: ElectionCompany,
+  updates: { currentExtraW4Withholding?: number | null; expectedFederalWithholdingPerPaycheck?: number | null },
+  taxYear: number,
+  meta?: unknown,
+): Record<string, unknown> | null {
+  const extraEdited = updates.currentExtraW4Withholding !== undefined;
+  const totalEdited = updates.expectedFederalWithholdingPerPaycheck !== undefined;
+  if (!extraEdited && !totalEdited) return null;
+  const amount = (v: unknown) => Math.max(0, Math.round((Number(v) || 0) * 100) / 100);
+  const saved = savedCompanyMeta(company, meta);
+  const extra = amount(extraEdited ? updates.currentExtraW4Withholding : companyForTaxYear(company, taxYear).currentExtraW4Withholding);
+  const total = updates.expectedFederalWithholdingPerPaycheck;
+  const all = mergeCompanyYearElection(saved, taxYear, {
+    ...(extraEdited ? { extraW4: extra } : {}),
+    ...(totalEdited && total != null ? { federalNormal: amount(amount(total) - extra) } : {}),
+  });
+  if (totalEdited && total == null) {
+    const entry = { ...(all[String(taxYear)] as Record<string, unknown>) };
+    delete entry.federalNormal;
+    all[String(taxYear)] = entry;
+  }
+  return { ...saved, [ANNUAL_ELECTIONS_KEY]: all };
 }

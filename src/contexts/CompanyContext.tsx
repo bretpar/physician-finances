@@ -10,7 +10,7 @@ import { mergeCompanies as mergeCompaniesApi } from "@/lib/mergeCompanies";
 import type { K1TaxTreatment } from "@/lib/k1TaxTreatment";
 import { closedCompanyIdsOn, type ClosurePeriod, type ClosureLookup } from "@/lib/companyClosure";
 import { getTodayLocalDateString } from "@/lib/localDate";
-import { ANNUAL_ELECTIONS_KEY, companyForTaxYear, dropElectionFields } from "@/lib/companyYearElections";
+import { ANNUAL_ELECTIONS_KEY, companyForTaxYear, directWithholdingElectionMeta, dropElectionFields, savedCompanyMeta } from "@/lib/companyYearElections";
 
 export type SetasideMethod = "recommended" | "flat_percentage" | "none";
 
@@ -71,7 +71,8 @@ interface CompanyContextValue {
   /** Map of company name → number of saved income_entries. Drives filing-type lock. */
   incomeCountByCompanyName: Record<string, number>;
   addCompany: (company: Omit<Company, "id">) => Promise<void>;
-  updateCompany: (id: string, updates: Partial<Company>) => Promise<void>;
+  /** `taxYear`: the tax year a withholding change applies to (default: the running year). */
+  updateCompany: (id: string, updates: Partial<Company>, options?: { taxYear?: number }) => Promise<void>;
   removeCompany: (id: string) => Promise<void>;
   mergeCompanies: (primaryId: string, duplicateIds: string[]) => Promise<void>;
   loading: boolean;
@@ -217,7 +218,7 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
     loadCompanies();
   }, [user, loadCompanies]);
 
-  const updateCompany = useCallback(async (id: string, updates: Partial<Company>) => {
+  const updateCompany = useCallback(async (id: string, updates: Partial<Company>, options?: { taxYear?: number }) => {
     if (closedCompanyIds.has(id)) {
       toast.error("This company is closed. Reopen it to change its settings.");
       throw new Error("This company is closed. Reopen it to change its settings.");
@@ -233,37 +234,37 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
     if (updates.defaultSetasideMethod !== undefined) dbUpdates.default_setaside_method = updates.defaultSetasideMethod;
     if (updates.defaultSetasidePct !== undefined) dbUpdates.default_setaside_pct = updates.defaultSetasidePct;
     if (updates.notes !== undefined) dbUpdates.notes = updates.notes;
-    if (updates.advancedFieldVisibility !== undefined) {
-      // The shown settings carry this year's W-4 election; the saved entries stay as they were.
-      const base = companies.find((c) => c.id === id)?.electionBase;
-      const next = { ...(updates.advancedFieldVisibility as Record<string, unknown>) };
-      if (base) { if (base.w4 === undefined) delete next.w4_elections; else next.w4_elections = base.w4; }
-      dbUpdates.advanced_field_visibility = next;
-    }
+    const current = companies.find((c) => c.id === id);
+    // The shown settings carry this year's W-4 election; the saved entries stay as they were.
+    if (updates.advancedFieldVisibility !== undefined) dbUpdates.advanced_field_visibility = savedCompanyMeta(current, updates.advancedFieldVisibility);
     if (updates.applyBusinessStateTax !== undefined) dbUpdates.apply_business_state_tax = updates.applyBusinessStateTax;
     if (updates.includeSETaxInRecommendation !== undefined) dbUpdates.include_se_tax_in_recommendation = updates.includeSETaxInRecommendation;
     if (updates.payFrequency !== undefined) dbUpdates.pay_frequency = updates.payFrequency;
     if (updates.remainingPaychecksOverride !== undefined) dbUpdates.remaining_paychecks_override = updates.remainingPaychecksOverride;
     if (updates.employeeRole !== undefined) dbUpdates.employee_role = updates.employeeRole;
     if (updates.projectedAnnualGross !== undefined) dbUpdates.projected_annual_gross = updates.projectedAnnualGross;
-    if (updates.expectedFederalWithholdingPerPaycheck !== undefined) dbUpdates.expected_federal_withholding_per_paycheck = updates.expectedFederalWithholdingPerPaycheck;
-    if (updates.currentExtraW4Withholding !== undefined) dbUpdates.current_extra_w4_withholding = updates.currentExtraW4Withholding ?? 0;
     if (updates.k1TaxTreatment !== undefined) dbUpdates.k1_tax_treatment = updates.k1TaxTreatment;
-    // A direct change to who works the job or the extra withholding replaces an election already in force.
+    const runningYear = Number(getTodayLocalDateString().slice(0, 4));
+    // A direct change to who works the job or the pension treatment replaces an election already in force.
     const directEdits = [
       ...(updates.employeeRole !== undefined ? ["employeeRole" as const] : []),
-      ...(updates.currentExtraW4Withholding !== undefined ? ["extraW4" as const] : []),
-      ...(updates.expectedFederalWithholdingPerPaycheck !== undefined ? ["federalNormal" as const] : []),
       // The Pre-tax / Post-tax choice for the mandatory retirement / pension contribution, changed in Settings.
       ...(updates.advancedFieldVisibility !== undefined
-        && (updates.advancedFieldVisibility as Record<string, unknown>).mandatory_pension_tax !== (companies.find((c) => c.id === id)?.advancedFieldVisibility as Record<string, unknown> | undefined)?.mandatory_pension_tax
+        && (updates.advancedFieldVisibility as Record<string, unknown>).mandatory_pension_tax !== (current?.advancedFieldVisibility as Record<string, unknown> | undefined)?.mandatory_pension_tax
         ? ["pensionTax" as const] : []),
     ];
     if (directEdits.length > 0) {
-      const meta = (dbUpdates.advanced_field_visibility ?? companies.find((c) => c.id === id)?.advancedFieldVisibility ?? {}) as Record<string, unknown>;
-      const remaining = dropElectionFields(meta, directEdits, Number(getTodayLocalDateString().slice(0, 4)));
+      const meta = (dbUpdates.advanced_field_visibility ?? savedCompanyMeta(current)) as Record<string, unknown>;
+      const remaining = dropElectionFields(meta, directEdits, runningYear);
       if (remaining) dbUpdates.advanced_field_visibility = { ...meta, [ANNUAL_ELECTIONS_KEY]: remaining };
     }
+    // A withholding amount changed directly becomes the selected year's election: the company's own
+    // amounts are what earlier years read, so they are left alone.
+    if (current) {
+      const withholding = directWithholdingElectionMeta(current, updates, options?.taxYear ?? runningYear, dbUpdates.advanced_field_visibility);
+      if (withholding) dbUpdates.advanced_field_visibility = withholding;
+    }
+    if (Object.keys(dbUpdates).length === 0) return;
 
     const { data, error } = await supabase.from("companies").update(dbUpdates as any).eq("id", id).select("id").single();
     if (error) { toast.error(error.message); throw error; }
