@@ -159,13 +159,19 @@ describe("Phase 4F.3: a 2027 plan approved in December 2026", () => {
 });
 
 describe("Phase 4F.3: election timing", () => {
-  it("a plan approved during its own year changes the employer directly", () => {
+  it("a plan approved during its own year saves its W-4 values for that year only", () => {
     const draft = draft2027();
     const staged = stageAnnualSetup(draft, { streams: [structuredClone(hospital)], bonuses: [], companies: [company], today: "2027-02-01" });
     const meta = staged.plan.company_meta.find((m) => m.id === "cA")!;
-    expect(meta).toMatchObject({ employee_role: "spouse", current_extra_w4_withholding: 250 });
-    expect(meta.patch[W4_ELECTIONS_KEY]).toMatchObject({ filingStatus: "married_filing_jointly" });
-    expect(meta.patch[ANNUAL_ELECTIONS_KEY]).toBeUndefined();
+    expect(meta).toMatchObject({ employee_role: "spouse" });
+    // The employer's own Form W-4 entries and Step 4(c) amount (what earlier years read) are not rewritten.
+    expect(meta.current_extra_w4_withholding).toBeUndefined();
+    expect(meta.patch[W4_ELECTIONS_KEY]).toBeUndefined();
+    expect((meta.patch[ANNUAL_ELECTIONS_KEY] as any)["2027"]).toMatchObject({ extraW4: 250, w4: { filingStatus: "married_filing_jointly" } });
+    const [after] = applyActivationPlanToCompanies(staged.plan, [company]);
+    expect(companyForTaxYear(after, 2027).currentExtraW4Withholding).toBe(250);
+    expect(companyForTaxYear(after, 2026).currentExtraW4Withholding).toBe(100);
+    expect(readW4Elections(companyForTaxYear(after, 2026).advancedFieldVisibility)).toMatchObject(savedW4);
   });
 
   it("a direct change after the election began replaces it, and a later year's election is kept", () => {

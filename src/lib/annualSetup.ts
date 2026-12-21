@@ -1183,26 +1183,26 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
       const chosenPensionTax = src.pensionPretax ? "pretax" as const : "posttax" as const;
       const pensionTaxChange = isW2 && src.pensionPretaxChosen && pos(src.fields.pension) > 0 && mandatoryPensionTaxForYear(savedMeta, year) !== chosenPensionTax
         ? chosenPensionTax : undefined;
+      // Form W-4 entries, normal and Step 4(c) withholding are always saved as the plan year's own election,
+      // so the approved amounts hold for that year and the years after it while every earlier year keeps
+      // the employer's saved values and its own elections.
+      const w4Election = isW2 ? { w4: { ...src.w4 }, extraW4: pos(src.step4cExtra), federalNormal: resolveSetupPaycheck(src, year).federalNormal } : null;
       if (datedElections) {
-        // Nothing about the running year changes: the elections are saved for the target year only.
-        // Normal and Step 4(c) withholding are always written, so the approved amounts hold for that year
-        // and the years after it whatever is later changed for the running year.
-        if (isW2) {
+        // Nothing about the running year changes: every election is saved for the target year only.
+        if (w4Election) {
           patch[ANNUAL_ELECTIONS_KEY] = mergeCompanyYearElection(savedMeta, year, {
-            w4: { ...src.w4 }, ...(roleChange ? { employeeRole: roleChange } : {}), extraW4: pos(src.step4cExtra),
-            federalNormal: resolveSetupPaycheck(src, year).federalNormal,
+            ...w4Election, ...(roleChange ? { employeeRole: roleChange } : {}),
             ...(pensionTaxChange ? { pensionTax: pensionTaxChange } : {}),
           });
         }
       } else {
-        if (isW2) patch[W4_ELECTIONS_KEY] = { ...src.w4 };
         if (pensionTaxChange) patch[MANDATORY_PENSION_TAX_KEY] = pensionTaxChange;
         if (roleChange) meta.employee_role = roleChange;
-        if (extraChange != null) meta.current_extra_w4_withholding = extraChange;
-        // A change made during the year replaces what an earlier approval set for it.
-        const changed = [...(isW2 ? ["w4" as const, "federalNormal" as const] : []), ...(roleChange ? ["employeeRole" as const] : []), ...(extraChange != null ? ["extraW4" as const] : []), ...(pensionTaxChange ? ["pensionTax" as const] : [])];
+        // A role or pension change made during the year replaces what an earlier approval set for it.
+        const changed = [...(roleChange ? ["employeeRole" as const] : []), ...(pensionTaxChange ? ["pensionTax" as const] : [])];
         const remaining = changed.length ? dropElectionFields(savedMeta, changed, year) : null;
-        if (remaining) patch[ANNUAL_ELECTIONS_KEY] = remaining;
+        if (w4Election) patch[ANNUAL_ELECTIONS_KEY] = mergeCompanyYearElection(remaining ? { [ANNUAL_ELECTIONS_KEY]: remaining } : savedMeta, year, w4Election);
+        else if (remaining) patch[ANNUAL_ELECTIONS_KEY] = remaining;
       }
       if (Object.keys(patch).length || meta.employee_role || meta.current_extra_w4_withholding != null) {
         plan.company_meta.push(meta);

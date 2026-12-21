@@ -10,6 +10,7 @@ import {
   type SetupCompany, type SetupForecastIncome, type SetupOneTimeEvent, type SetupSource, type SetupTaxpayer, type SetupTaxProfile,
 } from "./annualSetup";
 import type { RetirementKind } from "./payrollDetail";
+import { getTodayLocalDateString } from "./localDate";
 import { normalizeFilingType, type FilingType } from "./filingTypes";
 import type { FsaKind } from "./fsaDeductions";
 import { resolvePaycheckFieldVisibility } from "./paycheckFieldVisibility";
@@ -76,17 +77,22 @@ export function updateSetupSource(
 /**
  * Choose what happens to a source in the target year. Amounts, company and
  * taxpayer are kept whatever is chosen, so switching back loses nothing; the
- * date moves only between the two defaults (last day of the prior year for an
- * ending, first day of the target year otherwise).
+ * date moves only between the defaults (last day of the prior year for an
+ * ending, first day of the target year otherwise, today for a change started
+ * during the target year).
  */
-export function setSetupSourceAction(draft: AnnualSetupDraft, key: string, action: SetupAction): AnnualSetupDraft {
+export function setSetupSourceAction(draft: AnnualSetupDraft, key: string, action: SetupAction, today: string = getTodayLocalDateString()): AnnualSetupDraft {
   const yearStart = `${draft.targetYear}-01-01`;
+  const yearEnd = `${draft.targetYear}-12-31`;
   const priorYearEnd = `${draft.targetYear - 1}-12-31`;
   return updateSetupSource(draft, key, (s) => {
     if (!allowedSetupActions(s).includes(action)) return s;
     let effectiveDate = s.effectiveDate;
     if (action === "end" && effectiveDate === yearStart) effectiveDate = priorYearEnd;
     if (action !== "end" && effectiveDate === priorYearEnd) effectiveDate = yearStart;
+    // A revision started during the plan's year begins today (a later date can be chosen): paychecks
+    // already behind it keep what they had. Before the year begins the January 1 date stands.
+    if (action === "modify" && s.action !== "modify" && today > yearStart && today <= yearEnd && !(effectiveDate > today)) effectiveDate = today;
     return { ...s, action, effectiveDate };
   });
 }
