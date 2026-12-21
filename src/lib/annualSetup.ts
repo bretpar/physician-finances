@@ -1197,11 +1197,11 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
         }
       } else {
         if (pensionTaxChange) patch[MANDATORY_PENSION_TAX_KEY] = pensionTaxChange;
-        if (roleChange) meta.employee_role = roleChange;
-        // A role or pension change made during the year replaces what an earlier approval set for it.
-        const changed = [...(roleChange ? ["employeeRole" as const] : []), ...(pensionTaxChange ? ["pensionTax" as const] : [])];
-        const remaining = changed.length ? dropElectionFields(savedMeta, changed, year) : null;
-        if (w4Election) patch[ANNUAL_ELECTIONS_KEY] = mergeCompanyYearElection(remaining ? { [ANNUAL_ELECTIONS_KEY]: remaining } : savedMeta, year, w4Election);
+        // A pension change made during the year replaces what an earlier approval set for it. Who works the
+        // job (self or spouse) is saved as the plan year's election like the W-4 values: the employer's own
+        // setting is what earlier years read, so it is never rewritten.
+        const remaining = pensionTaxChange ? dropElectionFields(savedMeta, ["pensionTax"], year) : null;
+        if (w4Election) patch[ANNUAL_ELECTIONS_KEY] = mergeCompanyYearElection(remaining ? { [ANNUAL_ELECTIONS_KEY]: remaining } : savedMeta, year, { ...w4Election, ...(roleChange ? { employeeRole: roleChange } : {}) });
         else if (remaining) patch[ANNUAL_ELECTIONS_KEY] = remaining;
       }
       if (Object.keys(patch).length || meta.employee_role || meta.current_extra_w4_withholding != null) {

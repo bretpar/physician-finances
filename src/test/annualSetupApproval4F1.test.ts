@@ -81,11 +81,12 @@ describe("Phase 4F.1: valid approval preparation", () => {
   });
 
   it("refuses a plan that would write employer elections onto the company before its year begins", () => {
-    // A change of who works the job is still written to the employer itself during the year.
+    // Staging never writes who works a job onto the employer itself; this guards a plan built another way.
     const raised = raise(base(), "2027-01-01");
     const draft = updateSetupSource(raised, raised.sources[0].key, (s) => ({ ...s, taxpayer: "spouse" as const }));
-    // Staged as if the year had begun, then approved in December.
     const staged = stageAnnualSetup(draft, { streams: [structuredClone(hospital)], bonuses: [], companies, today: "2027-01-02" });
+    expect(staged.plan.company_meta.some((m) => m.employee_role != null)).toBe(false);
+    staged.plan.company_meta[0].employee_role = "spouse";
     expect(codes(prepare(draft, { staged }))).toEqual(["earlier_year_change"]);
   });
 

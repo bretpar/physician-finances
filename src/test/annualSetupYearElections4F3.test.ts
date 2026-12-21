@@ -163,7 +163,9 @@ describe("Phase 4F.3: election timing", () => {
     const draft = draft2027();
     const staged = stageAnnualSetup(draft, { streams: [structuredClone(hospital)], bonuses: [], companies: [company], today: "2027-02-01" });
     const meta = staged.plan.company_meta.find((m) => m.id === "cA")!;
-    expect(meta).toMatchObject({ employee_role: "spouse" });
+    // Who works the job is saved for 2027 only: the employer's own setting (what earlier years read) is not rewritten.
+    expect(meta.employee_role).toBeUndefined();
+    expect((meta.patch[ANNUAL_ELECTIONS_KEY] as any)["2027"]).toMatchObject({ employeeRole: "spouse" });
     // The employer's own Form W-4 entries and Step 4(c) amount (what earlier years read) are not rewritten.
     expect(meta.current_extra_w4_withholding).toBeUndefined();
     expect(meta.patch[W4_ELECTIONS_KEY]).toBeUndefined();

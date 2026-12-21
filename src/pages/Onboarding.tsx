@@ -37,6 +37,7 @@ import { buildOnboardingIncomePlan, plannerScheduleFor, ONBOARDING_PLAN_KEY, typ
 import { onboardingYtdBaseline } from "@/lib/onboardingForecast";
 import { buildProjectedIncomeStreamInsert } from "@/hooks/useProjectedIncome";
 import { getTodayLocalDateString } from "@/lib/localDate";
+import { ownershipChangePatch as onboardingRolePatch, resolveElectionRole } from "@/lib/companyYearElections";
 
 // Step 3 is the required Free vs Premium plan-selection step.
 const TOTAL_STEPS = 3;
@@ -140,7 +141,7 @@ export default function Onboarding() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("companies")
-        .select("id, name, company_type, pay_frequency, employee_role, include_se_tax_in_recommendation, projected_annual_gross")
+        .select("id, name, company_type, pay_frequency, employee_role, advanced_field_visibility, include_se_tax_in_recommendation, projected_annual_gross")
         .eq("user_id", user!.id);
       if (error) throw error;
       return (data || []) as any[];
@@ -252,7 +253,8 @@ export default function Onboarding() {
             description: "",
             payFrequency: t === "w2" ? ((c.pay_frequency as OnboardingPayFrequency) || "biweekly") : undefined,
             projectedAnnualGross: c.projected_annual_gross ?? null,
-            employeeRole: t === "w2" ? ((c.employee_role as "primary" | "spouse") || "primary") : null,
+            // Who works the job this year (an election for the year wins over the employer's saved setting).
+            employeeRole: t === "w2" ? ((resolveElectionRole(c.advanced_field_visibility, c.employee_role, Number(getTodayLocalDateString().slice(0, 4))) as "primary" | "spouse") || "primary") : null,
             k1SeTaxable: t === "k1" ? (c.include_se_tax_in_recommendation ? "active" : "passive") : null,
           } as OnboardingCompanyDraft;
         })
@@ -472,7 +474,7 @@ export default function Onboarding() {
     const orgId = await getUserOrgId();
     const { data: existing, error: existingError } = await supabase
       .from("companies")
-      .select("id, name, company_type")
+      .select("id, name, company_type, employee_role, advanced_field_visibility")
       .eq("user_id", user.id);
     if (existingError) throw existingError;
     // Dedupe against existing companies by normalized name ONLY (not name+type)
@@ -543,7 +545,7 @@ export default function Onboarding() {
           // Row-scoped: persist each W-2 employer's own role independently.
           // Default to "primary" when the draft never set one so the DB
           // reflects what the UI shows (the selector defaults to You).
-          patch.employee_role = company.employeeRole || "primary";
+          Object.assign(patch, onboardingRolePatch(existingRow, company.employeeRole || "primary", Number(getTodayLocalDateString().slice(0, 4))));
         }
         if (Number(company.projectedAnnualGross) > 0) {
           patch.projected_annual_gross = Number(company.projectedAnnualGross);
@@ -617,7 +619,7 @@ export default function Onboarding() {
       if (!plan || plan.occurrences === 0) continue;
       const companyType = d.type === "w2" ? "w2" : d.type === "k1" ? "k1" : "1099";
       const subtype = d.type === "w2"
-        ? ((d.employeeRole || comp.employee_role) === "spouse" ? "w2_partner" : "w2_user")
+        ? ((d.employeeRole || resolveElectionRole(comp.advanced_field_visibility, comp.employee_role, taxYear)) === "spouse" ? "w2_partner" : "w2_user")
         : d.type === "k1" ? "k1_partnership" : "1099_schedule_c";
       const periods = plannerScheduleFor(d.type === "w2" ? (d.payFrequency || comp.pay_frequency) : null).periodsPerYear;
       const expensePerPeriod = d.type === "1099" && Number(d.annualExpenses) > 0

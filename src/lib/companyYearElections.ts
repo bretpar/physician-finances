@@ -5,7 +5,7 @@
  * a given tax year.
  */
 import {
-  ANNUAL_ELECTIONS_KEY, electionInForce, mergeCompanyYearElection, readCompanyYearElections,
+  ANNUAL_ELECTIONS_KEY, electionInForce, mergeCompanyYearElection, readCompanyYearElections, resolveElectionRole,
 } from "../../supabase/functions/_shared/companyYearElectionsCore";
 import { W4_ELECTIONS_KEY } from "./federalWithholdingEstimate";
 
@@ -105,3 +105,22 @@ export function directYearElectionMeta(
 }
 /** @deprecated use `directYearElectionMeta`. */
 export const directWithholdingElectionMeta = directYearElectionMeta;
+
+/**
+ * What to save on a company row (database column names) when its W-2 job is
+ * set to Self or Spouse outside Settings, e.g. when onboarding is run again:
+ * nothing when the year already reads that person, the company's own setting
+ * when it never had one, otherwise the year's election, so earlier years keep
+ * the attribution they had.
+ */
+export function ownershipChangePatch(
+  row: { employee_role?: unknown; advanced_field_visibility?: unknown },
+  role: "primary" | "spouse",
+  taxYear: number,
+): { employee_role?: "primary" | "spouse"; advanced_field_visibility?: Record<string, unknown> } {
+  const meta = row.advanced_field_visibility;
+  if (resolveElectionRole(meta, row.employee_role, taxYear) === role) return {};
+  const unset = row.employee_role !== "primary" && row.employee_role !== "spouse";
+  if (unset && electionInForce(meta, taxYear, "employeeRole") === undefined) return { employee_role: role };
+  return { advanced_field_visibility: directYearElectionMeta({ employeeRole: row.employee_role, advancedFieldVisibility: meta }, { employeeRole: role }, taxYear)! };
+}
