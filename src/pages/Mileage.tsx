@@ -3,6 +3,7 @@ import { employerMatchFormulaByStream } from "@/lib/employerMatchPaycheck";
 import { readBusinessRelationship } from "@/lib/businessRelationships";
 import { readEmployerContributionFormula } from "@/lib/employerContributionFormula";
 import { useState, useMemo, useEffect, useRef, type ReactNode } from "react";
+import { companiesForTaxYear } from "@/lib/companyYearElections";
 import { Link, useLocation } from "react-router-dom";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import {
@@ -213,7 +214,9 @@ export default function Mileage() {
   const [selectedMonth, setSelectedMonth] = useState(now.getMonth() + 1);
   // The year control on this page reads and writes the shared financial year.
   const { year: selectedYear, setYear: setSelectedYear } = useFinancialYear();
-  const { companies, closedCompanyIds, closureLookup } = useCompanies();
+  const { companies: savedCompanies, closedCompanyIds, closureLookup } = useCompanies();
+  // Employers as they stood in the selected year: who works each job follows that year's election.
+  const companies = useMemo(() => companiesForTaxYear(savedCompanies, selectedYear), [savedCompanies, selectedYear]);
   const { data: monthEntries = [], isLoading } = useMileageEntries(selectedMonth, selectedYear);
   const { data: ytdEntries = [] } = useMileageYTD(selectedYear);
   // Retirement uses the selected financial year's mileage.

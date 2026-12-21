@@ -6,6 +6,7 @@ import { carryforwardForYear } from "@/lib/investmentCalculation";
 import { buildReportsIncomeSummary } from "@/lib/reportsIncomeSummary";
 import { useStockTransactions } from "@/hooks/useStocks";
 import { useState, useMemo } from "react";
+import { companiesForTaxYear } from "@/lib/companyYearElections";
 import { useTransactions, useTransactionHistory } from "@/hooks/useTransactions";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
@@ -102,7 +103,7 @@ export default function Reports() {
   const { data: taxPayments = [] } = payQ;
   const savQ = useTaxSavings();
   const { data: taxSavings = [] } = savQ;
-  const { companies, closureLookup, loadFailed: companiesLoadFailed, reload: reloadCompanies } = useCompanies();
+  const { companies: savedCompanies, closureLookup, loadFailed: companiesLoadFailed, reload: reloadCompanies } = useCompanies();
 
   // Annual Tax Summary selection — declared first because the selected year
   // (not the calendar year) drives every record source below.
@@ -118,6 +119,8 @@ export default function Reports() {
   const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
   const [scheduleCOpen, setScheduleCOpen] = useState(false);
   const taxYearNum = Number(taxYear) || currentYear;
+  // Employers as they stood in the selected year: who works each job follows that year's election.
+  const companies = useMemo(() => companiesForTaxYear(savedCompanies, taxYearNum), [savedCompanies, taxYearNum]);
   /** Reports cover recorded activity up to today (current year) or Dec 31 (past years). */
   const cutoff = reportCutoff(taxYearNum, today);
 

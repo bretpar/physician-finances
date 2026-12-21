@@ -75,7 +75,7 @@ import {
   shortTypeChip,
 } from "@/lib/transactionDetailPresentation";
 import { isW2FilingType } from "@/lib/filingTypes";
-import { mandatoryPensionTaxForYear } from "@/lib/companyYearElections";
+import { companiesForTaxYear, mandatoryPensionTaxForYear } from "@/lib/companyYearElections";
 import { getTotalFederalPaid, getCanonicalTotalFederalPayrollTaxes, getFederalIncomeTaxWithheld } from "@/lib/federalWithholding";
 import { postTaxTotal, readPayrollDetail } from "@/lib/payrollDetail";
 import { resolveRetirementFundingDefaults } from "@/lib/paymentCashTreatment";
@@ -259,7 +259,7 @@ export default function PersonalIncome() {
   // was lost to a previous timeout. Safe no-op when everything is intact.
   useRepairYtdCatchupMirrors();
   const { data: rawEntriesUnsafe = [], isLoading } = usePersonalIncomeEntries();
-  const { companies } = useCompanies();
+  const { companies: savedCompanies } = useCompanies();
   const [filterReview, setFilterReview] = useState<"all" | "needs_review">("all");
   const [confirmPayrollEntry, setConfirmPayrollEntry] = useState<PersonalIncomeEntry | null>(null);
   const [filterPlanner, setFilterPlanner] = useState<"all" | "from_planner">("all");
@@ -271,6 +271,8 @@ export default function PersonalIncome() {
   );
   // The ledger and its header totals show the shared selected financial year.
   const { year: selectedYear, position: yearPosition } = useFinancialYear();
+  // Employers as they stood in the selected year: who works each job follows that year's election.
+  const companies = useMemo(() => companiesForTaxYear(savedCompanies, selectedYear), [savedCompanies, selectedYear]);
   const entries = useMemo(() => {
     return rawEntries.filter((e: any) => {
       if (!isInTaxYear(e.income_date, selectedYear)) return false;

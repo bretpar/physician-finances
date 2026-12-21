@@ -10,7 +10,7 @@ import { mergeCompanies as mergeCompaniesApi } from "@/lib/mergeCompanies";
 import type { K1TaxTreatment } from "@/lib/k1TaxTreatment";
 import { closedCompanyIdsOn, type ClosurePeriod, type ClosureLookup } from "@/lib/companyClosure";
 import { getTodayLocalDateString } from "@/lib/localDate";
-import { ANNUAL_ELECTIONS_KEY, companyForTaxYear, directWithholdingElectionMeta, dropElectionFields, savedCompanyMeta } from "@/lib/companyYearElections";
+import { ANNUAL_ELECTIONS_KEY, companyForTaxYear, directYearElectionMeta, dropElectionFields, savedCompanyMeta } from "@/lib/companyYearElections";
 
 export type SetasideMethod = "recommended" | "flat_percentage" | "none";
 
@@ -241,13 +241,14 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
     if (updates.includeSETaxInRecommendation !== undefined) dbUpdates.include_se_tax_in_recommendation = updates.includeSETaxInRecommendation;
     if (updates.payFrequency !== undefined) dbUpdates.pay_frequency = updates.payFrequency;
     if (updates.remainingPaychecksOverride !== undefined) dbUpdates.remaining_paychecks_override = updates.remainingPaychecksOverride;
-    if (updates.employeeRole !== undefined) dbUpdates.employee_role = updates.employeeRole;
+    // Self or spouse is saved as the year's election below; only clearing it (not a W-2 job) changes the company itself.
+    if (updates.employeeRole === null) dbUpdates.employee_role = null;
     if (updates.projectedAnnualGross !== undefined) dbUpdates.projected_annual_gross = updates.projectedAnnualGross;
     if (updates.k1TaxTreatment !== undefined) dbUpdates.k1_tax_treatment = updates.k1TaxTreatment;
     const runningYear = Number(getTodayLocalDateString().slice(0, 4));
-    // A direct change to who works the job or the pension treatment replaces an election already in force.
+    // Clearing who works the job, or a direct change to the pension treatment, replaces an election already in force.
     const directEdits = [
-      ...(updates.employeeRole !== undefined ? ["employeeRole" as const] : []),
+      ...(updates.employeeRole === null ? ["employeeRole" as const] : []),
       // The Pre-tax / Post-tax choice for the mandatory retirement / pension contribution, changed in Settings.
       ...(updates.advancedFieldVisibility !== undefined
         && (updates.advancedFieldVisibility as Record<string, unknown>).mandatory_pension_tax !== (current?.advancedFieldVisibility as Record<string, unknown> | undefined)?.mandatory_pension_tax
@@ -258,10 +259,10 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
       const remaining = dropElectionFields(meta, directEdits, runningYear);
       if (remaining) dbUpdates.advanced_field_visibility = { ...meta, [ANNUAL_ELECTIONS_KEY]: remaining };
     }
-    // A withholding amount changed directly becomes the selected year's election: the company's own
-    // amounts are what earlier years read, so they are left alone.
+    // Who works the job and the withholding amounts, changed directly, become the selected year's election:
+    // the company's own values are what earlier years read, so they are left alone.
     if (current) {
-      const withholding = directWithholdingElectionMeta(current, updates, options?.taxYear ?? runningYear, dbUpdates.advanced_field_visibility);
+      const withholding = directYearElectionMeta(current, updates, options?.taxYear ?? runningYear, dbUpdates.advanced_field_visibility);
       if (withholding) dbUpdates.advanced_field_visibility = withholding;
     }
     if (Object.keys(dbUpdates).length === 0) return;

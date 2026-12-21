@@ -14,7 +14,7 @@ import { rescaleAutomaticPayrollTax } from "@/lib/paycheckPlanMethods";
 import { hydrateOverridePayrollTax, finalizeOverridePayrollTax, type OverridePayrollHydration } from "@/lib/plannerPayrollOverride";
 import { carryPayrollTaxTreatment, withAutomaticPayrollNote } from "../../supabase/functions/_shared/payrollTaxCore";
 import { carryPayrollDetail, hasPayrollDetail, mandatoryPensionPreTax, stripPayrollDetail, type PayrollDetail } from "@/lib/payrollDetail";
-import { mandatoryPensionTaxForYear } from "@/lib/companyYearElections";
+import { companiesForTaxYear, mandatoryPensionTaxForYear } from "@/lib/companyYearElections";
 import {
   buildPlannerClassified, hydratePlannerClassified, plannerClassifiedLines, plannerClassifiedSource, preTaxWithIncludedFsa, previousPaycheckPlanSource,
   type PlannerClassifiedSource, type PreviousPaycheckPlanSource,
@@ -507,7 +507,7 @@ export default function ProjectedIncome() {
     amount: number;
     frequency: string;
   } | null>(null);
-  const { companies, closedCompanyIds, closureLookup } = useCompanies();
+  const { companies: savedCompanies, closedCompanyIds, closureLookup } = useCompanies();
   const { data: streams, isLoading: streamsLoading } = useProjectedStreams();
   const { data: bonuses, isLoading: bonusesLoading } = useProjectedBonuses();
   const { data: overrides } = useStreamOverrides();
@@ -521,6 +521,8 @@ export default function ProjectedIncome() {
   } = useTaxEstimate();
   // The Planner shows the shared selected financial year.
   const { year: planYear, position: planYearPosition } = useFinancialYear();
+  // Employers as they stood in the selected year: who works each job follows that year's election.
+  const companies = useMemo(() => companiesForTaxYear(savedCompanies, planYear), [savedCompanies, planYear]);
   // CANONICAL withholding — shared with Personal Income + Tax Overview.
   useCanonicalWithholding("ProjectedIncome");
 
@@ -3737,7 +3739,8 @@ function CompanyAccordion({
   yearGrossByStream: Record<string, number>;
   planYear: number;
 }) {
-  const { companies } = useCompanies();
+  const { companies: savedCompanies } = useCompanies();
+  const companies = useMemo(() => companiesForTaxYear(savedCompanies, planYear), [savedCompanies, planYear]);
 
   // Resolve a stream's effective W-2 ownership subtype from the linked
   // company's saved employee_role (Settings = source of truth), mirroring

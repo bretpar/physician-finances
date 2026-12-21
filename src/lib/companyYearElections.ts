@@ -66,30 +66,33 @@ export function savedCompanyMeta(company: ElectionCompany | null | undefined, me
 }
 
 /**
- * A withholding amount changed directly (Settings, Taxes → W-4) is saved as
- * the selected tax year's election, the way Annual Setup saves it. The
- * company's own columns are what earlier years without an election read, so
- * they are never rewritten, and earlier years' elections are kept. The year
- * and later ones follow the change until a newer election.
+ * A year-specific employer setting changed directly (Settings, Taxes → W-4)
+ * is saved as the selected tax year's election, the way Annual Setup saves
+ * it: who works the job (self or spouse), Step 4(c) and the expected federal
+ * withholding. The company's own columns are what earlier years without an
+ * election read, so they are never rewritten, and earlier years' elections
+ * are kept. The year and later ones follow the change until a newer election.
  *
  * `expectedFederalWithholdingPerPaycheck` is the total each paycheck (normal
  * plus Step 4(c)); clearing it removes that year's own normal amount.
- * Returns the settings to save, or null when no withholding amount changed.
+ * Returns the settings to save, or null when none of these changed.
  */
-export function directWithholdingElectionMeta(
+export function directYearElectionMeta(
   company: ElectionCompany,
-  updates: { currentExtraW4Withholding?: number | null; expectedFederalWithholdingPerPaycheck?: number | null },
+  updates: { employeeRole?: unknown; currentExtraW4Withholding?: number | null; expectedFederalWithholdingPerPaycheck?: number | null },
   taxYear: number,
   meta?: unknown,
 ): Record<string, unknown> | null {
+  const role = updates.employeeRole === "primary" || updates.employeeRole === "spouse" ? updates.employeeRole : undefined;
   const extraEdited = updates.currentExtraW4Withholding !== undefined;
   const totalEdited = updates.expectedFederalWithholdingPerPaycheck !== undefined;
-  if (!extraEdited && !totalEdited) return null;
+  if (!role && !extraEdited && !totalEdited) return null;
   const amount = (v: unknown) => Math.max(0, Math.round((Number(v) || 0) * 100) / 100);
   const saved = savedCompanyMeta(company, meta);
   const extra = amount(extraEdited ? updates.currentExtraW4Withholding : companyForTaxYear(company, taxYear).currentExtraW4Withholding);
   const total = updates.expectedFederalWithholdingPerPaycheck;
   const all = mergeCompanyYearElection(saved, taxYear, {
+    ...(role ? { employeeRole: role } : {}),
     ...(extraEdited ? { extraW4: extra } : {}),
     ...(totalEdited && total != null ? { federalNormal: amount(amount(total) - extra) } : {}),
   });
@@ -100,3 +103,5 @@ export function directWithholdingElectionMeta(
   }
   return { ...saved, [ANNUAL_ELECTIONS_KEY]: all };
 }
+/** @deprecated use `directYearElectionMeta`. */
+export const directWithholdingElectionMeta = directYearElectionMeta;
