@@ -196,6 +196,11 @@ export function buildSetupEstimatedTaxPlan(input: {
   const weighted = weightTransactions.some((t) => t.amount > 0);
   const asOf = new Date(year + 1, 0, 1);
 
+  // Keep the helper's dated targets and reserve treatment. Only excess federal
+  // funding rolls forward; a later payment must not erase an earlier deadline.
+  let excessFederalFunding = 0;
+  let recommendationRoom = cents(Math.max(0, outsidePaychecks - recordedFederalPayments));
+  let unplannedRoom = cents(Math.max(0, recommendationRoom - plannedFederalPayments));
   const quarters: SetupEstimatedQuarter[] = ([1, 2, 3, 4] as QuarterNum[]).map((q) => {
     const rec = buildQuarterRecommendation({
       annualTaxLiability: outsidePaychecks,
@@ -206,7 +211,11 @@ export function buildSetupEstimatedTaxPlan(input: {
     });
     const label = rec.label as SetupQuarterLabel;
     const planned = cents(plannedFederal.filter((p) => p.quarter === label).reduce((s, p) => s + pos(p.amount), 0));
-    const recommended = cents(rec.recommendedPaymentToMake);
+    const recommended = cents(Math.min(recommendationRoom, Math.max(0, rec.recommendedPaymentToMake - excessFederalFunding)));
+    const notPlanned = cents(Math.min(unplannedRoom, Math.max(0, recommended - planned)));
+    recommendationRoom = cents(Math.max(0, recommendationRoom - recommended));
+    unplannedRoom = cents(Math.max(0, unplannedRoom - notPlanned));
+    excessFederalFunding = cents(Math.max(0, excessFederalFunding + rec.federalPaymentsThisQuarter + planned - rec.quarterTarget));
     return {
       quarter: label,
       dueDate: iso(rec.deadline),
@@ -214,10 +223,10 @@ export function buildSetupEstimatedTaxPlan(input: {
       paid: cents(rec.federalPaymentsThisQuarter),
       recommended,
       planned,
-      notPlanned: cents(Math.max(0, recommended - planned)),
+      notPlanned,
       reserved: cents(rec.rawSavedThisQuarter),
       reservedAvailable: cents(rec.savedThisQuarter),
-      reserveShortfall: cents(rec.stillNeedToSave),
+      reserveShortfall: cents(additionalFundingNeeded(recommended, rec.savedThisQuarter)),
     };
   });
 

@@ -161,6 +161,41 @@ describe("mixed W-2 and 1099 household", () => {
     expect(plan.reserves.planned).toBe(18000);
   });
 
+  it("carries a Q1 federal overpayment forward without overfunding the annual requirement", () => {
+    const h = household();
+    const base = project(h.draft).plan;
+    const excess = 1000;
+    const amount = base.quarters[0].target + excess;
+    const payment: SetupRecordedPayment = {
+      payment_date: `${YEAR}-04-10`, amount, applied_tax_year: YEAR, applied_quarter: "Q1", jurisdiction: "federal",
+    };
+    const { plan } = project(h.draft, [payment]);
+    expect(plan.quarters[0].recommended).toBe(0);
+    expect(plan.quarters[1].recommended).toBeCloseTo(base.quarters[1].recommended - excess, 2);
+    expect(plan.quarters[2].recommended).toBe(base.quarters[2].recommended);
+    expect(plan.quarters[3].recommended).toBe(base.quarters[3].recommended);
+    expect(plan.recommendedPaymentsTotal).toBeCloseTo(base.outsidePaychecks - amount, 2);
+    expect(plan.paymentsNotPlannedTotal).toBeCloseTo(plan.recommendedPaymentsTotal, 2);
+    expect(plan.reserves.neededForFederalPayments).toBe(plan.recommendedPaymentsTotal);
+    expect(plan.quarters[1].reserveShortfall).toBeCloseTo(Math.max(0, plan.quarters[1].recommended - plan.quarters[1].reservedAvailable), 2);
+    expect(plan.quarters.map((q) => q.dueDate)).toEqual(base.quarters.map((q) => q.dueDate));
+    expect(plan.safeHarbor.requiredAnnualPayment).toBe(base.safeHarbor.requiredAnnualPayment);
+    expect(plan.safeHarbor.totalPaid).toBeCloseTo(base.paidOrScheduled + amount, 2);
+
+    // The same excess in an optional draft payment reduces subsequent asks,
+    // but remains scheduled rather than recorded as paid.
+    const draft = setSetupPlannedFederalPayment(h.draft, "Q1", amount, base.quarters[0].dueDate);
+    const scheduled = project(draft).plan;
+    expect(scheduled.recordedFederalPayments).toBe(0);
+    expect(scheduled.quarters[1].recommended).toBeCloseTo(base.quarters[1].recommended - excess, 2);
+    expect(scheduled.paymentsNotPlannedTotal).toBeCloseTo(base.outsidePaychecks - amount, 2);
+
+    // An overpayment covering the entire year leaves no further payment ask.
+    const covered = project(h.draft, [{ ...payment, amount: base.outsidePaychecks + 1000 }]).plan;
+    expect(covered.recommendedPaymentsTotal).toBe(0);
+    expect(covered.paymentsNotPlannedTotal).toBe(0);
+  });
+
   it("changes nothing in the draft or the staged Planner schedules", () => {
     const h = household();
     const snapshot = JSON.stringify(h.draft);
