@@ -21,8 +21,9 @@ import {
 import type { RetirementLimitBucket, SetupRetirementSourceYear, SetupRetirementSummary } from "@/lib/annualSetupRetirement";
 import { estimatePaycheckEmployerMatch, paycheckFormulaForCompany } from "@/lib/employerMatchPaycheck";
 import { isGovernmental457Kind, isRothKind, RETIREMENT_KINDS, type RetirementKind } from "@/lib/payrollDetail";
+import { resolvePaymentCashTreatment } from "@/lib/paymentCashTreatment";
 import { settingsLink } from "@/lib/settingsDeepLink";
-import { Field, MoneyField, PreviewRow, SETUP_INCOME_TYPE_LABEL, setupMoney, SourceSection } from "./SetupFields";
+import { Field, MoneyField, PreviewRow, SETUP_INCOME_TYPE_LABEL, setupMoney, SourceSection, SetupSubsection } from "./SetupFields";
 import { useStagedSetupYear } from "./useStagedSetupYear";
 
 const money2 = (v: number) => setupMoney(v, 2);
@@ -50,7 +51,7 @@ interface Props {
 export function RetirementStep({ draft, companies, onChange }: Props) {
   const year = draft.targetYear;
   const companyById = useMemo(() => new Map(companies.map((c) => [c.id, c] as const)), [companies]);
-  const { staged, retirement, yearFor } = useStagedSetupYear(draft, companies);
+  const { staged, retirement } = useStagedSetupYear(draft, companies);
   const shown = draft.sources.filter((s) => s.action !== "none" && s.action !== "delete" && s.action !== "end");
 
   if (shown.length === 0) {
@@ -134,7 +135,7 @@ export function RetirementStep({ draft, companies, onChange }: Props) {
             company={company}
             paycheck={staged.paychecks[s.key] ?? resolveSetupPaycheck(s, year, undefined, setupEmployerFsa(s, company, s.effectiveDate))}
             yearRow={retirement?.bySource[s.key] ?? null}
-            deposits={yearFor(s)?.expectedDeposits ?? null}
+            fundingNotes={staged.streams.find((stream) => stream.id === staged.streamIdBySource[s.key])?.notes}
             adjustment={draft.deferralAdjustments.find((a) => a.sourceKey === s.key) ?? null}
             onSource={(patch) => onChange(updateSetupSource(draft, s.key, patch))}
             onStartChange={() => onChange(setSetupSourceAction(draft, s.key, "modify"))}
@@ -167,13 +168,13 @@ function LimitBlock({ title, hint, bucket }: { title: string; hint: string; buck
   );
 }
 
-function RetirementSource({ source, year, company, paycheck, yearRow, deposits, adjustment, onSource, onStartChange, onRemoveAdjustment }: {
+function RetirementSource({ source, year, company, paycheck, yearRow, fundingNotes, adjustment, onSource, onStartChange, onRemoveAdjustment }: {
   source: SetupSource;
   year: number;
   company: SetupCompany | null;
   paycheck: SetupPaycheckPreview;
   yearRow: SetupRetirementSourceYear | null;
-  deposits: number | null;
+  fundingNotes?: string | null;
   adjustment: { effectiveDate: string; perPaycheck: number } | null;
   onSource: (patch: Partial<SetupSource> | ((s: SetupSource) => SetupSource)) => void;
   onStartChange: () => void;
@@ -197,6 +198,16 @@ function RetirementSource({ source, year, company, paycheck, yearRow, deposits, 
     [adjustment, source, year, company],
   );
 
+  const cashTreatment = resolvePaymentCashTreatment(
+    { source_id: source.companyId, company: source.companyName, notes: fundingNotes, income_type: company?.companyType },
+    company ? [company] : [],
+  );
+  const employerFunding = cashTreatment.funding?.er ?? (cashTreatment.employerRetirementReducesPaycheck ? "deducted" : "addition");
+  const employerFundingHint = employerFunding === "deducted"
+    ? `Deducted from your ${isW2 ? "paycheck" : "payment"} before deposit, using the existing funding method.`
+    : employerFunding === "after"
+      ? "Funded separately after deposit, using the existing funding method. It does not reduce the deposit itself."
+      : "Paid in addition to your income, using the existing funding method. It does not reduce your deposit.";
   const who = isW2 ? (source.taxpayer === "spouse" ? " · Spouse" : " · You") : "";
   const planRow = (kind: RetirementKind | null, amount: number) => {
     const plan: Plan | "" = kind ? planOf(kind) : "";
@@ -222,10 +233,10 @@ function RetirementSource({ source, year, company, paycheck, yearRow, deposits, 
             </SelectContent>
           </Select>
         </Field>
-        {kind && !percentMode ? (
-          <MoneyField label="Each paycheck" value={amount} onChange={(v) => onSource((s) => setSetupRetirementKindAmount(s, kind, v))} />
+        {kind && kindKeys.length > 1 && !percentMode ? (
+          <MoneyField label={isW2 ? "Plan allocation each paycheck" : "Plan allocation each period"} value={amount} onChange={(v) => onSource((s) => setSetupRetirementKindAmount(s, kind, v))} />
         ) : (
-          <Field label="Each paycheck"><p className="flex h-10 items-center text-sm font-medium text-card-foreground">{money2(amount)}</p></Field>
+          <Field label={isW2 ? "Plan allocation each paycheck" : "Plan allocation each period"}><p className="flex h-10 items-center text-sm font-medium text-card-foreground">{money2(amount)}</p></Field>
         )}
         {kind && kindKeys.length > 1 ? (
           <Button type="button" variant="ghost" size="icon" className="h-10 w-10" aria-label="Stop contributing to this plan" onClick={() => onSource((s) => removeSetupRetirementKind(s, kind))}>
@@ -237,148 +248,126 @@ function RetirementSource({ source, year, company, paycheck, yearRow, deposits, 
   };
 
   return (
-    <SourceSection
-      testId={`setup-retirement-${source.key}`}
-      title={source.companyName}
-      subtitle={`${SETUP_INCOME_TYPE_LABEL[source.incomeType] ?? "Income"}${who}`}
-      summary={`${money2(paycheck.retirement)} each ${isW2 ? "paycheck" : "period"}`}
-      defaultOpen={editable && (paycheck.retirement > 0 || !!adjustment)}
-    >
-      {!editable && (
-        <>
-          <div className="divide-y divide-border">
-            <PreviewRow label={`Your contribution each ${isW2 ? "paycheck" : "period"}`} value={money2(paycheck.retirement)} />
-            {kindKeys.map((k) => (
-              <PreviewRow key={k} label={`${PLAN_LABEL[planOf(k)]} · ${isRothKind(k) ? "Roth" : "Traditional"}`} value={money2(Number(kinds[k]) || 0)} />
-            ))}
-            {unclassified > 0 && kindKeys.length > 0 && <PreviewRow label="No plan chosen (counted as traditional)" value={money2(unclassified)} />}
-            <PreviewRow label="Employer contribution" value={money2(paycheck.employerRetirement)} />
-          </div>
-          <Button type="button" variant="outline" size="sm" onClick={onStartChange} data-testid="setup-retirement-start-change">Change for {year}</Button>
-        </>
-      )}
+    <div className="[&>div>button]:flex-wrap [&>div>button>span:last-child]:w-full sm:[&>div>button>span:last-child]:w-auto [&>div>button>span:last-child]:justify-between [&>div>button>span:last-child>span]:whitespace-pre-line">
+      <SourceSection
+        testId={`setup-retirement-${source.key}`}
+        title={source.companyName}
+        subtitle={`${SETUP_INCOME_TYPE_LABEL[source.incomeType] ?? "Income"}${who}`}
+        summary={`${money2(paycheck.retirement)} / ${isW2 ? "paycheck" : "period"}${yearRow ? `\n${setupMoney(yearRow.employee)} employee / year · ${setupMoney(yearRow.employer)} employer / year` : ""}`}
+        defaultOpen={false}
+        compact
+      >
+        {!editable && (
+          <>
+            <p className="text-xs text-muted-foreground">These contributions follow Page 2 and the existing company settings. Choose Change to edit the draft.</p>
+            <p className="text-xs text-muted-foreground">{employerFundingHint}</p>
+            <Button type="button" variant="outline" size="sm" onClick={onStartChange} data-testid="setup-retirement-start-change">Change for {year}</Button>
+          </>
+        )}
 
-      {editable && (
-        <>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Your contribution is entered as">
-              <Select
-                value={percentMode ? "percent" : "amount"}
-                onValueChange={(v) => onSource((s) => {
-                  if (v === "amount") return setSetupRetirementPercent(s, null, year);
-                  const pct = paycheck.gross > 0 ? Math.round((paycheck.retirement / paycheck.gross) * 10000) / 100 : 0;
-                  return setSetupRetirementPercent(s, pct, year);
-                })}
-              >
-                <SelectTrigger data-testid="setup-retirement-mode"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="amount">A dollar amount each paycheck</SelectItem>
-                  <SelectItem value="percent">A percent of gross pay</SelectItem>
-                </SelectContent>
-              </Select>
-            </Field>
-            {percentMode ? (
-              <Field label="Percent of gross pay" hint={`${money2(paycheck.retirement)} on ${money2(paycheck.gross)} gross pay. It follows the pay set on the previous page.`}>
-                <div className="relative">
-                  <Input
-                    type="number" inputMode="decimal" min={0} max={100} step="0.1" className="pr-7" data-testid="setup-retirement-percent"
-                    value={source.retirementPercent || ""} placeholder="0"
-                    onChange={(e) => onSource((s) => setSetupRetirementPercent(s, Number(e.target.value) || 0, year))}
-                  />
-                  <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">%</span>
-                </div>
-              </Field>
-            ) : (
+        {editable && (
+          <>
+            <p className="text-xs text-muted-foreground">Shared with Page 2; changes update the same draft.</p>
+            <div className="grid gap-3 sm:grid-cols-2">
               <MoneyField
                 label={`Your contribution each ${isW2 ? "paycheck" : "period"}`}
                 testId="setup-retirement-amount"
-                value={source.fields.retirement}
-                onChange={(v) => onSource((s) => setSetupRetirementAmount(s, v))}
-                hint={kindKeys.length > 1 ? "Changing the total keeps each plan's share." : undefined}
+                value={paycheck.retirement}
+                onChange={(v) => onSource((s) => setSetupRetirementAmount(percentMode ? setSetupRetirementPercent(s, null, year) : s, v))}
+                hint={percentMode ? `Currently ${source.retirementPercent}% of gross pay. Editing this amount switches to dollars; change the percentage in Advanced settings.` : kindKeys.length > 1 ? "Changing the amount keeps each plan's share." : undefined}
               />
-            )}
-          </div>
-
-          <div className="space-y-3">
-            <p className="text-xs font-medium text-muted-foreground">Plan and tax treatment</p>
-            {kindKeys.map((k) => planRow(k, Number(kinds[k]) || 0))}
-            {(kindKeys.length === 0 || unclassified > 0) && planRow(null, unclassified)}
-            {kindKeys.length === 0 && paycheck.retirement > 0 && (
-              <p className="text-xs text-muted-foreground">No plan is chosen yet, so this is counted as a traditional 401(k) contribution.</p>
-            )}
-            {kindKeys.length > 0 && unused.length > 0 && (
-              <div className="sm:max-w-xs">
-                <Select value="" onValueChange={(v) => onSource((s) => addSetupRetirementKind(s, v as RetirementKind))}>
-                  <SelectTrigger aria-label="Add another plan" data-testid="setup-retirement-add-plan">
-                    <span className="flex items-center gap-1.5 text-muted-foreground"><Plus className="h-4 w-4" aria-hidden /> Add another plan</span>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {unused.map((k) => <SelectItem key={k} value={k}>{PLAN_LABEL[planOf(k)]} · {isRothKind(k) ? "Roth" : "Traditional"}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
-          </div>
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            <MoneyField
-              label={isW2 ? "Employer contribution each paycheck" : "Employer (business) contribution each period"}
-              value={source.fields.employerRetirement}
-              onChange={(v) => onSource((s) => ({ ...s, fields: { ...s.fields, employerRetirement: v } }))}
-              hint={
-                matchEstimate != null && !(source.fields.employerRetirement > 0)
-                  ? `Left empty, your saved match formula estimates ${money2(matchEstimate)} each paycheck.`
-                  : "Employer money. It does not use your own limit or lower your deposit."
-              }
-            />
-            {isW2 && company && (
-              <div className="self-end pb-2.5 text-xs text-muted-foreground">
-                The match formula is set in <Link to={settingsLink("employer-match", company.id)} className="text-primary underline-offset-2 hover:underline">Settings</Link>.
-              </div>
-            )}
-          </div>
-
-          {adjustment && after && (
-            <div className="space-y-2 rounded-lg border border-primary/20 bg-primary/5 p-3" data-testid="setup-retirement-adjustment">
-              <div className="flex items-start justify-between gap-3">
-                <p className="text-sm text-card-foreground">
-                  From {shortDate(adjustment.effectiveDate)}, your contribution becomes {money2(adjustment.perPaycheck)} each paycheck. Earlier paychecks keep {money2(paycheck.retirement)}.
-                </p>
-                <Button type="button" variant="ghost" size="sm" className="shrink-0" onClick={onRemoveAdjustment}>Undo</Button>
-              </div>
-              <div className="divide-y divide-border">
-                <PreviewRow label="Contribution each paycheck" value={`${money2(paycheck.retirement)} → ${money2(after.retirement)}`} />
-                {isW2 && <PreviewRow label="Taxable wages each paycheck" value={`${money2(paycheck.federalTaxableWages)} → ${money2(after.federalTaxableWages)}`} />}
-                {isW2 && <PreviewRow label="Expected deposit each paycheck" value={`${money2(paycheck.net)} → ${money2(after.net)}`} />}
-              </div>
+              <MoneyField
+                label={isW2 ? "Employer contribution each paycheck" : "Employer (business) contribution each period"}
+                value={source.fields.employerRetirement}
+                onChange={(v) => onSource((s) => ({ ...s, fields: { ...s.fields, employerRetirement: v } }))}
+                hint={
+                  matchEstimate != null && !(source.fields.employerRetirement > 0)
+                    ? `Left empty, your saved match formula estimates ${money2(matchEstimate)} each paycheck. ${employerFundingHint}`
+                    : employerFundingHint
+                }
+              />
             </div>
-          )}
-
-          <div className="grid gap-4 rounded-lg border border-border p-3 sm:grid-cols-2">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">{isW2 ? "One paycheck" : "One period"}</p>
-              <div className="mt-1 divide-y divide-border">
-                <PreviewRow label="Your contribution" value={money2(paycheck.retirement)} />
-                {isW2 && <PreviewRow label="Taxable wages" value={money2(paycheck.federalTaxableWages)} />}
-                {isW2 && <PreviewRow label="Expected deposit" value={money2(paycheck.net)} strong />}
-              </div>
-            </div>
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">All of {year}</p>
-              {yearRow ? (
-                <div className="mt-1 divide-y divide-border">
-                  <PreviewRow label={isW2 ? "Paychecks" : "Payments"} value={String(yearRow.paychecks)} />
-                  <PreviewRow label="Your contributions" value={setupMoney(yearRow.employee)} />
-                  <PreviewRow label="Employer contributions" value={setupMoney(yearRow.employer)} />
-                  {isW2 && deposits != null && <PreviewRow label="Expected deposits" value={setupMoney(deposits)} strong />}
+              {isW2 && company && (
+                <div className="self-end pb-2.5 text-xs text-muted-foreground">
+                  The match formula is set in <Link to={settingsLink("employer-match", company.id)} className="text-primary underline-offset-2 hover:underline">Settings</Link>.
                 </div>
-              ) : (
-                <p className="mt-2 text-xs text-muted-foreground">Year totals appear once the pay on the previous page is complete.</p>
               )}
+            <SetupSubsection title="Advanced settings" summary="Plan, tax treatment and allocations" testId="setup-retirement-advanced">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Your contribution is entered as">
+                  <Select
+                    value={percentMode ? "percent" : "amount"}
+                    onValueChange={(v) => onSource((s) => {
+                      if (v === "amount") return setSetupRetirementPercent(s, null, year);
+                      const pct = paycheck.gross > 0 ? Math.round((paycheck.retirement / paycheck.gross) * 10000) / 100 : 0;
+                      return setSetupRetirementPercent(s, pct, year);
+                    })}
+                  >
+                    <SelectTrigger data-testid="setup-retirement-mode"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="amount">A dollar amount each paycheck</SelectItem>
+                      <SelectItem value="percent">A percent of gross pay</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+                {percentMode ? (
+                  <Field label="Percent of gross pay" hint={`${money2(paycheck.retirement)} on ${money2(paycheck.gross)} gross pay. It follows the pay set on the previous page.`}>
+                    <div className="relative">
+                      <Input
+                        type="number" inputMode="decimal" min={0} max={100} step="0.1" className="pr-7" data-testid="setup-retirement-percent"
+                        value={source.retirementPercent || ""} placeholder="0"
+                        onChange={(e) => onSource((s) => setSetupRetirementPercent(s, Number(e.target.value) || 0, year))}
+                      />
+                      <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">%</span>
+                    </div>
+                  </Field>
+                ) : null}
+              </div>
+
+              <div className="space-y-3">
+                <p className="text-xs font-medium text-muted-foreground">Plan and tax treatment</p>
+                {kindKeys.map((k) => planRow(k, Number(kinds[k]) || 0))}
+                {(kindKeys.length === 0 || unclassified > 0) && planRow(null, unclassified)}
+                {kindKeys.length === 0 && paycheck.retirement > 0 && (
+                  <p className="text-xs text-muted-foreground">No plan is chosen yet, so this is counted as a traditional 401(k) contribution.</p>
+                )}
+                {kindKeys.length > 0 && unused.length > 0 && (
+                  <div className="sm:max-w-xs">
+                    <Select value="" onValueChange={(v) => onSource((s) => addSetupRetirementKind(s, v as RetirementKind))}>
+                      <SelectTrigger aria-label="Add another plan" data-testid="setup-retirement-add-plan">
+                        <span className="flex items-center gap-1.5 text-muted-foreground"><Plus className="h-4 w-4" aria-hidden /> Add another plan</span>
+                      </SelectTrigger>
+                      <SelectContent>
+                        {unused.map((k) => <SelectItem key={k} value={k}>{PLAN_LABEL[planOf(k)]} · {isRothKind(k) ? "Roth" : "Traditional"}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+              </div>
+            </SetupSubsection>
+
+            {adjustment && after && (
+              <div className="space-y-2 rounded-lg border border-primary/20 bg-primary/5 p-3" data-testid="setup-retirement-adjustment">
+                <div className="flex items-start justify-between gap-3">
+                  <p className="text-sm text-card-foreground">
+                    From {shortDate(adjustment.effectiveDate)}, your contribution becomes {money2(adjustment.perPaycheck)} each paycheck. Earlier paychecks keep {money2(paycheck.retirement)}.
+                  </p>
+                  <Button type="button" variant="ghost" size="sm" className="shrink-0" onClick={onRemoveAdjustment}>Undo</Button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+        <div className="rounded-lg border border-border p-3" data-testid="setup-retirement-annual-preview">
+          <p className="text-xs font-medium text-muted-foreground">All of {year}</p>
+          {yearRow ? (
+            <div className="mt-1 divide-y divide-border">
+              <PreviewRow label="Employee contributions" value={setupMoney(yearRow.employee)} strong />
+              <PreviewRow label={isW2 ? "Employer contributions" : "Employer / business contributions"} value={setupMoney(yearRow.employer)} strong />
             </div>
-          </div>
-        </>
-      )}
-    </SourceSection>
+          ) : <p className="mt-2 text-xs text-muted-foreground">Year totals appear once the pay on Page 2 is complete.</p>}
+        </div>
+      </SourceSection>
+    </div>
   );
 }
