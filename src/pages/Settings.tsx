@@ -46,6 +46,8 @@ import {
   resolveAdvancedVisibility,
   EMPLOYER_RETIREMENT_REDUCES_PAYCHECK_KEY,
   HEALTHCARE_PRETAX_PAYROLL_KEY,
+  MANDATORY_PENSION_TAX_KEY,
+  resolveMandatoryPensionTax,
   EMPLOYER_HSA_REDUCES_PAYCHECK_KEY,
   normalizeFilingType,
   resolveHealthcareTreatment,
@@ -1570,6 +1572,22 @@ export function CompaniesSection() {
                                         value={resolveRetirementFundingDefaults(normalizeFilingType(getValue(company, "companyType") as string), savedVisibility).employee}
                                         onChange={(v) => setField(company.id, "advancedFieldVisibility", { ...savedVisibility, [EMPLOYEE_RETIREMENT_FUNDING_KEY]: v } as unknown as typeof savedVisibility)}
                                       />
+                                    </div>
+                                  )}
+                                  {opt.key === "mandatory_pension" && visibility[opt.key] && (
+                                    <div className="ml-2 space-y-1 border-l border-border pl-4" data-testid="settings-company-mandatory_pension_tax">
+                                      <p className="text-[11px] text-muted-foreground">Tax treatment. Separate from 401(k) contribution limits.</p>
+                                      <Select
+                                        value={resolveMandatoryPensionTax(savedVisibility as Record<string, unknown>)}
+                                        onValueChange={(v) => setField(company.id, "advancedFieldVisibility", { ...savedVisibility, [MANDATORY_PENSION_TAX_KEY]: v } as unknown as typeof savedVisibility)}
+                                      >
+                                        <SelectTrigger className="h-8 text-[11px]"><SelectValue /></SelectTrigger>
+                                        <SelectContent>
+                                          <SelectItem value="pretax">Pre-tax (lowers federal taxable wages, not Social Security or Medicare wages)</SelectItem>
+                                          <SelectItem value="posttax">Post-tax (lowers take-home pay only)</SelectItem>
+                                        </SelectContent>
+                                      </Select>
+                                      <p className="text-[10px] text-muted-foreground">Payments already saved keep their own treatment.</p>
                                     </div>
                                   )}
                                   {childKey === EMPLOYER_RETIREMENT_REDUCES_PAYCHECK_KEY && visibility[opt.key] && (

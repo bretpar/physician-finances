@@ -23,7 +23,7 @@
 import { computeEstimatedNet, type EstimatedNetInput } from "./estimatedNet";
 import { fsaTotal } from "./fsaDeductions";
 import {
-  RETIREMENT_KINDS, classifyPaycheck, hasPayrollDetail, isRothKind, postTaxTotal, readPayrollDetail,
+  RETIREMENT_KINDS, classifyPaycheck, hasPayrollDetail, isRothKind, mandatoryPensionPreTax, postTaxTotal, readPayrollDetail,
   splitEmployeeDeferral, stripPayrollDetail, withPayrollDetail,
   type PaycheckClassification, type PayrollDetail, type RetirementKind,
 } from "./payrollDetail";
@@ -78,6 +78,12 @@ export interface PaycheckMoneyContext {
   savedRetirement?: number | null;
   /** Company funding defaults: pass ONLY for a new paycheck (never applied to a saved one). */
   fundingDefaults?: RetirementFundingDefaults | null;
+  /**
+   * Company setting: the mandatory retirement / pension contribution is pre-tax.
+   * Used only when the saved payment carries no mandatory contribution of its own
+   * (a saved one keeps the treatment recorded with it).
+   */
+  pensionPretax?: boolean;
 }
 
 const ROTH_COUNTERPART: Partial<Record<RetirementKind, RetirementKind>> = {
@@ -158,10 +164,13 @@ export function paycheckRetirementTotal(form: PaycheckMoneyForm, _ctx?: Paycheck
 export function paycheckDetail(
   form: Pick<PaycheckMoneyForm, "retirement_pretax" | "retirement_roth" | "mandatory_pension" | "employer_db_pension" | "after_tax_deductions">
     & Partial<Pick<PaycheckMoneyForm, "funding_employee" | "funding_employer" | "employer_retirement_contribution">>,
-  ctx: Pick<PaycheckMoneyContext, "savedNotes" | "savedRetirement" | "fundingDefaults" | "employerReduces">,
+  ctx: Pick<PaycheckMoneyContext, "savedNotes" | "savedRetirement" | "fundingDefaults" | "employerReduces" | "pensionPretax">,
 ): PayrollDetail {
   const base = readPayrollDetail(ctx.savedNotes);
   const next: PayrollDetail = { ...base, pension: pos(form.mandatory_pension), employerDb: pos(form.employer_db_pension), postTax: pos(form.after_tax_deductions) };
+  // Tax treatment of the mandatory contribution: the saved payment's own, else the company setting.
+  const pensionPretax = pos(base.pension) > 0 ? base.pensionPretax === true : !!ctx.pensionPretax;
+  if (pos(next.pension) > 0 && pensionPretax) next.pensionPretax = true; else delete next.pensionPretax;
   // Funding methods: the user's pick, else the saved one, else (new paycheck only) the company default.
   const fund = resolveFormFunding({
     chosen: { employee: form.funding_employee, employer: form.funding_employer },
@@ -180,6 +189,19 @@ export function paycheckDetail(
 const fsaOf = (form: PaycheckMoneyForm) =>
   fsaTotal({ health: pos(form.fsa_health), dependent_care: pos(form.fsa_dependent_care), limited_purpose: pos(form.fsa_limited_purpose) });
 
+/**
+ * Change of the pre-tax mandatory contribution against the saved payment. The
+ * form's Other Pre-Tax field already holds the saved pre-tax part, so only the
+ * change joins the total: the amount is inside Other Pre-Tax exactly once.
+ */
+export function paycheckPreTaxPensionDelta(form: PaycheckMoneyForm, ctx: PaycheckMoneyContext): number {
+  return cents(mandatoryPensionPreTax(paycheckDetail(form, ctx)) - mandatoryPensionPreTax(readPayrollDetail(ctx.savedNotes)));
+}
+
+/** The paycheck's Other Pre-Tax total: the field, the labelled FSA amounts and the pre-tax mandatory contribution. */
+const otherPreTaxOf = (form: PaycheckMoneyForm, ctx: PaycheckMoneyContext) =>
+  cents(Math.max(0, pos(form.deductions_pre_tax) + fsaOf(form) + paycheckPreTaxPensionDelta(form, ctx)));
+
 /** Inputs of the one net calculation the preview and the save fallback share. */
 export function paycheckNetInput(form: PaycheckMoneyForm, ctx: PaycheckMoneyContext): EstimatedNetInput {
   return {
@@ -190,7 +212,7 @@ export function paycheckNetInput(form: PaycheckMoneyForm, ctx: PaycheckMoneyCont
     aggregateFederalPayrollTaxes: pos(form.total_federal_payroll_taxes),
     state: ctx.stateIncomeTaxEnabled ? pos(form.state_withholding) : 0,
     retirement: paycheckRetirementTotal(form, ctx),
-    otherPreTax: pos(form.deductions_pre_tax) + fsaOf(form),
+    otherPreTax: otherPreTaxOf(form, ctx),
     healthcare: pos(form.healthcare_deduction),
     hsa: pos(form.hsa_contribution),
     employerRetirement: pos(form.employer_retirement_contribution),
@@ -229,7 +251,8 @@ export function buildPaycheckMoneyPayload(form: PaycheckMoneyForm, ctx: Paycheck
     state_withholding: ctx.stateIncomeTaxEnabled ? num(form.state_withholding) : 0,
     retirement_401k: paycheckRetirementTotal(form, ctx),
     // FSA amounts are a labelled part of the pre-tax total (engines read only the total).
-    pre_tax_deductions: num(form.deductions_pre_tax) + fsaOf(form),
+    // A pre-tax mandatory retirement / pension contribution is a labelled part of it too.
+    pre_tax_deductions: num(form.deductions_pre_tax) + fsaOf(form) + paycheckPreTaxPensionDelta(form, ctx),
     fsa_health: num(form.fsa_health),
     fsa_dependent_care: num(form.fsa_dependent_care),
     fsa_limited_purpose: num(form.fsa_limited_purpose),

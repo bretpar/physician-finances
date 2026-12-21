@@ -294,7 +294,7 @@ export const TOGGLE_OPTIONS_BY_TYPE: Record<FilingType, ToggleOption[]> = {
     { key: "retirement_401k", label: "Employee retirement contribution" },
     { key: "roth_retirement", label: "Roth retirement contribution (post-tax)" },
     { key: "employer_retirement_contribution", label: "Employer retirement contribution" },
-    { key: "mandatory_pension", label: "Mandatory post-tax pension contribution" },
+    { key: "mandatory_pension", label: "Mandatory employee retirement / pension contribution" },
     { key: "employer_db_pension", label: "Employer pension funding (defined benefit)" },
     { key: "healthcare_deduction", label: "Health insurance / Healthcare deduction" },
     { key: "hsa_contribution", label: "Employee HSA contribution" },
@@ -321,7 +321,7 @@ export const TOGGLE_OPTIONS_BY_TYPE: Record<FilingType, ToggleOption[]> = {
     { key: "retirement_401k", label: "Employee retirement contribution" },
     { key: "roth_retirement", label: "Roth retirement contribution (post-tax)" },
     { key: "employer_retirement_contribution", label: "Employer retirement contribution" },
-    { key: "mandatory_pension", label: "Mandatory post-tax pension contribution" },
+    { key: "mandatory_pension", label: "Mandatory employee retirement / pension contribution" },
     { key: "employer_db_pension", label: "Employer pension funding (defined benefit)" },
     { key: "healthcare_deduction", label: "Health insurance / Healthcare deduction" },
     { key: "hsa_contribution", label: "Employee HSA contribution" },
@@ -438,6 +438,18 @@ export function resolveEmployerPaycheckReduction(
       !!visibility.employer_hsa_contribution &&
       s[EMPLOYER_HSA_REDUCES_PAYCHECK_KEY] === true,
   };
+}
+
+/* ─── Mandatory employee retirement / pension contribution treatment (per company) ───
+ * "pretax" (e.g. TRS): lowers federal taxable wages, never Social Security or
+ * Medicare wages. "posttax" (e.g. FERS, and every company saved before this
+ * setting existed): lowers the deposit only. Applies to NEW payments; a saved
+ * payment keeps the treatment recorded with it. Never an elective deferral.
+ */
+export const MANDATORY_PENSION_TAX_KEY = "mandatory_pension_tax" as const;
+export type MandatoryPensionTax = "pretax" | "posttax";
+export function resolveMandatoryPensionTax(saved: Record<string, unknown> | null | undefined): MandatoryPensionTax {
+  return (saved || {})[MANDATORY_PENSION_TAX_KEY] === "pretax" ? "pretax" : "posttax";
 }
 
 /* ─── W-2 health-insurance premium treatment (per company) ───

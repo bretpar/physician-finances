@@ -20,7 +20,7 @@
  */
 import { FSA_COLUMN, FSA_KINDS, fsaTotal, plannerFsaNotes, type FsaKind } from "./fsaDeductions";
 import {
-  hasPayrollDetail, mandatoryPensionTotal, normalizePayrollDetail, otherAfterTaxTotal, postTaxTotal, readPayrollDetail,
+  hasPayrollDetail, mandatoryPensionPreTax, mandatoryPensionTotal, normalizePayrollDetail, otherAfterTaxTotal, postTaxTotal, readPayrollDetail,
   splitEmployeeDeferral, withPayrollDetail, type PayrollDetail,
 } from "./payrollDetail";
 import { hydratePaycheckClassified, paycheckDetail } from "./personalPaycheckPayload";
@@ -81,8 +81,14 @@ export interface PlannerClassifiedResult {
   /** Saved `retirement_401k`: traditional + Roth. */
   retirement401k: number;
   detail: PayrollDetail;
-  /** After-tax money that only lowers the deposit (pension + other after-tax). */
+  /** After-tax money that only lowers the deposit (after-tax pension + other after-tax). */
   postTax: number;
+  /**
+   * Change of the pre-tax mandatory contribution against what the editor opened
+   * with. The editor's Other Pre-Tax total already holds the loaded part, so the
+   * saved total is that field plus this change (the amount is in it exactly once).
+   */
+  preTaxPensionDelta: number;
   /** Put the detail tag on the notes being saved. */
   withNotes: (notes: string | null | undefined) => string;
 }
@@ -92,7 +98,7 @@ export function buildPlannerClassified(
   form: PlannerClassifiedForm,
   source?: PlannerClassifiedSource | null,
   /** Employer amount in the editor, the company's funding defaults (new plans only) and its legacy setting. */
-  funding?: { employerAmount?: unknown; defaults?: RetirementFundingDefaults | null; employerReduces?: boolean },
+  funding?: { employerAmount?: unknown; defaults?: RetirementFundingDefaults | null; employerReduces?: boolean; /** Company setting, for a plan with no mandatory contribution yet. */ pensionPretax?: boolean },
 ): PlannerClassifiedResult {
   const detail = normalizePayrollDetail(paycheckDetail(
     {
@@ -104,12 +110,14 @@ export function buildPlannerClassified(
     {
       savedNotes: sourceNotes(source), savedRetirement: source?.retirement401k ?? 0,
       fundingDefaults: funding?.defaults, employerReduces: { retirement: !!funding?.employerReduces, hsa: false },
+      pensionPretax: funding?.pensionPretax,
     },
   ));
   return {
     retirement401k: cents(pos(form.retirement_401k) + pos(form.retirement_roth)),
     detail,
     postTax: postTaxTotal(detail),
+    preTaxPensionDelta: cents(mandatoryPensionPreTax(detail) - mandatoryPensionPreTax(source?.detail)),
     withNotes: (notes) => withPayrollDetail(notes, detail, !!source?.hadTag),
   };
 }
@@ -136,6 +144,8 @@ export function plannerClassifiedLines(retirement401k: unknown, detail: PayrollD
     traditional: cents(Math.max(0, pos(retirement401k) - roth)),
     roth,
     pension: mandatoryPensionTotal(detail),
+    /** The pension is pre-tax: it is already inside the paycheck's Other Pre-Tax total. */
+    pensionPretax: mandatoryPensionPreTax(detail) > 0,
     otherAfterTax: otherAfterTaxTotal(detail),
     employerDb: pos(detail?.employerDb),
   };

@@ -74,12 +74,12 @@ import {
   resolveIncomeTaxStatus,
   shortTypeChip,
 } from "@/lib/transactionDetailPresentation";
-import { isW2FilingType } from "@/lib/filingTypes";
+import { isW2FilingType, resolveMandatoryPensionTax } from "@/lib/filingTypes";
 import { getTotalFederalPaid, getCanonicalTotalFederalPayrollTaxes, getFederalIncomeTaxWithheld } from "@/lib/federalWithholding";
 import { postTaxTotal, readPayrollDetail } from "@/lib/payrollDetail";
 import { resolveRetirementFundingDefaults } from "@/lib/paymentCashTreatment";
 import type { EmployeeRetirementFunding, EmployerRetirementFunding } from "@/lib/payrollDetail";
-import { buildPaycheckMoneyPayload, hydratePaycheckClassified, paycheckCalculatedNet, paycheckTraditionalRetirement, type PaycheckMoneyContext } from "@/lib/personalPaycheckPayload";
+import { buildPaycheckMoneyPayload, hydratePaycheckClassified, paycheckCalculatedNet, paycheckPreTaxPensionDelta, paycheckTraditionalRetirement, type PaycheckMoneyContext } from "@/lib/personalPaycheckPayload";
 import { calculatePaycheckProfileSavings } from "@/lib/paycheckProfileSavings";
 import { buildReminderComparison } from "@/lib/incomeRecommendationSurface";
 import { buildPersonalPreviewInput, buildPersonalSaveInput, recommendationDisplayCents } from "@/lib/personalIncomeRecommendationAdapters";
@@ -518,7 +518,11 @@ export default function PersonalIncome() {
     savedNotes: savedMoney.notes,
     savedRetirement: savedMoney.retirement,
     fundingDefaults,
-  }), [stateIncomeTaxEnabled, employerReducesPaycheck, savedMoney, fundingDefaults]);
+    // Company setting; a saved paycheck keeps the treatment recorded with it.
+    pensionPretax: resolveMandatoryPensionTax(companies.find((c) => c.id === form.source_id)?.advancedFieldVisibility as any) === "pretax",
+  }), [stateIncomeTaxEnabled, employerReducesPaycheck, savedMoney, fundingDefaults, companies, form.source_id]);
+  // Pre-tax mandatory retirement / pension not yet inside the Other Pre-Tax field (a new or changed amount).
+  const pensionPreTaxDelta = useMemo(() => paycheckPreTaxPensionDelta(form, moneyCtx), [form, moneyCtx]);
   // Traditional elective deferrals only: Roth and after-tax pension money
   // never lower taxable wages or the paycheck recommendation.
   const traditionalRetirement = useMemo(() => paycheckTraditionalRetirement(form, moneyCtx), [form, moneyCtx]);
@@ -649,7 +653,7 @@ export default function PersonalIncome() {
     // 2. Eligible pre-tax deductions for this paycheck.
     const eligibleDeductions =
       traditionalRetirement +
-      num(form.deductions_pre_tax) + fsaFormTotal(form) +
+      num(form.deductions_pre_tax) + fsaFormTotal(form) + pensionPreTaxDelta +
       num(form.healthcare_deduction) +
       num(form.hsa_contribution);
 
@@ -736,6 +740,7 @@ export default function PersonalIncome() {
     traditionalRetirement,
     form.healthcare_deduction,
     form.deductions_pre_tax,
+    pensionPreTaxDelta,
     form.fsa_health, form.fsa_dependent_care, form.fsa_limited_purpose,
     form.hsa_contribution,
     form.federal_withholding,
@@ -1718,9 +1723,9 @@ export default function PersonalIncome() {
                       {showField("mandatory_pension") && (
                         <div>
                           <Label className="text-xs text-muted-foreground mb-1.5 flex items-center gap-1">
-                            Mandatory post-tax pension
-                            <InfoTooltip label="About mandatory pension contributions">
-                              A required post-tax pension contribution (for example FERS). Lowers your take-home pay only; it is not an elective retirement contribution and never lowers taxable wages.
+                            Mandatory retirement / pension
+                            <InfoTooltip label="About mandatory retirement and pension contributions">
+                              A required employee contribution (for example FERS or TRS). It is never an elective retirement contribution. Whether it is pre-tax or post-tax is set for this employer in Settings: pre-tax lowers federal taxable wages but not Social Security or Medicare wages; post-tax lowers take-home pay only. A saved paycheck keeps its own treatment.
                             </InfoTooltip>
                           </Label>
                           <Input data-testid="paycheck-pension-input" type="number" min="0" step="0.01" placeholder="0.00" value={form.mandatory_pension} onChange={(e) => setField("mandatory_pension", e.target.value)} />
@@ -2172,7 +2177,7 @@ export default function PersonalIncome() {
                             retirement401k: traditionalRetirement,
                             healthInsurance: num(form.healthcare_deduction),
                             hsa: num(form.hsa_contribution),
-                            otherPreTax: num(form.deductions_pre_tax) + fsaFormTotal(form),
+                            otherPreTax: num(form.deductions_pre_tax) + fsaFormTotal(form) + pensionPreTaxDelta,
                           }}
                         />
                       </p>

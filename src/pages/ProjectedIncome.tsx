@@ -89,7 +89,7 @@ import {
 } from "@/components/SourceEmployerCombobox";
 import { useCreateIncomeSource, type SourceKind } from "@/hooks/useIncomeSources";
 import {
-  normalizeFilingType, resolveHealthcarePretaxPayroll,
+  normalizeFilingType, resolveHealthcarePretaxPayroll, resolveMandatoryPensionTax,
   resolveEmployerPaycheckReduction,
   toCanonicalIncomeType,
   type ToggleKey,
@@ -977,13 +977,18 @@ export default function ProjectedIncome() {
       { ...form, retirement_401k: visibleFields.retirement_401k || formClassifiedSource ? form.retirement_401k : "" },
       formClassifiedSource,
       // Company funding defaults reach a NEW plan only; a saved or copied one keeps its own methods.
-      { employerAmount: num(form.employer_retirement_contribution), defaults: editingId ? null : formFundingDefaults, employerReduces: formEmployerReduces.retirement },
+      {
+        employerAmount: num(form.employer_retirement_contribution), defaults: editingId ? null : formFundingDefaults, employerReduces: formEmployerReduces.retirement,
+        // The company's tax treatment reaches a plan that has no mandatory contribution of its own yet.
+        pensionPretax: resolveMandatoryPensionTax(companies.find((c) => c.id === form.source_id)?.advancedFieldVisibility as any) === "pretax",
+      },
     );
     return {
       classified, included, preTaxHidden,
-      preTax: preTaxHidden
+      // A pre-tax mandatory contribution is part of the Other Pre-Tax total: only its change is added.
+      preTax: Math.max(0, (preTaxHidden
         ? preTaxWithIncludedFsa(saved?.pre_tax_deductions, readPlannerFsa(savedNotes), included)
-        : num(form.pre_tax_deductions),
+        : num(form.pre_tax_deductions)) + classified.preTaxPensionDelta),
     };
   };
 
@@ -998,7 +1003,7 @@ export default function ProjectedIncome() {
       : null;
     const preTaxHidden = !employerSettingsForStream(streamId).fields.show("pre_tax_deductions");
     const included = formIncludedFsa(overrideForm);
-    const form = preTaxHidden
+    const baseForm = preTaxHidden
       ? { ...overrideForm, pre_tax_deductions: String(preTaxWithIncludedFsa(overrideForm.pre_tax_deductions, readPlannerFsa(existing ? existing.notes : stream?.notes), included)) }
       : overrideForm;
     const employerReduces = employerSettingsForStream(streamId).reduces;
@@ -1006,7 +1011,12 @@ export default function ProjectedIncome() {
       // A blank employer field means "automatic": the occurrence's own amount keeps its method.
       employerAmount: overrideForm.employer_retirement_contribution.trim() === "" ? Number(entry?.employerRetirementContribution) || 0 : num(overrideForm.employer_retirement_contribution),
       employerReduces,
+      pensionPretax: resolveMandatoryPensionTax(companies.find((c) => c.id === stream?.source_id)?.advancedFieldVisibility as any) === "pretax",
     });
+    // A pre-tax mandatory contribution is part of the Other Pre-Tax total: only its change is added.
+    const form = classified.preTaxPensionDelta
+      ? { ...baseForm, pre_tax_deductions: String(Math.max(0, num(baseForm.pre_tax_deductions) + classified.preTaxPensionDelta)) }
+      : baseForm;
     return { form, included, preTaxHidden, classified, existing, stream, employerReduces, savedFunding: source?.detail.fund };
   };
 
@@ -1385,7 +1395,7 @@ export default function ProjectedIncome() {
     // labelled in the notes (hidden amounts are saved back as loaded).
     payload.retirement_401k = money.classified.retirement401k;
     payload.notes = money.classified.withNotes(payload.notes);
-    if (money.preTaxHidden) payload.pre_tax_deductions = money.preTax;
+    if (money.preTaxHidden || money.classified.preTaxPensionDelta) payload.pre_tax_deductions = money.preTax;
     // A pay change keeps automatic Social Security / Medicare in step with the
     // new wages; amounts the user typed are left alone.
     if (editedStream) Object.assign(payload, rescaleAutomaticPayrollTax(editedStream, payload));
@@ -2839,7 +2849,7 @@ export default function ProjectedIncome() {
                       )}
                       {showField("mandatory_pension") && (
                         <div className="space-y-1.5">
-                          <Label className="text-xs text-muted-foreground">Mandatory pension (post-tax)</Label>
+                          <Label className="text-xs text-muted-foreground">Mandatory retirement / pension</Label>
                           <Input type="number" min="0" step="0.01" placeholder="0.00"
                             data-testid="planner-mandatory-pension"
                             value={form.mandatory_pension}
@@ -3197,7 +3207,7 @@ export default function ProjectedIncome() {
                             <AccordionContent className="grid grid-cols-2 gap-2 pb-3">
                               {ovVis.show("retirement_401k") && field(ovVis.show("roth_retirement") || rothAmt > 0 ? "Pre-tax contribution" : "Employee contribution", "retirement_401k", "override-employee-retirement")}
                               {ovVis.show("roth_retirement") && field("Roth contribution (post-tax)", "retirement_roth", "override-roth-retirement")}
-                              {ovVis.show("mandatory_pension") && field("Mandatory pension (post-tax)", "mandatory_pension", "override-mandatory-pension")}
+                              {ovVis.show("mandatory_pension") && field("Mandatory retirement / pension", "mandatory_pension", "override-mandatory-pension")}
                               {ovVis.show("employer_retirement_contribution") &&
                                 field("Employer contribution", "employer_retirement_contribution", "override-employer-retirement")}
                               {ovVis.show("employer_db_pension") && field("Employer pension funding", "employer_db_pension", "override-employer-db-pension")}
@@ -3621,7 +3631,7 @@ export default function ProjectedIncome() {
                 return [
                   ...(c.traditional > 0 ? [{ label: c.roth > 0 ? "− Traditional retirement" : "− 401(k)", value: fmtFull(c.traditional), mono: true }] : []),
                   ...(c.roth > 0 ? [{ label: "− Roth retirement", value: fmtFull(c.roth), mono: true }] : []),
-                  ...(c.pension > 0 ? [{ label: "− Mandatory pension (post-tax)", value: fmtFull(c.pension), mono: true }] : []),
+                  ...(c.pension > 0 ? [{ label: c.pensionPretax ? "Mandatory retirement / pension (pre-tax, inside Other pre-tax)" : "− Mandatory retirement / pension (post-tax)", value: fmtFull(c.pension), mono: true }] : []),
                   ...(c.otherAfterTax > 0 ? [{ label: "− Other post-tax", value: fmtFull(c.otherAfterTax), mono: true }] : []),
                 ];
               })(),

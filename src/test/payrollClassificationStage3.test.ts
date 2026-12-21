@@ -62,7 +62,7 @@ describe("VA paycheck planned in the Income Planner", () => {
     expect(entry.ssWithholding).toBe(804.71);
     expect(entry.medicareWithholding).toBe(188.19);
     expect(plannerClassifiedLines(entry.retirement401k, entry.payrollDetail)).toEqual({
-      traditional: 648.96, roth: 0, pension: 571.08, otherAfterTax: 54.4, employerDb: 2063.69,
+      traditional: 648.96, roth: 0, pension: 571.08, pensionPretax: false, otherAfterTax: 54.4, employerDb: 2063.69,
     });
   });
 

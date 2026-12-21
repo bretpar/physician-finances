@@ -16,7 +16,7 @@
  * Pure.
  */
 import {
-  mandatoryPensionTotal, normalizePayrollDetail, readPayrollDetail, splitEmployeeDeferral, withPayrollDetail,
+  mandatoryPensionAfterTax, normalizePayrollDetail, readPayrollDetail, splitEmployeeDeferral, withPayrollDetail,
   type DeferralSplit, type PayrollDetail,
 } from "./payrollDetail";
 import { isInTaxYear } from "./taxYearScope";
@@ -58,7 +58,7 @@ export function buildYtdClassified(form: YtdClassifiedForm, entry?: YtdRow | nul
 /** The classification a summary carries (retirement split, pension, employer pension funding). */
 export function ytdSummaryDetail(entry: YtdRow | null | undefined): PayrollDetail {
   const d = readPayrollDetail(entry?.notes);
-  return normalizePayrollDetail({ ret: d.ret, pension: d.pension, pension415: d.pension415, employerDb: d.employerDb });
+  return normalizePayrollDetail({ ret: d.ret, pension: d.pension, pensionPretax: d.pensionPretax, pension415: d.pension415, employerDb: d.employerDb });
 }
 
 /** Notes of the summary's ledger copy: its label plus the same classification. */
@@ -68,7 +68,8 @@ export function ytdMirrorNotes(label: string, entry: YtdRow | null | undefined):
 
 /** Mandatory after-tax pension on the summary: lowers the deposit, never taxable wages or elective deferrals. */
 export function ytdSummaryPension(entry: YtdRow | null | undefined): number {
-  return mandatoryPensionTotal(ytdSummaryDetail(entry));
+  // A pre-tax contribution is already inside the summary's pre-tax total, never subtracted twice.
+  return mandatoryPensionAfterTax(ytdSummaryDetail(entry));
 }
 
 export interface YtdDeferralResidual extends DeferralSplit {

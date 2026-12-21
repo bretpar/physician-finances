@@ -24,8 +24,8 @@ import { firstPayDateOnOrAfter, fullYearPayDates } from "./paySchedule";
 import { EMPLOYEE_SOCIAL_SECURITY_RATE } from "./annualPayrollTax";
 import { REGULAR_MEDICARE_TAX_RATE } from "./additionalMedicare";
 import { getFederalIncomeTaxWithheld } from "./federalWithholding";
-import { normalizeFilingType, resolveHealthcarePretaxPayroll, toCanonicalIncomeType, type FilingType } from "./filingTypes";
-import { readPayrollDetail, section125Detail, splitEmployeeDeferral, stripPayrollDetail, withPayrollDetail, type Pension415Treatment, type RetirementFunding, type RetirementKind } from "./payrollDetail";
+import { MANDATORY_PENSION_TAX_KEY, normalizeFilingType, resolveHealthcarePretaxPayroll, resolveMandatoryPensionTax, toCanonicalIncomeType, type FilingType } from "./filingTypes";
+import { mandatoryPensionPreTax, readPayrollDetail, section125Detail, splitEmployeeDeferral, stripPayrollDetail, withPayrollDetail, type Pension415Treatment, type RetirementFunding, type RetirementKind } from "./payrollDetail";
 import { readRetirementFunding, resolveRetirementFundingDefaults } from "./paymentCashTreatment";
 import { ANNUAL_ELECTIONS_KEY, companiesForTaxYear, dropElectionFields, mergeCompanyYearElection } from "./companyYearElections";
 import { getTodayLocalDateString } from "./localDate";
@@ -80,7 +80,7 @@ export interface SetupPayrollFields {
   otherPreTax: number;
   /** General after-tax deductions. */
   postTax: number;
-  /** Mandatory after-tax employee pension contribution (never an elective deferral). */
+  /** Mandatory employee retirement / pension contribution (never an elective deferral). Tax treatment: `SetupSource.pensionPretax`. */
   pension: number;
   /** Employer pension (defined-benefit) funding. Informational: never deducted, never retirement-account room. */
   employerDb: number;
@@ -129,6 +129,12 @@ export interface SetupSource {
   retirementConfirmed: boolean;
   /** Saved plan-specific §415 note of the pension contribution. Carried unchanged; nothing here calculates with it. */
   pension415?: Pension415Treatment;
+  /**
+   * The mandatory contribution is pre-tax: it lowers federal taxable wages (not
+   * Social Security or Medicare wages) and is staged inside the schedule's Other
+   * Pre-Tax total. Absent/false = post-tax (lowers the deposit only).
+   */
+  pensionPretax?: boolean;
   w4: W4Elections;
   /** Form W-4 Step 4(c): extra federal withholding each paycheck at this employer. */
   step4cExtra: number;
@@ -326,6 +332,7 @@ export function newSetupSource(input: {
     grossProvenance: "entered",
     fields: { ...emptyFields(), federal: { mode: type === "w2" ? "auto" : "entered", amount: 0 } },
     healthcarePretax: c ? resolveHealthcarePretaxPayroll(normalizeFilingType(c.companyType as any), c.advancedFieldVisibility) : type === "w2",
+    pensionPretax: resolveMandatoryPensionTax(c?.advancedFieldVisibility) === "pretax",
     retirementKinds: {},
     retirementConfirmed: false,
     w4: (c && readW4Elections(c.advancedFieldVisibility)) || defaultW4Elections(input.filingStatus),
@@ -340,7 +347,8 @@ export function sourceFromStream(stream: ProjectedIncomeStream, company: SetupCo
   const detail = readPayrollDetail(stream.notes);
   const type = setupIncomeTypeFor(stream.company_type);
   const explicitFsa = readPlannerFsa(stream.notes);
-  const classifiedPreTax = section125Detail(detail) + fsaTotal(explicitFsa);
+  // A pre-tax mandatory contribution is a labelled part of the schedule's pre-tax total.
+  const classifiedPreTax = section125Detail(detail) + fsaTotal(explicitFsa) + mandatoryPensionPreTax(detail);
   return {
     ...base,
     key: stream.id,
@@ -377,6 +385,8 @@ export function sourceFromStream(stream: ProjectedIncomeStream, company: SetupCo
     retirementKinds: { ...(detail.ret ?? {}) },
     retirementConfirmed: Object.keys(detail.ret ?? {}).length > 0,
     ...(detail.pension415 ? { pension415: detail.pension415 } : {}),
+    // The schedule's own treatment when it carries a contribution; otherwise the employer's setting (in `base`).
+    ...(pos(detail.pension) > 0 ? { pensionPretax: detail.pensionPretax === true } : {}),
   };
 }
 
@@ -476,7 +486,7 @@ export function normalizeAnnualSetupDraft(raw: unknown, fallback: AnnualSetupDra
     version: ANNUAL_SETUP_DRAFT_VERSION,
     targetYear: fallback.targetYear,
     // A draft saved before pension amounts existed takes them from its saved schedule, so staging never drops them.
-    sources: r.sources.map((s) => ({ ...s, ...carriedPension(s, fallback), fields: { ...emptyFields(), ...(s.fields ?? {}), ...carriedPension(s, fallback).fields }, bonuses: s.bonuses ?? [], benefitChanges: s.benefitChanges ?? [], retirementKinds: s.retirementKinds ?? {}, w4: { ...defaultW4Elections(), ...(s.w4 ?? {}) } })),
+    sources: r.sources.map((s) => ({ ...s, ...(s.pensionPretax == null ? { pensionPretax: fallback.sources.find((f) => f.key === s.key)?.pensionPretax ?? false } : {}), ...carriedPension(s, fallback), fields: { ...emptyFields(), ...(s.fields ?? {}), ...carriedPension(s, fallback).fields }, bonuses: s.bonuses ?? [], benefitChanges: s.benefitChanges ?? [], retirementKinds: s.retirementKinds ?? {}, w4: { ...defaultW4Elections(), ...(s.w4 ?? {}) } })),
     newCompanies: r.newCompanies ?? [],
     taxProfile: { ...fallback.taxProfile, ...(r.taxProfile ?? {}) },
     forecastIncome: { ...fallback.forecastIncome, ...(r.forecastIncome ?? {}), oneTimeEvents: r.forecastIncome?.oneTimeEvents ?? [] },
@@ -574,7 +584,7 @@ export function applyRepresentativePaycheck(
   const paycheckFsa: Partial<Record<FsaKind, number>> = {};
   for (const k of FSA_KINDS) paycheckFsa[k] = pos((paycheck as any)[FSA_COLUMN[k]]);
   const replacesFsa = source.incomeType === "w2" || source.fsa != null || fsaTotal(paycheckFsa) > 0;
-  const classified = section125Detail(detail) + fsaTotal(paycheckFsa);
+  const classified = section125Detail(detail) + fsaTotal(paycheckFsa) + mandatoryPensionPreTax(detail);
   const copied: SetupSource = {
     ...source,
     ...(replacesFsa ? { fsa: paycheckFsa } : {}),
@@ -604,6 +614,8 @@ export function applyRepresentativePaycheck(
       employerDb: pos(detail.employerDb),
     },
     pension415: detail.pension415,
+    // A recorded contribution keeps the treatment it was recorded with; with none, the source's stays.
+    ...(pos(detail.pension) > 0 ? { pensionPretax: detail.pensionPretax === true } : {}),
     // The copied paycheck's own plan labels; none means all of it is traditional.
     retirementKinds: { ...(detail.ret ?? {}) },
     ...(Object.keys(detail.ret ?? {}).length ? { retirementConfirmed: true } : {}),
@@ -646,8 +658,10 @@ export interface SetupPaycheckPreview {
   /** Other pre-tax including pre-tax dental and vision (the schedule's Other Pre-Tax total). */
   preTaxTotal: number;
   postTax: number;
-  /** Mandatory after-tax pension contribution: lowers the deposit only, never taxable wages or an elective deferral. */
+  /** Mandatory employee retirement / pension contribution, either treatment. Never an elective deferral. */
   pension: number;
+  /** Its pre-tax part: INSIDE `preTaxTotal` (lowers federal wages, not FICA wages), so never subtracted on its own. */
+  pensionPreTax: number;
   /** Employer pension funding: informational, never deducted. */
   employerDb: number;
   /** Plan classification of `retirement` (after a percent election is applied). */
@@ -725,9 +739,11 @@ export function resolveSetupPaycheck(
     ? cents(FSA_KINDS.reduce((sum, k) => sum + (source.fsa?.[k] == null ? pos(employerFsa[k]) : 0), 0))
     : 0;
   const fsa = isW2 ? cents(fsaTotal(source.fsa ?? {}) + automaticFsa) : 0;
-  const preTaxTotal = cents(pos(f.otherPreTax) + dvPre + fsa);
-  const postTax = cents(pos(f.postTax) + (f.dentalVisionPretax ? 0 : pos(f.dental) + pos(f.vision)));
   const pension = isW2 ? pos(f.pension) : 0;
+  const pensionPreTax = source.pensionPretax === true ? pension : 0;
+  const pensionAfterTax = cents(pension - pensionPreTax);
+  const preTaxTotal = cents(pos(f.otherPreTax) + dvPre + fsa + pensionPreTax);
+  const postTax = cents(pos(f.postTax) + (f.dentalVisionPretax ? 0 : pos(f.dental) + pos(f.vision)));
   const ret = resolveSetupRetirement(source, gross);
   const split = splitEmployeeDeferral(ret.total, { ret: ret.kinds });
   const traditional = split.sharedTraditional + split.gov457Traditional;
@@ -752,14 +768,14 @@ export function resolveSetupPaycheck(
   const socialSecurity = isW2 ? fixedSs ?? cents(ficaWages * EMPLOYEE_SOCIAL_SECURITY_RATE) : 0;
   const medicare = isW2 ? fixedMedicare ?? cents(ficaWages * REGULAR_MEDICARE_TAX_RATE) : 0;
   const state = pos(f.state.amount);
-  const net = cents(Math.max(0, gross - federal - state - socialSecurity - medicare - ret.total - preTaxTotal - pos(f.healthcare) - pos(f.hsa) - postTax - pension));
+  const net = cents(Math.max(0, gross - federal - state - socialSecurity - medicare - ret.total - preTaxTotal - pos(f.healthcare) - pos(f.hsa) - postTax - pensionAfterTax));
   return {
     gross,
     payDatesInYear: source.payFrequency === "single" || source.payFrequency === "irregular" ? null : fullYearPayDates(schedule, taxYear).length,
     federal: cents(federal), federalProvenance, federalEstimateMissing,
     state, socialSecurity, medicare, socialSecurityFixed: fixedSs != null, medicareFixed: fixedMedicare != null,
     retirement: ret.total, retirementKinds: ret.kinds, employerRetirement: pos(f.employerRetirement),
-    healthcare: pos(f.healthcare), hsa: pos(f.hsa), preTaxTotal, postTax, pension, employerDb: isW2 ? pos(f.employerDb) : 0, federalTaxableWages, ficaWages, net, automaticFsa,
+    healthcare: pos(f.healthcare), hsa: pos(f.hsa), preTaxTotal, postTax, pension, pensionPreTax, employerDb: isW2 ? pos(f.employerDb) : 0, federalTaxableWages, ficaWages, net, automaticFsa,
   };
 }
 
@@ -793,7 +809,7 @@ export interface StagedAnnualSetup {
 
 const BENEFIT_LABEL: Record<SetupBenefitField, string> = {
   healthcare: "Healthcare premium", hsa: "HSA", dental: "Dental", vision: "Vision", otherPreTax: "Other pre-tax", postTax: "Post-tax",
-  pension: "Mandatory post-tax pension contribution", employerDb: "Employer pension funding",
+  pension: "Mandatory employee retirement / pension contribution", employerDb: "Employer pension funding",
   fsa_health: "Health FSA", fsa_dependent_care: "Dependent Care FSA", fsa_limited_purpose: "Limited Purpose FSA",
 };
 export const SETUP_BENEFIT_FIELDS = Object.keys(BENEFIT_LABEL) as SetupBenefitField[];
@@ -876,7 +892,7 @@ function streamFieldsFor(source: SetupSource, p: SetupPaycheckPreview, startDate
     notes: setupPayrollTreatmentNotes(p, withPayrollDetail(isW2 && source.fsa ? plannerFsaNotes(baseNotes, { ...readPlannerFsa(baseNotes), ...source.fsa }) : baseNotes, {
       dental: f.dental, vision: f.vision, dentalVisionPretax: f.dentalVisionPretax, postTax: f.postTax,
       ret: p.retirementKinds,
-      ...(isW2 ? { pension: p.pension, pension415: source.pension415, employerDb: p.employerDb } : {}),
+      ...(isW2 ? { pension: p.pension, pensionPretax: p.pensionPreTax > 0, pension415: source.pension415, employerDb: p.employerDb } : {}),
       // The saved schedule's own funding methods carry to its successor; a new source follows its company's defaults.
       ...(fund ? { fund } : {}),
     })),
@@ -1117,6 +1133,9 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
         }
       } else {
         if (isW2) patch[W4_ELECTIONS_KEY] = { ...src.w4 };
+        // New payments at this employer follow the treatment the plan was approved with.
+        const pensionTax = src.pensionPretax ? "pretax" : "posttax";
+        if (isW2 && pos(src.fields.pension) > 0 && resolveMandatoryPensionTax(savedMeta) !== pensionTax) patch[MANDATORY_PENSION_TAX_KEY] = pensionTax;
         if (roleChange) meta.employee_role = roleChange;
         if (extraChange != null) meta.current_extra_w4_withholding = extraChange;
         // A change made during the year replaces what an earlier approval set for it.
@@ -1137,6 +1156,7 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
       if (src.incomeType === "w2") {
         meta[W4_ELECTIONS_KEY] = { ...src.w4 };
         if (src.healthcarePretax) meta.healthcare_pretax_payroll = "pretax";
+        if (src.pensionPretax && pos(src.fields.pension) > 0) meta[MANDATORY_PENSION_TAX_KEY] = "pretax";
       }
       const staged: SetupCompany = {
         id: newCompany.id, name: newCompany.name.trim(), nickname: "", companyType: newCompany.companyType,

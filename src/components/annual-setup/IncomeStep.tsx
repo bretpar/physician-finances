@@ -31,6 +31,7 @@ import type { W4FilingStatus } from "@/lib/federalWithholdingEstimate";
 import {
   Field, MoneyField, PreviewRow, SETUP_FREQUENCIES, SETUP_INCOME_TYPE_LABEL, setupFrequencyLabel, setupMoney, SetupSubsection, SourceSection,
 } from "./SetupFields";
+import { RetirementInputs } from "./RetirementInputs";
 import { useStagedSetupYear } from "./useStagedSetupYear";
 
 const money2 = (v: number) => setupMoney(v, 2);
@@ -54,9 +55,10 @@ export function IncomeStep({ draft, companies, onChange }: Props) {
   const companyById = useMemo(() => new Map(companies.map((c) => [c.id, c] as const)), [companies]);
   // Staged copy of the plan (saved schedules are never changed) and its year, priced once.
   const { staged, yearFor, incomeEntries } = useStagedSetupYear(draft, companies);
-  // Arriving from a W-4 recommendation on page 5: that employer opens at its withholding.
+  // Arriving from a W-4 recommendation on page 5 (withholding) or an Edit link on page 3 (benefits and deductions).
   const [params] = useSearchParams();
   const focusKey = params.get("source");
+  const focusSection = params.get("section") === "deductions" ? "deductions" : "withholding";
   useEffect(() => {
     if (!focusKey) return;
     document.querySelector(`[data-testid="setup-income-${focusKey}"]`)?.scrollIntoView?.({ block: "start" });
@@ -82,6 +84,8 @@ export function IncomeStep({ draft, companies, onChange }: Props) {
           stagedPaycheck={staged.paychecks[s.key] ?? null}
           incomeEntries={incomeEntries}
           focused={s.key === focusKey}
+          focusSection={focusSection}
+          fundingNotes={staged.streams.find((stream) => stream.id === staged.streamIdBySource[s.key])?.notes}
           onSource={(patch) => onChange(updateSetupSource(draft, s.key, patch))}
           onStartChange={() => onChange(setSetupSourceAction(draft, s.key, "modify"))}
         />
@@ -99,7 +103,7 @@ function IssueLine({ issue }: { issue: SetupIssue }) {
   );
 }
 
-function SourceEditor({ source, draft, company, issues, yearTotals, stagedPaycheck, incomeEntries, focused, onSource, onStartChange }: {
+function SourceEditor({ source, draft, company, issues, yearTotals, stagedPaycheck, incomeEntries, focused, focusSection, fundingNotes, onSource, onStartChange }: {
   source: SetupSource;
   draft: AnnualSetupDraft;
   company: SetupCompany | null;
@@ -110,6 +114,10 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
   incomeEntries: any[];
   /** Opened from a W-4 recommendation: the section and its withholding start open. */
   focused?: boolean;
+  /** Which group opens with it. */
+  focusSection?: "withholding" | "deductions";
+  /** Notes of the staged schedule: its saved retirement funding methods. */
+  fundingNotes?: string | null;
   onSource: (patch: Partial<SetupSource> | ((s: SetupSource) => SetupSource)) => void;
   onStartChange: () => void;
 }) {
@@ -175,6 +183,12 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
   const dvShown = fieldShown("dental") || fieldShown("vision");
   const shownDeductions = SETUP_BENEFIT_FIELDS.filter((b) => fieldShown(b));
   const deductionTotal = shownDeductions.filter((b) => b !== "employerDb").reduce((sum, b) => sum + benefitAmount(b), 0);
+  const isBusiness = source.incomeType === "1099" || source.incomeType === "k1";
+  // The one place recurring retirement contributions are entered; page 3 reads the same draft fields.
+  const retirementInputs = (
+    <RetirementInputs source={source} year={year} company={company} paycheck={paycheck} fundingNotes={fundingNotes} onSource={onSource} />
+  );
+  const retirementSummary = `Retirement ${money2(paycheck.retirement)}${paycheck.employerRetirement > 0 ? ` + ${money2(paycheck.employerRetirement)} employer` : ""}`;
 
   /** Under one deduction: end it from a date (default January 1), or hide a field added here. Hiding keeps the amount. */
   const actions = (b: SetupBenefitField) => {
@@ -224,6 +238,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
             {isW2 && <PreviewRow label="Federal withholding each paycheck" value={money2(paycheck.federal)} />}
             {isW2 && <PreviewRow label="Your retirement contribution each paycheck" value={money2(paycheck.retirement)} />}
             {isW2 && <PreviewRow label="Employer retirement contribution each paycheck" value={money2(paycheck.employerRetirement)} />}
+            {isW2 && paycheck.pension > 0 && <PreviewRow label={`Mandatory retirement / pension each paycheck (${paycheck.pensionPreTax > 0 ? "pre-tax" : "post-tax"})`} value={money2(paycheck.pension)} />}
             {isW2 && <PreviewRow label="Expected deposit each paycheck" value={money2(paycheck.net)} />}
             {!isW2 && <PreviewRow label="Planned expenses each period" value={money2(f.expensePerPeriod)} />}
             {!isW2 && <PreviewRow label="Tax reserve each period" value={money2(f.taxReserve)} />}
@@ -345,7 +360,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
           {isW2 && (
             <>
               <SetupSubsection
-                testId="setup-section-withholding" title="Withholding" defaultOpen={focused}
+                testId="setup-section-withholding" title="Withholding" defaultOpen={focused && focusSection !== "deductions"}
                 summary={`Federal ${money2(paycheck.federal)}${f.federal.mode === "auto" ? " (W-4 estimate)" : ""} · Social Security ${money2(paycheck.socialSecurity)} · Medicare ${money2(paycheck.medicare)}${paycheck.state > 0 ? ` · State ${money2(paycheck.state)}` : ""}`}
               >
                 <div className="grid gap-3 sm:grid-cols-3">
@@ -418,11 +433,45 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
               </SetupSubsection>
 
               <SetupSubsection
-                testId="setup-section-deductions" title="Benefits and deductions each paycheck"
-                summary={shownDeductions.length ? `${shownDeductions.length} shown · ${money2(deductionTotal)}` : "None"}
+                testId="setup-section-deductions" title="Benefits and deductions each paycheck" defaultOpen={focused && focusSection === "deductions"}
+                summary={`${retirementSummary}${shownDeductions.length ? ` · ${shownDeductions.length} other · ${money2(deductionTotal)}` : ""}`}
               >
-                {shownDeductions.length === 0 && (
-                  <p className="text-xs text-muted-foreground">No payroll deductions at this employer.</p>
+                {retirementInputs}
+                {(fieldShown("pension") || fieldShown("employerDb")) && (
+                  <div className="grid gap-3 sm:grid-cols-2" data-testid="setup-mandatory-retirement">
+                    {fieldShown("pension") && (
+                      <div className="space-y-2">
+                        <MoneyField
+                          label="Mandatory employee retirement / pension contribution" testId="setup-mandatory-pension" value={f.pension}
+                          onChange={(v) => { keep("pension"); setField({ pension: v }); }}
+                          hint={source.pensionPretax
+                            ? "Lowers federal taxable wages, not Social Security or Medicare wages. Separate from 401(k) limits."
+                            : "Lowers your deposit, not your taxable wages. Separate from 401(k) limits."}
+                        />
+                        <Select value={source.pensionPretax ? "pretax" : "posttax"} onValueChange={(v) => onSource({ pensionPretax: v === "pretax" })}>
+                          <SelectTrigger className="h-9 text-xs" aria-label="Mandatory contribution tax treatment" data-testid="setup-mandatory-pension-tax"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="pretax">Pre-tax</SelectItem>
+                            <SelectItem value="posttax">Post-tax</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        {actions("pension")}
+                      </div>
+                    )}
+                    {fieldShown("employerDb") && (
+                      <div className="space-y-2">
+                        <MoneyField
+                          label="Employer pension funding" testId="setup-employer-db-pension" value={f.employerDb}
+                          onChange={(v) => { keep("employerDb"); setField({ employerDb: v }); }}
+                          hint="For your records; not deducted from your pay."
+                        />
+                        {actions("employerDb")}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {shownDeductions.some((b) => b !== "pension" && b !== "employerDb") && (
+                  <p className="text-xs font-medium text-muted-foreground">Other benefits and deductions</p>
                 )}
                 <div className="grid gap-3 sm:grid-cols-2">
                   {fieldShown("healthcare") && (
@@ -486,26 +535,6 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                       {actions("postTax")}
                     </div>
                   )}
-                  {fieldShown("pension") && (
-                    <div className="space-y-2">
-                      <MoneyField
-                        label="Mandatory post-tax pension contribution" testId="setup-mandatory-pension" value={f.pension}
-                        onChange={(v) => { keep("pension"); setField({ pension: v }); }}
-                        hint="Lowers your deposit, not your taxable wages."
-                      />
-                      {actions("pension")}
-                    </div>
-                  )}
-                  {fieldShown("employerDb") && (
-                    <div className="space-y-2">
-                      <MoneyField
-                        label="Employer pension funding" testId="setup-employer-db-pension" value={f.employerDb}
-                        onChange={(v) => { keep("employerDb"); setField({ employerDb: v }); }}
-                        hint="For your records; not deducted from your pay."
-                      />
-                      {actions("employerDb")}
-                    </div>
-                  )}
                 </div>
                 {addable.length > 0 && (
                   <div className="sm:max-w-xs">
@@ -519,11 +548,6 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                     </Select>
                   </div>
                 )}
-                {(f.retirement > 0 || f.employerRetirement > 0) && (
-                  <p className="text-xs text-muted-foreground">
-                    Retirement: {money2(f.retirement)} from you, {money2(f.employerRetirement)} from your employer. Reviewed on the next page.
-                  </p>
-                )}
               </SetupSubsection>
 
               <SetupSubsection
@@ -533,6 +557,15 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                 <BenefitChanges source={source} year={year} onSource={onSource} />
               </SetupSubsection>
             </>
+          )}
+
+          {!isW2 && (isBusiness || paycheck.retirement > 0 || paycheck.employerRetirement > 0) && (
+            <SetupSubsection
+              testId="setup-section-deductions" title="Benefits and deductions each period" defaultOpen={focused && focusSection === "deductions"}
+              summary={retirementSummary}
+            >
+              {retirementInputs}
+            </SetupSubsection>
           )}
 
           {hidden.length > 0 && (
@@ -551,7 +584,7 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                 {isW2 && <PreviewRow label="Social Security and Medicare" value={money2(paycheck.socialSecurity + paycheck.medicare)} />}
                 {isW2 && <PreviewRow label="Your retirement contribution" value={money2(paycheck.retirement)} />}
                 {isW2 && <PreviewRow label="Employer retirement contribution (not deducted)" value={money2(paycheck.employerRetirement)} />}
-                {isW2 && <PreviewRow label="Benefits and deductions" value={money2(paycheck.healthcare + paycheck.hsa + paycheck.preTaxTotal + paycheck.postTax + paycheck.pension)} />}
+                {isW2 && <PreviewRow label="Benefits and deductions" value={money2(paycheck.healthcare + paycheck.hsa + paycheck.preTaxTotal + paycheck.postTax + paycheck.pension - paycheck.pensionPreTax)} />}
                 {isW2 && paycheck.employerDb > 0 && <PreviewRow label="Employer pension funding (not deducted)" value={money2(paycheck.employerDb)} />}
                 {isW2 && <PreviewRow label="Expected deposit" value={money2(paycheck.net)} strong />}
                 {!isW2 && <PreviewRow label="Planned expenses" value={money2(f.expensePerPeriod)} />}

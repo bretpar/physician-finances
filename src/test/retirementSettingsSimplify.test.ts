@@ -12,10 +12,10 @@ import {
 } from "@/lib/paymentCashTreatment";
 
 describe("terminology", () => {
-  it("names the pension field 'Mandatory post-tax pension contribution' and uses no 'after-tax' label", () => {
+  it("names the pension field 'Mandatory employee retirement / pension contribution' and uses no 'after-tax' label", () => {
     for (const type of ["w2", "scorp_w2"] as const) {
       const labels = TOGGLE_OPTIONS_BY_TYPE[type].map((o) => o.label);
-      expect(labels).toContain("Mandatory post-tax pension contribution");
+      expect(labels).toContain("Mandatory employee retirement / pension contribution");
       expect(labels).toContain("Other post-tax deductions");
     }
     const all = Object.values(TOGGLE_OPTIONS_BY_TYPE).flat().map((o) => o.label).join("|");

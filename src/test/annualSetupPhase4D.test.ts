@@ -77,7 +77,7 @@ describe("Phase 4D page 3: retirement elections", () => {
     expect(me.shared).toMatchObject({ limit: limits.primary, projected: 31200, remaining: 0, excess: 31200 - limits.primary });
     expect(me.governmental457).toMatchObject({ limit: limits.primary, projected: 28600, remaining: 0, excess: 28600 - limits.primary });
     expect(me.employerContributions).toBe(7800);
-    expect(retirement.bySource.sA).toEqual({ paychecks: 26, employee: 59800, employer: 7800 });
+    expect(retirement.bySource.sA).toMatchObject({ paychecks: 26, employee: 59800, employer: 7800 });
 
     // Lowering only the 457(b) clears its warning and leaves the shared one.
     draft = updateSetupSource(draft, "sA", (s) => setSetupRetirementKindAmount(s, "gov_457b", 500));

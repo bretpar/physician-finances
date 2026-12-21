@@ -14,7 +14,7 @@ import { recommendDeferralAdjustments, type DeferralAdjustmentRecommendation, ty
 import type { AnnualSetupDraft, StagedAnnualSetup } from "./annualSetup";
 import type { DeferralByTaxpayer } from "./employeeDeferralExclusion";
 import { normalizeFilingType } from "./filingTypes";
-import { readPayrollDetail, splitEmployeeDeferral } from "./payrollDetail";
+import { mandatoryPensionPreTax, mandatoryPensionTotal, readPayrollDetail, retirementCashSplit, splitEmployeeDeferral } from "./payrollDetail";
 
 const cents = (x: number) => Math.round(x * 100) / 100;
 const n = (v: unknown) => Math.max(0, Number(v) || 0);
@@ -39,7 +39,19 @@ export interface SetupRetirementPerson {
   employerContributions: number;
 }
 
-export interface SetupRetirementSourceYear { paychecks: number; employee: number; employer: number }
+export interface SetupRetirementSourceYear {
+  paychecks: number;
+  employee: number;
+  employer: number;
+  /** Mandatory employee retirement / pension contributions: never an elective deferral, in no limit above. */
+  mandatory: number;
+  /** Part of `mandatory` that is pre-tax (lowers federal taxable wages only). */
+  mandatoryPreTax: number;
+  /** Employer pension funding (informational). */
+  employerPension: number;
+  /** Part of `employee` + `employer` paid separately after the deposit, outside regular payroll. */
+  outsidePayroll: number;
+}
 
 export interface SetupRetirementSummary {
   people: SetupRetirementPerson[];
@@ -106,10 +118,17 @@ export function buildSetupRetirementSummary(input: {
     }
     const key = sourceByStream.get(p.streamId);
     if (key) {
-      const row = (bySource[key] ??= { paychecks: 0, employee: 0, employer: 0 });
+      const row = (bySource[key] ??= { paychecks: 0, employee: 0, employer: 0, mandatory: 0, mandatoryPreTax: 0, employerPension: 0, outsidePayroll: 0 });
       row.paychecks += 1;
       row.employee = cents(row.employee + n(p.retirement401k));
       row.employer = cents(row.employer + n(p.employerRetirementContribution));
+      // Read from the same staged occurrence as the amounts above, so each is counted once.
+      row.mandatory = cents(row.mandatory + mandatoryPensionTotal(p.payrollDetail));
+      row.mandatoryPreTax = cents(row.mandatoryPreTax + mandatoryPensionPreTax(p.payrollDetail));
+      row.employerPension = cents(row.employerPension + n(p.payrollDetail?.employerDb));
+      row.outsidePayroll = cents(row.outsidePayroll + retirementCashSplit({
+        employee: p.retirement401k, employer: p.employerRetirementContribution, funding: p.payrollDetail?.fund,
+      }).afterDeposit);
     }
   }
   // 457(b) money already recorded in the target year (the shared-limit side is in the reconciliation).

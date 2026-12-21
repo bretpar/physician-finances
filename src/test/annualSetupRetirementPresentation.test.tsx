@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { IncomeStep } from "@/components/annual-setup/IncomeStep";
 import { RetirementStep } from "@/components/annual-setup/RetirementStep";
 import { prefillAnnualSetupDraft, stageAnnualSetup, type AnnualSetupDraft, type SetupCompany } from "@/lib/annualSetup";
 import { setSetupSourceAction } from "@/lib/annualSetupEdits";
@@ -33,37 +34,48 @@ vi.mock("@/components/annual-setup/useStagedSetupYear", () => ({
     const paychecks = generateYearScopedProjectedPaychecks(staged.streams, [], [], [], [], [], employerRetirementReducesByStream(staged.streams, cs), null, undefined, undefined, draft.targetYear);
     const preview = buildAnnualFinancialPreview({ taxYear: draft.targetYear, filingStatus: "single", paychecks, streams: staged.streams, companies: cs as any, incomeEntries: [], conversions: [], employeeDeferralLimit: limits });
     const retirement = buildSetupRetirementSummary({ draft, staged, paychecks, preview, sharedLimit: limits, governmental457Limit: limits, effectiveFrom: "2027-01-01" });
-    return { staged, retirement };
+    return { staged, retirement, yearFor: () => null, incomeEntries: [] };
   },
 }));
 afterEach(cleanup);
 
-function mount(transform: (draft: AnnualSetupDraft) => AnnualSetupDraft = (draft) => draft) {
+function mount(transform: (draft: AnnualSetupDraft) => AnnualSetupDraft = (draft) => draft, page: 2 | 3 = 2) {
   let draft = prefillAnnualSetupDraft({ targetYear: 2027, companies, streams, taxSettings: { filingStatus: "single" } });
   for (const s of draft.sources) draft = setSetupSourceAction(draft, s.key, "modify");
   draft = transform(draft);
   const onChange = vi.fn();
+  const onEdit = vi.fn();
   function Harness() {
     const [value, setValue] = useState(draft);
-    return <RetirementStep draft={value} companies={companies} onChange={(next) => { onChange(next); setValue(next); }} />;
+    const change = (next: AnnualSetupDraft) => { onChange(next); setValue(next); };
+    return page === 3
+      ? <RetirementStep draft={value} companies={companies} onChange={change} onEdit={onEdit} />
+      : <IncomeStep draft={value} companies={companies} onChange={change} />;
   }
   render(<MemoryRouter><Harness /></MemoryRouter>);
-  return { draft, onChange };
+  return { draft, onChange, onEdit };
 }
 
-describe("Page 3 compact retirement cards", () => {
+/** Page 2: open the employer, then its Benefits and deductions, where the retirement inputs live. */
+function openInputs(key: string, name: RegExp) {
+  const card = screen.getByTestId(`setup-income-${key}`);
+  fireEvent.click(within(card).getByRole("button", { name }));
+  fireEvent.click(within(card).getByRole("button", { name: /Benefits and deductions/ }));
+  return within(within(card).getByTestId("setup-retirement-inputs"));
+}
+
+describe("Retirement inputs on Page 2, projections on Page 3", () => {
   it("edits Solo 401(k) employee and employer funding independently without changing amounts or classification", () => {
     Element.prototype.scrollIntoView = vi.fn();
     const { draft, onChange } = mount();
     const source = draft.sources.find((s) => s.companyId === "practice")!;
-    const card = screen.getByTestId(`setup-retirement-${source.key}`);
-    fireEvent.click(within(card).getByRole("button", { name: /Practice/ }));
-    fireEvent.click(within(card).getByRole("button", { name: /Advanced settings/ }));
-    expect(within(card).getByTestId("setup-retirement-employee-funding")).toHaveTextContent("Payroll deduction");
-    expect(within(card).getByTestId("setup-retirement-employer-funding")).toHaveTextContent("Funded separately");
-    fireEvent.keyDown(within(card).getByTestId("setup-retirement-employee-funding"), { key: "Enter" });
+    const card = openInputs(source.key, /Practice/);
+    fireEvent.click(card.getByRole("button", { name: /Advanced settings/ }));
+    expect(card.getByTestId("setup-retirement-employee-funding")).toHaveTextContent("Payroll deduction");
+    expect(card.getByTestId("setup-retirement-employer-funding")).toHaveTextContent("Funded separately");
+    fireEvent.keyDown(card.getByTestId("setup-retirement-employee-funding"), { key: "Enter" });
     fireEvent.click(screen.getByRole("option", { name: "Funded separately (I contribute after I'm paid)" }));
-    fireEvent.keyDown(within(card).getByTestId("setup-retirement-employer-funding"), { key: "Enter" });
+    fireEvent.keyDown(card.getByTestId("setup-retirement-employer-funding"), { key: "Enter" });
     fireEvent.click(screen.getByRole("option", { name: "Payroll deduction (reduces my pay)" }));
     const next = onChange.mock.calls.at(-1)![0] as AnnualSetupDraft;
     const edited = next.sources.find((s) => s.key === source.key)!;
@@ -90,11 +102,10 @@ describe("Page 3 compact retirement cards", () => {
       fields: { ...s.fields, retirement: side === "employee" ? 1000 : 0, employerRetirement: side === "employer" ? 300 : 0 },
     }) }));
     const source = draft.sources.find((s) => s.companyId === "practice")!;
-    const card = screen.getByTestId(`setup-retirement-${source.key}`);
-    fireEvent.click(within(card).getByRole("button", { name: /Practice/ }));
-    expect(within(card).getAllByRole("spinbutton")).toHaveLength(1);
-    fireEvent.click(within(card).getByRole("button", { name: /Advanced settings/ }));
-    expect(within(card).getByRole("button", { name: side === "employee" ? "Add employer contribution" : "Add employee contribution" })).toBeInTheDocument();
+    const card = openInputs(source.key, /Practice/);
+    expect(card.getAllByRole("spinbutton")).toHaveLength(1);
+    fireEvent.click(card.getByRole("button", { name: /Advanced settings/ }));
+    expect(card.getByRole("button", { name: side === "employee" ? "Add employer contribution" : "Add employee contribution" })).toBeInTheDocument();
   });
 
   it("stamps company funding defaults on a new business schedule while draft choices win", () => {
@@ -110,8 +121,8 @@ describe("Page 3 compact retirement cards", () => {
     expect(readPayrollDetail(revised.streams.find((s) => s.id === revised.streamIdBySource[source.key])!.notes).fund).toEqual({ ee: "after", er: "after" });
   });
 
-  it.each(["hospital", "practice"])("inherits %s contributions, keeps one pair of amount fields, and synchronizes edits without changing classification or funding", (id) => {
-    const { draft, onChange } = mount();
+  it.each(["hospital", "practice"])("Page 3 shows %s projections with no inputs and links back to Page 2", (id) => {
+    const { draft, onChange, onEdit } = mount(undefined, 3);
     const company = companies.find((c) => c.id === id)!;
     const source = draft.sources.find((s) => s.companyId === id)!;
     const card = screen.getByTestId(`setup-retirement-${source.key}`);
@@ -120,27 +131,36 @@ describe("Page 3 compact retirement cards", () => {
     expect(trigger).toHaveTextContent("$1,000.00");
     expect(trigger).toHaveTextContent("$12,000 employee / year");
     expect(trigger).toHaveTextContent("$3,600 employer / year");
-    expect(onChange).not.toHaveBeenCalled();
     fireEvent.click(trigger);
     const q = within(card);
-    expect(q.getAllByRole("spinbutton")).toHaveLength(2);
-    expect(q.getByTestId("setup-retirement-amount")).toHaveValue(1000);
-    const employer = q.getByLabelText(id === "hospital" ? "Employer contribution each paycheck" : "Employer (business) contribution each period");
-    expect(employer).toHaveValue(300);
-    expect(q.getByText(id === "hospital" ? /Paid in addition to your income/ : /Funded separately after deposit/)).toBeInTheDocument();
-    const advanced = q.getByRole("button", { name: /Advanced settings/ });
-    expect(advanced).toHaveAttribute("aria-expanded", "false");
+    // No duplicate inputs: the amounts are entered on Page 2 only.
+    expect(q.queryAllByRole("spinbutton")).toHaveLength(0);
+    expect(q.queryByTestId("setup-retirement-inputs")).toBeNull();
     const annual = within(q.getByTestId("setup-retirement-annual-preview"));
     expect(annual.getByText("$12,000")).toBeInTheDocument();
-    expect(annual.getByText("$3,600")).toBeInTheDocument();
+    expect(annual.getAllByText("$3,600").length).toBeGreaterThan(0);
+    expect(q.getByText(id === "hospital" ? /Paid in addition to your income/ : /Funded separately after deposit/)).toBeInTheDocument();
+    fireEvent.click(q.getByTestId("setup-retirement-edit"));
+    expect(onEdit).toHaveBeenCalledWith(source.key);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it.each(["hospital", "practice"])("Page 2 holds one pair of %s amount fields and edits keep classification and funding", (id) => {
+    const { draft, onChange } = mount();
+    const company = companies.find((c) => c.id === id)!;
+    const source = draft.sources.find((s) => s.companyId === id)!;
+    const q = openInputs(source.key, new RegExp(company.name));
+    expect(q.getAllByRole("spinbutton")).toHaveLength(2);
+    expect(q.getByTestId("setup-retirement-amount")).toHaveValue(1000);
+    const employer = q.getByTestId("setup-retirement-employer-amount");
+    expect(employer).toHaveValue(300);
     fireEvent.change(q.getByTestId("setup-retirement-amount"), { target: { value: "1100" } });
-    expect(annual.getByText("$13,200")).toBeInTheDocument();
     const edited = onChange.mock.calls.at(-1)![0].sources.find((s: any) => s.key === source.key);
     expect(edited.retirementKinds).toEqual({ [id === "hospital" ? "traditional_401k" : "solo_401k_employee"]: 1100 });
     expect(edited.retirementFunding).toEqual(source.retirementFunding);
     fireEvent.change(employer, { target: { value: "400" } });
-    expect(annual.getByText("$4,800")).toBeInTheDocument();
-    fireEvent.click(advanced);
+    expect(onChange.mock.calls.at(-1)![0].sources.find((s: any) => s.key === source.key).fields.employerRetirement).toBe(400);
+    fireEvent.click(q.getByRole("button", { name: /Advanced settings/ }));
     // A single plan has no second editable total, even in Advanced settings.
     expect(q.getAllByRole("spinbutton")).toHaveLength(2);
     expect(q.getByTestId("setup-retirement-plan-row")).toHaveTextContent(id === "hospital" ? "401(k)" : "Solo 401(k)");

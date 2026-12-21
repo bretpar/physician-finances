@@ -145,12 +145,14 @@ export default function AnnualSetup() {
   const draft = edited && edited.targetYear === targetYear ? edited : baseDraft;
 
   /** `sourceKey` opens that employer's withholding on page 2; any other move clears it. */
-  const goTo = (next: number, sourceKey?: string) =>
+  const goTo = (next: number, sourceKey?: string, section?: string) =>
     setParams((prev) => {
       const p = new URLSearchParams(prev);
       p.set("year", String(targetYear));
       p.set("step", String(clampStep(next)));
       if (sourceKey && clampStep(next) === 2) p.set("source", sourceKey); else p.delete("source");
+      // Which group of that employer's fields opens (default: withholding).
+      if (sourceKey && section && clampStep(next) === 2) p.set("section", section); else p.delete("section");
       return p;
     }, { replace: true });
 
@@ -166,9 +168,9 @@ export default function AnnualSetup() {
     }
   };
 
-  const move = async (next: number, sourceKey?: string) => {
+  const move = async (next: number, sourceKey?: string, section?: string) => {
     if (await persist(next)) {
-      goTo(next, sourceKey);
+      goTo(next, sourceKey, section);
     }
   };
 
@@ -304,7 +306,7 @@ export default function AnnualSetup() {
       <section className="space-y-3">
         {step === 1 && <CompaniesStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} canCloseCompanies />}
         {step === 2 && <IncomeStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} />}
-        {step === 3 && <RetirementStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} />}
+        {step === 3 && <RetirementStep draft={draft} companies={(companies ?? []) as any} onChange={setEdited} onEdit={(key) => move(2, key, "deductions")} />}
         {step === 4 && <TaxProfileStep draft={draft} onChange={setEdited} />}
         {step > 4 && <PlanSummaryStep draft={draft} companies={(companies ?? []) as any} onEditStep={move} onApprovalContext={onApprovalContext} onChange={setEdited} />}
       </section>

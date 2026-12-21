@@ -16,11 +16,15 @@
  *     amount. Whatever is not classified keeps the legacy interpretation
  *     (traditional, counted against the shared employee deferral limit).
  *
- *   • a mandatory after-tax employee pension contribution (`pension`, e.g.
- *     FERS) is in no other field: it lowers the net deposit only, never
- *     taxable wages, and is never an elective deferral. Whether it is an
- *     annual addition under §415 is plan-specific (`pension415`); absent means
- *     not verified, never "exempt";
+ *   • a mandatory employee retirement / pension contribution (`pension`) is
+ *     never an elective deferral. After-tax by default (e.g. FERS): in no
+ *     other field, it lowers the net deposit only, never taxable wages. With
+ *     `pensionPretax` (e.g. TRS) it is INCLUDED in the row's Other Pre-Tax
+ *     total like FSA: it lowers federal taxable wages and the deposit through
+ *     that total, is never a Section 125 amount (Social Security and Medicare
+ *     wages are unchanged) and is never subtracted a second time. Whether it
+ *     is an annual addition under §415 is plan-specific (`pension415`);
+ *     absent means not verified, never "exempt";
  *   • employer defined-benefit pension funding (`employerDb`) is in no other
  *     field: informational only, never employee cash and never part of the
  *     row's employer defined-contribution amount.
@@ -78,8 +82,10 @@ export interface PayrollDetail {
   postTax?: number;
   /** Classification of the row's employee retirement amount. */
   ret?: Partial<Record<RetirementKind, number>>;
-  /** Mandatory after-tax employee pension contribution per paycheck (in no other field). */
+  /** Mandatory employee retirement / pension contribution per paycheck. */
   pension?: number;
+  /** true = `pension` is pre-tax and INCLUDED in the row's Other Pre-Tax total. Absent = after-tax (in no other field). */
+  pensionPretax?: boolean;
   /**
    * Plan-specific §415 treatment of `pension`: "counts" = an annual addition,
    * "excluded" = confirmed not one. Absent = not verified (never assumed exempt).
@@ -165,6 +171,7 @@ export function normalizePayrollDetail(raw: unknown): PayrollDetail {
   if (pos(r.postTax) > 0) out.postTax = pos(r.postTax);
   if (pos(r.pension) > 0) {
     out.pension = pos(r.pension);
+    if (r.pensionPretax === true) out.pensionPretax = true;
     if (r.pension415 === "counts" || r.pension415 === "excluded") out.pension415 = r.pension415;
   }
   if (pos(r.employerDb) > 0) out.employerDb = pos(r.employerDb);
@@ -222,14 +229,33 @@ export function otherAfterTaxTotal(d: PayrollDetail | null | undefined): number 
   return pos(pos(d.postTax) + (d.dentalVisionPretax === false ? pos(d.dental) + pos(d.vision) : 0));
 }
 
-/** Mandatory after-tax employee pension contribution. Never an elective deferral. */
+/** Mandatory employee retirement / pension contribution, either tax treatment. Never an elective deferral. */
 export function mandatoryPensionTotal(d: PayrollDetail | null | undefined): number {
   return d ? pos(d.pension) : 0;
 }
 
-/** All after-tax money in no other field (other after-tax + mandatory pension): lowers the deposit only. */
+/** Pre-tax mandatory contribution: already INSIDE the row's Other Pre-Tax total (never Section 125). */
+export function mandatoryPensionPreTax(d: PayrollDetail | null | undefined): number {
+  return d && d.pensionPretax === true ? pos(d.pension) : 0;
+}
+
+/** After-tax mandatory contribution: in no other field, lowers the deposit only. */
+export function mandatoryPensionAfterTax(d: PayrollDetail | null | undefined): number {
+  return d && d.pensionPretax !== true ? pos(d.pension) : 0;
+}
+
+/**
+ * Other Pre-Tax total after an edit of the mandatory contribution: the loaded
+ * total follows the change of its pre-tax part, so the amount is in the total
+ * exactly once whichever treatment it has.
+ */
+export function preTaxWithPension(loadedPreTax: unknown, loaded: PayrollDetail | null | undefined, next: PayrollDetail | null | undefined): number {
+  return pos(pos(loadedPreTax) - mandatoryPensionPreTax(loaded) + mandatoryPensionPreTax(next));
+}
+
+/** All after-tax money in no other field (other after-tax + after-tax mandatory pension): lowers the deposit only. */
 export function postTaxTotal(d: PayrollDetail | null | undefined): number {
-  return pos(otherAfterTaxTotal(d) + mandatoryPensionTotal(d));
+  return pos(otherAfterTaxTotal(d) + mandatoryPensionAfterTax(d));
 }
 
 /** Pre-tax dental and vision: part of Other Pre-Tax and Section 125 (FICA-exempt). */
@@ -340,6 +366,8 @@ export interface PaycheckClassification {
     employeeElectiveTotal: number;
     /** Mandatory after-tax employee pension contribution. */
     mandatoryPensionAfterTax: number;
+    /** Mandatory pre-tax employee contribution (inside Other Pre-Tax; lowers federal wages, not FICA wages). */
+    mandatoryPensionPreTax: number;
     /** Plan-specific §415 treatment of the pension contribution. */
     pension415: Pension415Treatment | "unverified" | null;
     /** Pension amount recorded as an annual addition by the plan ("counts" only). */
@@ -369,7 +397,9 @@ export function classifyPaycheck(input: PaycheckClassificationInput): PaycheckCl
   const section125 = section125Amount({
     preTaxDeductions: preTax, fsa: input.fsa, hsa, healthcare, healthcarePretax: input.healthcarePretax, detail,
   });
-  const pension = mandatoryPensionTotal(detail);
+  // The pre-tax part is already inside `preTax`; only the after-tax part is its own deduction.
+  const pensionAll = mandatoryPensionTotal(detail);
+  const pension = mandatoryPensionAfterTax(detail);
   const otherAfterTax = otherAfterTaxTotal(detail);
   const employerDc = pos(input.employerRetirement);
   const cash = retirementCashSplit({
@@ -396,8 +426,9 @@ export function classifyPaycheck(input: PaycheckClassificationInput): PaycheckCl
       unclassified: split.unclassified,
       employeeElectiveTotal: employeeElective,
       mandatoryPensionAfterTax: pension,
-      pension415: pension > 0 ? (detail?.pension415 ?? "unverified") : null,
-      pensionAnnualAdditions: detail?.pension415 === "counts" ? pension : 0,
+      mandatoryPensionPreTax: mandatoryPensionPreTax(detail),
+      pension415: pensionAll > 0 ? (detail?.pension415 ?? "unverified") : null,
+      pensionAnnualAdditions: detail?.pension415 === "counts" ? pensionAll : 0,
       employerDefinedContribution: employerDc,
       employerDefinedBenefit: detail ? pos(detail.employerDb) : 0,
     },
