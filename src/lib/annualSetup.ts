@@ -378,7 +378,10 @@ export function sourceFromStream(stream: ProjectedIncomeStream, company: SetupCo
     companyName: company?.nickname || company?.name || stream.company,
     incomeType: type,
     taxpayer: stream.ui_income_subtype === "w2_partner" ? "spouse" : base.taxpayer,
-    action: "unchanged",
+    // A schedule that withholds less than the employer's Step 4(c) election does not carry it yet:
+    // the election starts on the plan's first day instead of the schedule continuing without it.
+    // Only for a plan started before its year, so no recorded paycheck of that year is in the way.
+    action: type === "w2" && getTodayLocalDateString() < `${targetYear}-01-01` && cents(getFederalIncomeTaxWithheld(stream as any)) + 0.005 < base.step4cExtra ? "modify" : "unchanged",
     effectiveDate: `${targetYear}-01-01`,
     payFrequency: stream.pay_frequency,
     customIntervalDays: stream.custom_interval_days ?? null,
@@ -1182,9 +1185,12 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
         ? chosenPensionTax : undefined;
       if (datedElections) {
         // Nothing about the running year changes: the elections are saved for the target year only.
+        // Normal and Step 4(c) withholding are always written, so the approved amounts hold for that year
+        // and the years after it whatever is later changed for the running year.
         if (isW2) {
           patch[ANNUAL_ELECTIONS_KEY] = mergeCompanyYearElection(savedMeta, year, {
-            w4: { ...src.w4 }, ...(roleChange ? { employeeRole: roleChange } : {}), ...(extraChange != null ? { extraW4: extraChange } : {}),
+            w4: { ...src.w4 }, ...(roleChange ? { employeeRole: roleChange } : {}), extraW4: pos(src.step4cExtra),
+            federalNormal: resolveSetupPaycheck(src, year).federalNormal,
             ...(pensionTaxChange ? { pensionTax: pensionTaxChange } : {}),
           });
         }
@@ -1194,7 +1200,7 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
         if (roleChange) meta.employee_role = roleChange;
         if (extraChange != null) meta.current_extra_w4_withholding = extraChange;
         // A change made during the year replaces what an earlier approval set for it.
-        const changed = [...(isW2 ? ["w4" as const] : []), ...(roleChange ? ["employeeRole" as const] : []), ...(extraChange != null ? ["extraW4" as const] : []), ...(pensionTaxChange ? ["pensionTax" as const] : [])];
+        const changed = [...(isW2 ? ["w4" as const, "federalNormal" as const] : []), ...(roleChange ? ["employeeRole" as const] : []), ...(extraChange != null ? ["extraW4" as const] : []), ...(pensionTaxChange ? ["pensionTax" as const] : [])];
         const remaining = changed.length ? dropElectionFields(savedMeta, changed, year) : null;
         if (remaining) patch[ANNUAL_ELECTIONS_KEY] = remaining;
       }

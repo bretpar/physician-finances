@@ -53,7 +53,7 @@ export interface Company {
   /** K-1 entity tax treatment. Null = unset (UI should warn). Only meaningful for K-1 companies. */
   k1TaxTreatment: K1TaxTreatment | null;
   /** Set when a year-specific election is shown over the saved values (see companyYearElections). */
-  electionBase?: { employeeRole: unknown; currentExtraW4Withholding: unknown; w4: unknown } | null;
+  electionBase?: { employeeRole: unknown; currentExtraW4Withholding: unknown; w4: unknown; expectedFederalWithholdingPerPaycheck?: unknown } | null;
 }
 
 export const DEFAULT_COMPANIES: Company[] = [];
@@ -253,6 +253,7 @@ export function CompanyProvider({ children }: { children: ReactNode }) {
     const directEdits = [
       ...(updates.employeeRole !== undefined ? ["employeeRole" as const] : []),
       ...(updates.currentExtraW4Withholding !== undefined ? ["extraW4" as const] : []),
+      ...(updates.expectedFederalWithholdingPerPaycheck !== undefined ? ["federalNormal" as const] : []),
       // The Pre-tax / Post-tax choice for the mandatory retirement / pension contribution, changed in Settings.
       ...(updates.advancedFieldVisibility !== undefined
         && (updates.advancedFieldVisibility as Record<string, unknown>).mandatory_pension_tax !== (companies.find((c) => c.id === id)?.advancedFieldVisibility as Record<string, unknown> | undefined)?.mandatory_pension_tax

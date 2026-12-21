@@ -4,12 +4,13 @@
  * Recommendation" writes the additional amount; approval stages the total on
  * the schedule and the Step 4(c) election for the plan's year.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
-  applyRepresentativePaycheck, normalizeAnnualSetupDraft, prefillAnnualSetupDraft, resolveSetupPaycheck, stageAnnualSetup,
+  applyRepresentativePaycheck, normalizeAnnualSetupDraft, prefillAnnualSetupDraft, rebaseDraftAfterActivation, resolveSetupPaycheck, stageAnnualSetup,
   type SetupCompany, type SetupSource,
 } from "@/lib/annualSetup";
 import { applySetupW4Recommendation, setSetupSourceAction, updateSetupSource } from "@/lib/annualSetupEdits";
+import { applyActivationPlanToCompanies, applyActivationPlanToPlanner } from "@/lib/annualSetupPlannerTransfer";
 import { ANNUAL_ELECTIONS_KEY, companyForTaxYear } from "@/lib/companyYearElections";
 
 const YEAR = 2027;
@@ -131,5 +132,71 @@ describe("Apply Recommendation and approval", () => {
     expect(applySetupW4Recommendation(d, "missing", 50)).toBe(d);
     const biz = updateSetupSource(d, "sO", { incomeType: "1099" });
     expect(applySetupW4Recommendation(biz, "sO", 50)).toBe(biz);
+  });
+});
+
+describe("approving Optum's 2027 plan in December 2026", () => {
+  const DECEMBER = "2026-12-21";
+  // The 2026 schedule withholds nothing; the employer's Step 4(c) election is $75.
+  const saved = stream({ federal_withholding: 0, taxes_withheld: 153 });
+  const optum = { ...company(), expectedFederalWithholdingPerPaycheck: null } as any;
+  const prefill = () => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date(2026, 11, 21, 12));
+    try { return prefillAnnualSetupDraft({ targetYear: YEAR, streams: [saved], companies: [optum] }); } finally { vi.useRealTimers(); }
+  };
+  const approve = (d: ReturnType<typeof prefill>, streams: any[], companies: any[]) => {
+    const staged = stageAnnualSetup(d, { streams: structuredClone(streams), bonuses: [], companies, today: DECEMBER });
+    expect(staged.issues.filter((i) => i.level === "blocking")).toEqual([]);
+    return {
+      staged,
+      streams: applyActivationPlanToPlanner(staged.plan, { streams: structuredClone(streams), bonuses: [] }).streams as any[],
+      companies: applyActivationPlanToCompanies(staged.plan, companies) as any[],
+    };
+  };
+  const draft = prefill();
+  const first = approve(draft, [saved], [optum]);
+
+  it("starts the $75 total on 2027 paychecks and leaves the 2026 schedule as it was", () => {
+    expect(resolveSetupPaycheck(draft.sources[0], YEAR)).toMatchObject({ federalNormal: 0, federalAdditional: 75, federal: 75 });
+    expect(first.streams).toHaveLength(2);
+    const [old, next] = [first.streams.find((s) => s.id === "sO"), first.streams.find((s) => s.id !== "sO")];
+    expect(old.federal_withholding).toBe(0);
+    // The 2026 schedule stops before the first 2027 pay date, which the new schedule takes over.
+    expect(next.start_date).toBe("2027-01-08");
+    expect(old.end_date < next.start_date).toBe(true);
+    expect(next.federal_withholding).toBe(75);
+  });
+
+  it("saves both amounts as the 2027 election; current-year settings are untouched", () => {
+    const meta = first.staged.plan.company_meta.find((m) => m.id === "optum")!;
+    expect(meta.current_extra_w4_withholding).toBeUndefined();
+    expect((meta.patch[ANNUAL_ELECTIONS_KEY] as any)[String(YEAR)]).toMatchObject({ extraW4: 75, federalNormal: 0 });
+    const approved = first.companies[0];
+    expect(approved.currentExtraW4Withholding).toBe(75);
+    expect(approved.expectedFederalWithholdingPerPaycheck).toBeNull();
+    expect(companyForTaxYear(approved, 2026).expectedFederalWithholdingPerPaycheck).toBeNull();
+  });
+
+  it("Taxes → W-4 reads the approved election for 2027 and carries it into 2028, whatever 2026 is later set to", () => {
+    const later = { ...first.companies[0], currentExtraW4Withholding: 20 };
+    for (const y of [2027, 2028]) {
+      expect(companyForTaxYear(later, y)).toMatchObject({ currentExtraW4Withholding: 75, expectedFederalWithholdingPerPaycheck: 75 });
+    }
+    expect(companyForTaxYear(later, 2026).currentExtraW4Withholding).toBe(20);
+    // A 2028 plan starts from the approved election.
+    const next = prefillAnnualSetupDraft({ targetYear: 2028, streams: first.streams, companies: first.companies });
+    expect(next.sources.find((s) => s.streamId && s.streamId !== "sO")!.step4cExtra).toBe(75);
+  });
+
+  it("reapproval changes the planned 2027 paychecks in place: no duplicate schedule, 2026 untouched", () => {
+    const rebased = rebaseDraftAfterActivation(draft, first.staged);
+    const key = rebased.sources.find((s) => s.companyId === "optum" && s.action === "unchanged")!.key;
+    const second = approve(applySetupW4Recommendation(rebased, key, 120), first.streams, first.companies);
+    expect(second.staged.plan.new_streams).toEqual([]);
+    expect(second.streams).toHaveLength(2);
+    expect(second.streams.find((s) => s.id === "sO").federal_withholding).toBe(0);
+    expect(second.streams.find((s) => s.id !== "sO").federal_withholding).toBe(120);
+    expect(companyForTaxYear(second.companies[0], YEAR)).toMatchObject({ currentExtraW4Withholding: 120, expectedFederalWithholdingPerPaycheck: 120 });
+    expect(second.companies[0].currentExtraW4Withholding).toBe(75);
   });
 });

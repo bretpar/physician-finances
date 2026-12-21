@@ -14,9 +14,10 @@ export * from "../../supabase/functions/_shared/companyYearElectionsCore";
 interface ElectionCompany {
   employeeRole?: unknown;
   currentExtraW4Withholding?: unknown;
+  expectedFederalWithholdingPerPaycheck?: unknown;
   advancedFieldVisibility?: unknown;
   /** The company's own saved values, kept when a year view is laid over them. */
-  electionBase?: { employeeRole: unknown; currentExtraW4Withholding: unknown; w4: unknown } | null;
+  electionBase?: { employeeRole: unknown; currentExtraW4Withholding: unknown; w4: unknown; expectedFederalWithholdingPerPaycheck?: unknown } | null;
 }
 
 const metaOf = (c: ElectionCompany): Record<string, unknown> =>
@@ -31,14 +32,20 @@ export const hasCompanyYearElections = (c: ElectionCompany): boolean => !!metaOf
 export function companyForTaxYear<T extends ElectionCompany>(company: T, taxYear: number): T {
   if (!hasCompanyYearElections(company)) return company;
   const meta = metaOf(company);
-  const base = company.electionBase ?? { employeeRole: company.employeeRole ?? null, currentExtraW4Withholding: company.currentExtraW4Withholding ?? 0, w4: meta[W4_ELECTIONS_KEY] };
+  const base = company.electionBase ?? { employeeRole: company.employeeRole ?? null, currentExtraW4Withholding: company.currentExtraW4Withholding ?? 0, w4: meta[W4_ELECTIONS_KEY], expectedFederalWithholdingPerPaycheck: company.expectedFederalWithholdingPerPaycheck ?? null };
   const w4 = electionInForce(meta, taxYear, "w4") ?? base.w4;
   const nextMeta = { ...meta };
   if (w4 === undefined) delete nextMeta[W4_ELECTIONS_KEY]; else nextMeta[W4_ELECTIONS_KEY] = w4;
+  const extraW4 = electionInForce(meta, taxYear, "extraW4") ?? base.currentExtraW4Withholding;
+  const federalNormal = electionInForce(meta, taxYear, "federalNormal");
   return {
     ...company,
     employeeRole: electionInForce(meta, taxYear, "employeeRole") ?? base.employeeRole,
-    currentExtraW4Withholding: electionInForce(meta, taxYear, "extraW4") ?? base.currentExtraW4Withholding,
+    currentExtraW4Withholding: extraW4,
+    // The approved federal withholding each paycheck (normal plus Step 4(c)), where the company carries that figure.
+    ...("expectedFederalWithholdingPerPaycheck" in company || federalNormal !== undefined
+      ? { expectedFederalWithholdingPerPaycheck: federalNormal !== undefined ? Math.round((federalNormal + (Number(extraW4) || 0)) * 100) / 100 : base.expectedFederalWithholdingPerPaycheck ?? null }
+      : {}),
     advancedFieldVisibility: nextMeta,
     electionBase: base,
   };
