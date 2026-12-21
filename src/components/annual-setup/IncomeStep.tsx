@@ -25,6 +25,7 @@ import {
   addSetupBenefitChange, addSetupDeductionField, endSetupDeduction, hideSetupDeductionField, removeSetupBenefitChange, resolveSetupDeductionFields, setSetupFsa,
   setSetupMethod, setSetupSourceAction, updateSetupBenefitChange, updateSetupSource,
 } from "@/lib/annualSetupEdits";
+import { companyForTaxYear } from "@/lib/companyYearElections";
 import { FSA_KINDS, FSA_LABELS, type FsaKind } from "@/lib/fsaDeductions";
 import type { PaycheckPlanMethod } from "@/lib/paycheckPlanMethods";
 import type { W4FilingStatus } from "@/lib/federalWithholdingEstimate";
@@ -301,7 +302,10 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                       onValueChange={(id) => {
                         const pick = candidates.find((c) => c.entry.id === id);
                         if (!pick) return;
-                        const applied = applyRepresentativePaycheck(source, pick.entry, candidates.map((c) => c.entry));
+                        // The Step 4(c) election in force in the paycheck's own year is the additional part of its federal amount.
+                        const paidYear = Number(String(pick.entry.income_date).slice(0, 4));
+                        const recordedStep4c = company && paidYear ? Number(companyForTaxYear(company, paidYear).currentExtraW4Withholding) || 0 : null;
+                        const applied = applyRepresentativePaycheck(source, pick.entry, candidates.map((c) => c.entry), recordedStep4c);
                         if (!applied) return;
                         setCopyNotes([...(pick.reason ? [pick.reason] : []), ...applied.notes]);
                         onSource(() => applied.source);
@@ -361,22 +365,33 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
             <>
               <SetupSubsection
                 testId="setup-section-withholding" title="Withholding" defaultOpen={focused && focusSection !== "deductions"}
-                summary={`Federal ${money2(paycheck.federal)}${f.federal.mode === "auto" ? " (W-4 estimate)" : ""} · Social Security ${money2(paycheck.socialSecurity)} · Medicare ${money2(paycheck.medicare)}${paycheck.state > 0 ? ` · State ${money2(paycheck.state)}` : ""}`}
+                summary={`Federal ${money2(paycheck.federal)}${paycheck.federalAdditional > 0 ? ` (incl. ${money2(paycheck.federalAdditional)} additional)` : ""} · Social Security ${money2(paycheck.socialSecurity)} · Medicare ${money2(paycheck.medicare)}${paycheck.state > 0 ? ` · State ${money2(paycheck.state)}` : ""}`}
               >
-                <div className="grid gap-3 sm:grid-cols-3">
+                <div className="grid gap-3 sm:grid-cols-3" data-testid="setup-federal-fields">
                   <div className="space-y-1">
                     <MoneyField
-                      label="Federal income tax" testId="setup-federal-withholding"
-                      value={f.federal.mode === "auto" ? paycheck.federal : f.federal.amount}
+                      label="Normal federal withholding" testId="setup-federal-withholding"
+                      value={f.federal.mode === "auto" ? paycheck.federalNormal : f.federal.amount}
                       onChange={(v) => setField({ federal: { mode: "entered", amount: v } })}
                     />
                     <ModeLine
                       testId="setup-federal-mode"
-                      text={f.federal.mode === "auto" ? (paycheck.federalEstimateMissing ? "No estimate available; last known amount." : "Estimated from Form W-4.") : f.federal.mode === "copied" ? "From your recorded paycheck." : "Entered amount."}
+                      text={f.federal.mode === "auto" ? (paycheck.federalEstimateMissing ? "No estimate available; last known amount." : "Estimated from Form W-4.") : f.federal.mode === "copied" ? "From your recorded paycheck, before Step 4(c)." : "Entered amount."}
                       action={f.federal.mode === "auto" ? "Enter the amount" : "Estimate from Form W-4"}
-                      onAction={() => setField({ federal: f.federal.mode === "auto" ? { mode: "entered", amount: paycheck.federal } : { mode: "auto", amount: f.federal.amount } })}
+                      onAction={() => setField({ federal: f.federal.mode === "auto" ? { mode: "entered", amount: paycheck.federalNormal } : { mode: "auto", amount: f.federal.amount } })}
                     />
                   </div>
+                  <MoneyField
+                    label="Additional W-4 withholding" testId="setup-federal-additional" value={source.step4cExtra}
+                    onChange={(v) => onSource({ step4cExtra: v })} hint="Form W-4 Step 4(c). Blank counts as $0."
+                  />
+                  <Field label="Total federal withholding" hint="Normal plus additional.">
+                    <div className="flex h-10 items-center rounded-md border border-border bg-muted/40 px-3 text-sm font-medium text-card-foreground" data-testid="setup-federal-total">
+                      {money2(paycheck.federal)}
+                    </div>
+                  </Field>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-3">
                   <div className="space-y-1">
                     <MoneyField
                       label="Social Security" testId="setup-social-security" value={paycheck.socialSecurity}
@@ -424,7 +439,6 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
                     <MoneyField label="Step 3: credits for dependents (yearly)" value={source.w4.step3Credits} onChange={(v) => onSource((s) => ({ ...s, w4: { ...s.w4, step3Credits: v } }))} />
                     <MoneyField label="Step 4(a): other income (yearly)" value={source.w4.step4aOtherIncome} onChange={(v) => onSource((s) => ({ ...s, w4: { ...s.w4, step4aOtherIncome: v } }))} />
                     <MoneyField label="Step 4(b): deductions (yearly)" value={source.w4.step4bDeductions} onChange={(v) => onSource((s) => ({ ...s, w4: { ...s.w4, step4bDeductions: v } }))} />
-                    <MoneyField label="Step 4(c): extra each paycheck" value={source.step4cExtra} onChange={(v) => onSource({ step4cExtra: v })} />
                   </div>
                 )}
                 <p className="text-xs text-muted-foreground" data-testid="setup-withholding-note">

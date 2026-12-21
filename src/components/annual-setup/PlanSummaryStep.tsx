@@ -23,7 +23,7 @@ import { getTodayLocalDateString } from "@/lib/localDate";
 import { buildSetupPlanView, prepareSetupBaseline, setupForecastIncomeFromInputs, setupMonthName, setupPlanEstimate, setupTaxFiguresFromEstimate, type SetupPlanSourceRow } from "@/lib/annualSetupSummary";
 import { buildSetupW4Recommendations, type SetupW4Employer, type SetupW4Recommendations } from "@/lib/annualSetupW4";
 import { buildSetupEstimatedTaxPlan, type SetupEstimatedQuarter, type SetupEstimatedTaxPlan } from "@/lib/annualSetupEstimatedTax";
-import { setSetupPlannedFederalPayment } from "@/lib/annualSetupEdits";
+import { applySetupW4Recommendation, setSetupPlannedFederalPayment } from "@/lib/annualSetupEdits";
 import { cn } from "@/lib/utils";
 import { PreviewRow, SETUP_INCOME_TYPE_LABEL, setupMoney, SourceSection } from "./SetupFields";
 import { useStagedSetupYear } from "./useStagedSetupYear";
@@ -92,10 +92,15 @@ function SourceBreakdown({ row }: { row: SetupPlanSourceRow }) {
   );
 }
 
-function W4EmployerRow({ e, onReview }: { e: SetupW4Employer; onReview: (step: number, sourceKey?: string) => void }) {
+function W4EmployerRow({ e, onReview, onApply }: {
+  e: SetupW4Employer;
+  onReview: (step: number, sourceKey?: string) => void;
+  onApply?: (sourceKey: string, step4c: number) => void;
+}) {
   const ready = e.recommendedStep4c != null && e.change != null;
   const direction = e.change?.direction ?? "none";
   const recommended = e.recommendedStep4c ?? 0;
+  const difference = Math.round((recommended - e.currentStep4c) * 100) / 100;
   return (
     <div className="rounded-lg border border-border p-3" data-testid={`plan-w4-employer-${e.streamId}`} data-direction={direction} data-recommended={e.recommendedStep4c ?? undefined}>
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
@@ -121,11 +126,21 @@ function W4EmployerRow({ e, onReview }: { e: SetupW4Employer; onReview: (step: n
                   : `You could withhold ${setupMoney(e.change.changeAmountPerPaycheck)} less each paycheck`}
               </p>
               <p className="text-xs text-muted-foreground">
-                {e.usesW4Estimate
-                  ? `Form W-4 Step 4(c) of ${setupMoney(recommended)}, for ${setupMoney(e.totalPerPaycheck ?? 0)} each paycheck in total.`
-                  : `That is ${setupMoney(e.totalPerPaycheck ?? 0)} of federal income tax each paycheck (Form W-4 Step 4(c) of ${setupMoney(recommended)}).`}
+                {setupMoney(e.totalPerPaycheck ?? 0)} of federal income tax each paycheck in total.
               </p>
             </>
+          )}
+          {ready && (
+            <dl className="grid max-w-sm grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 pt-1 text-xs" data-testid={`plan-w4-amounts-${e.streamId}`}>
+              <dt className="text-muted-foreground">Current additional withholding</dt>
+              <dd className="text-right font-medium text-card-foreground" data-testid={`plan-w4-current-${e.streamId}`}>{setupMoney(e.currentStep4c)}</dd>
+              <dt className="text-muted-foreground">Recommended Step 4(c)</dt>
+              <dd className="text-right font-medium text-card-foreground" data-testid={`plan-w4-recommended-${e.streamId}`}>{setupMoney(recommended)}</dd>
+              <dt className="text-muted-foreground">Difference</dt>
+              <dd className="text-right font-medium text-card-foreground" data-testid={`plan-w4-difference-${e.streamId}`}>
+                {difference > 0 ? "+" : difference < 0 ? "−" : ""}{setupMoney(Math.abs(difference))}
+              </dd>
+            </dl>
           )}
           {!ready && e.missing.length > 0 && <p className="text-xs text-muted-foreground">Still needed: {e.missing.join(", ")}.</p>}
           {e.capacityFlag !== "ok" && (
@@ -137,16 +152,27 @@ function W4EmployerRow({ e, onReview }: { e: SetupW4Employer; onReview: (step: n
           )}
         </div>
         {e.sourceKey && (
-          <Button variant="outline" size="sm" className="h-8 shrink-0 text-xs" data-testid={`plan-w4-review-${e.streamId}`} onClick={() => onReview(2, e.sourceKey!)}>
-            Review paycheck settings
-          </Button>
+          <div className="flex shrink-0 flex-wrap gap-2 sm:flex-col sm:items-stretch">
+            {onApply && ready && Math.abs(difference) >= 0.005 && (
+              <Button size="sm" className="h-8 text-xs" data-testid={`plan-w4-apply-${e.streamId}`} onClick={() => onApply(e.sourceKey!, recommended)}>
+                Apply Recommendation
+              </Button>
+            )}
+            <Button variant="outline" size="sm" className="h-8 text-xs" data-testid={`plan-w4-review-${e.streamId}`} onClick={() => onReview(2, e.sourceKey!)}>
+              Review paycheck settings
+            </Button>
+          </div>
         )}
       </div>
     </div>
   );
 }
 
-function W4Recommendations({ w4, calculating, onReview }: { w4: SetupW4Recommendations; calculating: boolean; onReview: (step: number, sourceKey?: string) => void }) {
+function W4Recommendations({ w4, calculating, onReview, onApply }: {
+  w4: SetupW4Recommendations; calculating: boolean;
+  onReview: (step: number, sourceKey?: string) => void;
+  onApply?: (sourceKey: string, step4c: number) => void;
+}) {
   if (w4.status === "no_w2") return null;
   const planned = w4.employers.filter((e) => e.hasIncome);
   return (
@@ -191,12 +217,12 @@ function W4Recommendations({ w4, calculating, onReview }: { w4: SetupW4Recommend
       )}
       {planned.length > 0 && (
         <div className="space-y-2">
-          {planned.map((e) => <W4EmployerRow key={e.streamId} e={e} onReview={onReview} />)}
+          {planned.map((e) => <W4EmployerRow key={e.streamId} e={e} onReview={onReview} onApply={onApply} />)}
         </div>
       )}
       <p className="text-xs text-muted-foreground">
-        One household amount is divided across your employers, so following every line does not withhold twice. Nothing changes unless you edit a
-        paycheck; approving the plan keeps the withholding you entered.
+        One household amount is divided across your employers, so following every line does not withhold twice. Applying a recommendation
+        updates that employer's additional W-4 withholding on Page 2; nothing else changes, and approving the plan keeps the withholding shown there.
       </p>
     </div>
   );
@@ -592,7 +618,12 @@ export function PlanSummaryStep({ draft, companies, onEditStep, onApprovalContex
             </Note>
           </Card>
 
-          {w4 && <W4Recommendations w4={w4} calculating={taxLoading} onReview={onEditStep} />}
+          {w4 && (
+            <W4Recommendations
+              w4={w4} calculating={taxLoading} onReview={onEditStep}
+              onApply={onChange ? (key, amount) => onChange(applySetupW4Recommendation(draft, key, amount)) : undefined}
+            />
+          )}
           {estimatedTax && (
             <EstimatedTaxRecommendations
               plan={estimatedTax} calculating={taxLoading} hasW4={!!w4 && w4.status === "ready"} onReview={onEditStep}

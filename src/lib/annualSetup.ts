@@ -138,8 +138,16 @@ export interface SetupSource {
   /** The treatment was chosen on page 2 (not inherited from a saved schedule or paycheck): only then does approval update the employer's setting. */
   pensionPretaxChosen?: boolean;
   w4: W4Elections;
-  /** Form W-4 Step 4(c): extra federal withholding each paycheck at this employer. */
+  /**
+   * Form W-4 Step 4(c): additional federal withholding each paycheck at this employer.
+   * Always added on top of the normal withholding in `fields.federal` (entered, copied or estimated).
+   */
   step4cExtra: number;
+  /**
+   * `fields.federal` holds the NORMAL withholding only. Absent on a draft saved while an entered
+   * amount was the whole federal withholding: `normalizeAnnualSetupDraft` separates it once.
+   */
+  federalSplit?: boolean;
   bonuses: SetupBonus[];
   /**
    * FSA amounts each paycheck, set explicitly (zero included). A kind left
@@ -302,6 +310,13 @@ const emptyFields = (): SetupPayrollFields => ({
   dentalVisionPretax: true, otherPreTax: 0, postTax: 0, pension: 0, employerDb: 0, taxReserve: 0, expensePerPeriod: 0, distributionPerPeriod: 0,
 });
 
+/**
+ * Normal federal withholding inside a total that was withheld while a Step 4(c)
+ * election applied: the election is taken out once, never below zero.
+ */
+export const normalFederalWithholding = (totalWithheld: unknown, step4c: unknown): number =>
+  cents(Math.max(0, pos(totalWithheld) - pos(step4c)));
+
 export function setupIncomeTypeFor(companyType: string | null | undefined): SetupIncomeType {
   return toCanonicalIncomeType(companyType) as SetupIncomeType;
 }
@@ -339,7 +354,9 @@ export function newSetupSource(input: {
     retirementKinds: {},
     retirementConfirmed: false,
     w4: (c && readW4Elections(c.advancedFieldVisibility)) || defaultW4Elections(input.filingStatus),
+    // The employer's most recent Step 4(c) election in force for the plan's year; none = 0.
     step4cExtra: pos(c?.currentExtraW4Withholding),
+    federalSplit: true,
     bonuses: [],
   };
 }
@@ -368,7 +385,8 @@ export function sourceFromStream(stream: ProjectedIncomeStream, company: SetupCo
     grossPerPaycheck: pos(stream.paycheck_amount),
     grossProvenance: "confirmed",
     fields: {
-      federal: { mode: "copied", amount: cents(getFederalIncomeTaxWithheld(stream as any)) },
+      // The schedule's amount is the total withheld; the employer's Step 4(c) election is the part inside it.
+      federal: { mode: "copied", amount: normalFederalWithholding(getFederalIncomeTaxWithheld(stream as any), type === "w2" ? base.step4cExtra : 0) },
       state: { mode: "copied", amount: pos(stream.state_withholding) },
       retirement: pos(stream.retirement_401k),
       employerRetirement: pos(stream.employer_retirement_contribution),
@@ -478,6 +496,17 @@ function carriedPension(saved: SetupSource, fallback: AnnualSetupDraft): { pensi
   };
 }
 
+/**
+ * A draft saved while an entered or copied federal amount was the WHOLE withholding (Step 4(c) was
+ * added only to a Form W-4 estimate): the Step 4(c) amount is taken out once, so the total stays.
+ */
+function splitLegacyFederal(s: SetupSource): SetupSource {
+  if (s.federalSplit) return s;
+  const fed = s.fields?.federal;
+  if (s.incomeType !== "w2" || !fed || fed.mode === "auto") return { ...s, federalSplit: true };
+  return { ...s, federalSplit: true, fields: { ...s.fields, federal: { ...fed, amount: normalFederalWithholding(fed.amount, s.step4cExtra) } } };
+}
+
 /** Read a saved draft defensively: anything missing falls back to a fresh prefill value. */
 export function normalizeAnnualSetupDraft(raw: unknown, fallback: AnnualSetupDraft): AnnualSetupDraft {
   if (!raw || typeof raw !== "object") return fallback;
@@ -489,7 +518,7 @@ export function normalizeAnnualSetupDraft(raw: unknown, fallback: AnnualSetupDra
     version: ANNUAL_SETUP_DRAFT_VERSION,
     targetYear: fallback.targetYear,
     // A draft saved before pension amounts existed takes them from its saved schedule, so staging never drops them.
-    sources: r.sources.map((s) => ({ ...s, ...(s.pensionPretax == null ? { pensionPretax: fallback.sources.find((f) => f.key === s.key)?.pensionPretax ?? false } : {}), ...carriedPension(s, fallback), fields: { ...emptyFields(), ...(s.fields ?? {}), ...carriedPension(s, fallback).fields }, bonuses: s.bonuses ?? [], benefitChanges: s.benefitChanges ?? [], retirementKinds: s.retirementKinds ?? {}, w4: { ...defaultW4Elections(), ...(s.w4 ?? {}) } })),
+    sources: r.sources.map(splitLegacyFederal).map((s) => ({ ...s, ...(s.pensionPretax == null ? { pensionPretax: fallback.sources.find((f) => f.key === s.key)?.pensionPretax ?? false } : {}), ...carriedPension(s, fallback), fields: { ...emptyFields(), ...(s.fields ?? {}), ...carriedPension(s, fallback).fields }, bonuses: s.bonuses ?? [], benefitChanges: s.benefitChanges ?? [], retirementKinds: s.retirementKinds ?? {}, w4: { ...defaultW4Elections(), ...(s.w4 ?? {}) } })),
     newCompanies: r.newCompanies ?? [],
     taxProfile: { ...fallback.taxProfile, ...(r.taxProfile ?? {}) },
     forecastIncome: { ...fallback.forecastIncome, ...(r.forecastIncome ?? {}), oneTimeEvents: r.forecastIncome?.oneTimeEvents ?? [] },
@@ -575,6 +604,11 @@ export function applyRepresentativePaycheck(
   source: SetupSource,
   paycheck: ConfirmedPaycheckRow & { id: string },
   sameEmployerPaychecks: ReadonlyArray<ConfirmedPaycheckRow>,
+  /**
+   * The employer's Step 4(c) election in force when the paycheck was paid. It is the part of the
+   * recorded federal amount that is additional withholding. Unknown = the source's own additional amount.
+   */
+  recordedStep4c?: number | null,
 ): { source: SetupSource; notes: string[] } | null {
   const plan = planFromPreviousPaycheck({ paycheck, sameEmployerPaychecks, healthcarePretax: source.healthcarePretax });
   if (!plan) return null;
@@ -595,12 +629,18 @@ export function applyRepresentativePaycheck(
     representativeEntryId: paycheck.id,
     // The paycheck's own funding methods (how each contribution reaches the plan); none = the schedule's or company's.
     retirementFunding: readRetirementFunding(String((paycheck as any).notes ?? "")),
+    federalSplit: true,
     grossPerPaycheck: plan.grossPerPaycheck,
     grossProvenance: "confirmed",
     fields: {
       ...source.fields,
       // The amounts actually withheld on the paycheck. An estimate from Form W-4 is a choice made afterwards.
-      federal: { mode: "copied", amount: pos(f.federal_withholding?.amount) },
+      // Federal: the recorded amount less the Step 4(c) election inside it. The plan's own additional
+      // withholding (`step4cExtra`) is added back once, so it is never counted twice.
+      federal: {
+        mode: "copied",
+        amount: normalFederalWithholding(f.federal_withholding?.amount, source.incomeType === "w2" ? recordedStep4c ?? source.step4cExtra : 0),
+      },
       state: { mode: "copied", amount: pos(f.state_withholding?.amount) },
       socialSecurity: { mode: "auto", amount: 0 },
       medicare: { mode: "auto", amount: 0 },
@@ -644,7 +684,12 @@ export function applyRepresentativePaycheck(
 export interface SetupPaycheckPreview {
   gross: number;
   payDatesInYear: number | null;
+  /** Total federal withholding: normal plus additional. */
   federal: number;
+  /** Normal federal withholding (entered, copied or the Form W-4 estimate), before Step 4(c). */
+  federalNormal: number;
+  /** Additional Form W-4 Step 4(c) withholding. */
+  federalAdditional: number;
   federalProvenance: AmountProvenance;
   /** An automatic federal estimate was asked for but is not available: the last known amount is kept. */
   federalEstimateMissing: string | null;
@@ -754,17 +799,20 @@ export function resolveSetupPaycheck(
   const federalTaxableWages = cents(Math.max(0, gross - (isW2 ? traditional + preTaxTotal + pos(f.hsa) + healthPre : 0)));
   const ficaWages = isW2 ? cents(Math.max(0, gross - pos(f.hsa) - dvPre - fsa - healthPre)) : 0;
 
-  let federal = pos(f.federal.amount);
+  let federalNormal = pos(f.federal.amount);
   let federalProvenance: AmountProvenance = f.federal.mode === "copied" ? "confirmed" : "entered";
   let federalEstimateMissing: string | null = null;
   if (isW2 && f.federal.mode === "auto") {
     const est = estimateFederalWithholding({
       taxYear, taxableWagesPerPeriod: federalTaxableWages, payFrequency: source.payFrequency,
-      customIntervalDays: source.customIntervalDays, w4: source.w4, step4cExtraPerPeriod: source.step4cExtra,
+      customIntervalDays: source.customIntervalDays, w4: source.w4, step4cExtraPerPeriod: 0,
     });
     if ("reason" in est) federalEstimateMissing = est.reason;
-    else { federal = est.perPaycheck; federalProvenance = "estimate"; }
+    else { federalNormal = est.perPaycheck; federalProvenance = "estimate"; }
   }
+  // Step 4(c) is added once, whichever way the normal amount was set (an intentional $0 included).
+  const federalAdditional = isW2 ? cents(pos(source.step4cExtra)) : 0;
+  const federal = cents(federalNormal + federalAdditional);
   const fixedAmount = (a?: SetupAmount) => (isW2 && a && a.mode !== "auto" ? cents(pos(a.amount)) : null);
   const fixedSs = fixedAmount(f.socialSecurity);
   const fixedMedicare = fixedAmount(f.medicare);
@@ -775,7 +823,7 @@ export function resolveSetupPaycheck(
   return {
     gross,
     payDatesInYear: source.payFrequency === "single" || source.payFrequency === "irregular" ? null : fullYearPayDates(schedule, taxYear).length,
-    federal: cents(federal), federalProvenance, federalEstimateMissing,
+    federal, federalNormal: cents(federalNormal), federalAdditional, federalProvenance, federalEstimateMissing,
     state, socialSecurity, medicare, socialSecurityFixed: fixedSs != null, medicareFixed: fixedMedicare != null,
     retirement: ret.total, retirementKinds: ret.kinds, employerRetirement: pos(f.employerRetirement),
     healthcare: pos(f.healthcare), hsa: pos(f.hsa), preTaxTotal, postTax, pension, pensionPreTax, employerDb: isW2 ? pos(f.employerDb) : 0, federalTaxableWages, ficaWages, net, automaticFsa,

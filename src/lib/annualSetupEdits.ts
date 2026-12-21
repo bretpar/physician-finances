@@ -373,3 +373,17 @@ export function updateSetupOneTimeEvent(draft: AnnualSetupDraft, id: string, pat
 export function removeSetupOneTimeEvent(draft: AnnualSetupDraft, id: string): AnnualSetupDraft {
   return { ...draft, forecastIncome: { ...draft.forecastIncome, oneTimeEvents: (draft.forecastIncome.oneTimeEvents ?? []).filter((e) => e.id !== id) } };
 }
+
+/**
+ * Page 5 "Apply Recommendation": the recommended Form W-4 Step 4(c) becomes this employer's
+ * additional withholding on page 2. Normal withholding is left as entered. An employer that
+ * continued unchanged becomes a change from its effective date, so the saved schedule and
+ * recorded paychecks stay as they are. Nothing outside the draft changes.
+ */
+export function applySetupW4Recommendation(draft: AnnualSetupDraft, sourceKey: string, step4c: number): AnnualSetupDraft {
+  const target = draft.sources.find((s) => s.key === sourceKey);
+  if (!target || target.incomeType !== "w2" || !Number.isFinite(Number(step4c))) return draft;
+  const amount = Math.max(0, Math.round(Number(step4c) * 100) / 100);
+  const next = target.action === "unchanged" ? setSetupSourceAction(draft, sourceKey, "modify") : draft;
+  return updateSetupSource(next, sourceKey, { step4cExtra: amount });
+}
