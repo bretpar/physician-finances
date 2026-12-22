@@ -1070,11 +1070,11 @@ export function useTaxBreakdown(
         companyName: companyForRow(r.companyId, r.companyName)?.name || r.companyName || "Unassigned",
         amount: r.amount,
       })),
-      // Business-linked rows carry the full employee amount, as the estimate
-      // deducts it; payroll rows leave Roth out.
+      // Roth is never deducted, on paychecks or business payments, so every
+      // row leaves it out, as the estimate does.
       employeeByCompany: Array.from(companyAgg.values()).map((agg) => ({
         companyName: agg.name,
-        amount: FILING_TO_KIND(agg.filingType) === "business" ? agg.retirement : agg.retirement - agg.rothRetirement,
+        amount: agg.retirement - agg.rothRetirement,
       })),
       standaloneEmployeeByCompany: ((mode === "forecast" ? standaloneEmployeeRetirement?.forecast : standaloneEmployeeRetirement?.actual) ?? []).map((r) => ({
         companyName: companyForRow(r.companyId, r.companyName)?.name || r.companyName || "Unassigned",

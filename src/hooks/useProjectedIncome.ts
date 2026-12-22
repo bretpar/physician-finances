@@ -25,7 +25,7 @@ import { PLANNER_CLEANUP_INVALIDATION_KEYS } from "@/lib/plannerCleanup";
 import { getTodayLocalDateString } from "@/lib/localDate";
 import { excludeLinkedTransactionForIncomeEntry } from "@/lib/plaidTransactionExclusion";
 import { buildOccurrenceLedgerFields, deriveOtherPreTax, splitStreamTax, splitOverrideTax, plannerRecordNotes } from "@/lib/plannerOccurrenceLedger";
-import { occurrencePayrollDetail, postTaxTotal, retirementCashSplit, section125Detail, type PayrollDetail } from "@/lib/payrollDetail";
+import { occurrencePayrollDetail, postTaxTotal, retirementCashSplit, section125Detail, splitEmployeeDeferral, type PayrollDetail } from "@/lib/payrollDetail";
 
 /** Minimal interface for income entries used in matching — works with both IncomeEntry and PersonalIncomeEntry */
 export interface MatchableIncomeEntry {
@@ -2696,6 +2696,9 @@ export function getProjectedTotals(
     /** SE/business-only retirement (employee + employer) — the QBI-attributable slice. */
     retirement401kSe: 0,
     employerRetirementContribution: 0,
+    /** Employer contributions on active 1099 / K-1 occurrences: the forecast deduction. */
+    seEmployerRetirement: 0,
+    seEmployerRetirementByCompany: {} as Record<string, number>,
     preTaxDeductions: 0,
     section125Deductions: 0,
     healthInsuranceDeduction: 0,
@@ -2778,7 +2781,16 @@ export function getProjectedTotals(
       // QBI-attributable retirement: only self-employed/business plan money
       // (employee deferral + employer contribution on 1099 / K-1 streams).
       // W-2 elective deferrals must not reduce unrelated business QBI.
-      acc.retirement401kSe += p.retirement401k + (p.employerRetirementContribution || 0);
+      // Roth employee money is never deductible, so it never reduces QBI.
+      const seSplit = splitEmployeeDeferral(p.retirement401k, p.payrollDetail);
+      const seEmployer = Number(p.employerRetirementContribution || 0) || 0;
+      acc.retirement401kSe += seSplit.sharedTraditional + seSplit.gov457Traditional + seEmployer;
+      // Deductible self-employed employer money (never a W-2 employer match).
+      acc.seEmployerRetirement += seEmployer;
+      if (seEmployer > 0) {
+        const erKey = (stream as any)?.source_id || p.streamSourceId || `name::${String(stream?.company || p.label || "").trim().toLowerCase()}`;
+        acc.seEmployerRetirementByCompany[erKey] = (acc.seEmployerRetirementByCompany[erKey] || 0) + seEmployer;
+      }
       // Only SE (1099 / K-1 / Schedule C) streams contribute forecast expenses.
       // Paychecks count toward the assumption only while still "active" — past_due,
       // matched, suggested, skipped, and converted occurrences are excluded so

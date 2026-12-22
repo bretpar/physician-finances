@@ -879,13 +879,19 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     // above-the-line business retirement deductions for non-W-2 sources. W-2
     // employer contributions are already excluded from wages, so they are not
     // deducted a second time.
+    // Roth employee money is never deductible: the same classification
+    // paychecks use (unclassified amounts are traditional).
+    const deductibleEmployeeRetirement = (e: any) => {
+      const split = splitEmployeeDeferral(e.retirement_401k, readPayrollDetail(e.notes as string));
+      return split.sharedTraditional + split.gov457Traditional;
+    };
     const businessRetirement = linkedEntries.reduce((s, e) => {
       const filing = normalizeFilingType((e as any).income_type);
       const isW2Entry = filing === "w2" || filing === "scorp_w2";
       const employerRetirement = isW2Entry
         ? 0
         : Number((e as any).employer_retirement_contribution || 0);
-      return s + Number(e.retirement_401k || 0) + employerRetirement;
+      return s + deductibleEmployeeRetirement(e) + employerRetirement;
     }, 0);
     // QBI-attributable slice: self-employed/business plan money only. W-2
     // employee deferrals must not reduce unrelated business QBI.
@@ -893,7 +899,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       const filing = normalizeFilingType((e as any).income_type);
       const isW2Entry = filing === "w2" || filing === "scorp_w2";
       if (isW2Entry) return s;
-      return s + Number(e.retirement_401k || 0) + Number((e as any).employer_retirement_contribution || 0);
+      return s + deductibleEmployeeRetirement(e) + Number((e as any).employer_retirement_contribution || 0);
     }, 0);
     // Display only (Tax Breakdown): the self-employed employer part of
     // `businessRetirement` above, by company. Same rows, same rule.
@@ -1990,6 +1996,16 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         selfEmployedEmployerRetirementRows: [
           ...(canonicalBusiness.seEmployerRetirementRows ?? []),
           ...(standaloneRetirementRouting[incomeScope].selfEmployedEmployerRows ?? []),
+          // Scheduled employer money inside projectedRetirement above.
+          ...(incomeScope === "actualPlusPlanned"
+            ? Object.entries(((projTotals as any).seEmployerRetirementByCompany || {}) as Record<string, number>)
+                .filter(([, amount]) => Number(amount) > 0)
+                .map(([key, amount]) => {
+                  const byName = key.startsWith("name::");
+                  const company = byName ? uniqueCompanyByName(companies, key.slice("name::".length)) : companyById.get(key);
+                  return { companyId: company?.id ?? (byName ? null : key), companyName: String(company?.name ?? (byName ? key.slice("name::".length) : "")), amount: Number(amount) };
+                })
+            : []),
         ],
         // Display only: employee money recorded outside paychecks, by company,
         // before any annual-limit excess is taken off.
@@ -2071,7 +2087,11 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         projectedFederalWithheld: projTotals.federalWithheld + savedW2Addon.futureFederalWithheld + provisionalFederalWithheld,
         projectedStateWithheld: projTotals.stateWithheld + provisionalStateWithheld,
         projectedPreTax: projTotals.preTaxDeductions,
-        projectedRetirement: Math.max(0, projTotals.retirement401k - plannedRothTotal - employeeDeferralExclusion.plannedExcess - governmental457Exclusion.plannedExcess),
+        // Scheduled self-employed employer money (1099 / K-1 only, never a W-2
+        // match) is deductible once; it is not an employee deferral, so the
+        // employee-limit excess never reduces it.
+        projectedRetirement: Math.max(0, projTotals.retirement401k - plannedRothTotal - employeeDeferralExclusion.plannedExcess - governmental457Exclusion.plannedExcess)
+          + (incomeScope === "actualPlusPlanned" ? Number((projTotals as any).seEmployerRetirement || 0) : 0),
         projectedSeRetirement: (projTotals as any).retirement401kSe ?? 0,
         projectedHealthInsuranceDeduction: projTotals.healthInsuranceDeduction,
         filingStatus: rates.filingStatus as FilingStatus,
