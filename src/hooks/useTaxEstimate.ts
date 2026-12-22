@@ -1767,7 +1767,9 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         payrollRow.actualWages! += c.ficaWages;
         payrollRow.actualSocialSecurityWithheld! += c.socialSecurityWithheld;
       }
-      for (const p of projectedPaychecks) {
+      // Planned paychecks belong to the full-year reconciliation only: the
+      // recorded one carries recorded wages and withholding, nothing scheduled.
+      for (const p of incomeScope === "actualPlusPlanned" ? projectedPaychecks : []) {
         if (p.matchStatus !== "active") continue;
         const stream = streamById.get(p.streamId);
         // S-corporation owner wages are W-2 wages of that corporation.

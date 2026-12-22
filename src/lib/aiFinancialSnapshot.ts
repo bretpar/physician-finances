@@ -29,9 +29,11 @@ import { buildReportCompanyResolver } from "@/lib/reportsCompany";
 import { classifyPersonalIncome } from "@/lib/incomeClassification";
 import { normalizeFilingType } from "@/lib/filingTypes";
 import { buildIncomeClassifier } from "@/lib/incomeTransactionClassification";
+import { splitEmployeeDeferral } from "@/lib/payrollDetail";
+import { employerRetirementReducesByStream, getMonthlyPlannerBreakdown, getProjectedTotals, type ProjectedIncomeStream, type ProjectedPaycheck } from "@/hooks/useProjectedIncome";
 
 export const AI_SNAPSHOT_SCHEMA_NAME = "paycheckmd.financial_snapshot";
-export const AI_SNAPSHOT_SCHEMA_VERSION = "1.1.0";
+export const AI_SNAPSHOT_SCHEMA_VERSION = "1.2.0";
 
 export type SnapshotTaxpayer = "taxpayer" | "spouse" | "not_recorded";
 type Num = number | null;
@@ -78,6 +80,8 @@ export interface AiFinancialSnapshotArgs {
   payrollForecast: AnnualPayrollTaxReconciliation | null;
   employerIncome?: { recorded: SnapshotEmployerIncome[] | null; forecast: SnapshotEmployerIncome[] | null };
   employeeDeferrals?: { actual: EmployeeDeferralExclusion; forecast: EmployeeDeferralExclusion } | null;
+  /** `buildSnapshotPlanner(...)`; null/absent = Planner outputs not available. */
+  planner?: SnapshotPlanner | null;
   dateOfBirth?: string | null;
   /** Saved company id → who the company belongs to, as of the tax year. */
   companyRoles: ReadonlyMap<string, "primary" | "spouse" | null | undefined>;
@@ -127,6 +131,90 @@ export function buildSnapshotEmployerIncome(selection: CanonicalRecordSelection 
     add({ source_id: p.streamSourceId, company: p.label }, p.grossAmount);
   }
   return [...rows.values()].map((r) => ({ ...r, wages: r2(r.wages) }));
+}
+
+type PNum = number | null;
+/** One active scheduled Planner payment. `employerKey`/`companyId` are internal identities and never written to the JSON. */
+export interface SnapshotPlannerPayment {
+  date: string; kind: "paycheck" | "bonus"; incomeType: string; w2: boolean;
+  employerKey: string; companyId: string | null; taxpayer: "primary" | "spouse";
+  frequency: string | null; customIntervalDays: number | null;
+  gross: number; takeHome: number;
+  federal: number; state: number; socialSecurity: PNum; medicare: PNum; additionalMedicare: PNum;
+  employeeRetirement: number; employeeTraditional: number; employeeRoth: number;
+  employerRetirement: PNum; employerEstimated: boolean;
+  fundingEmployee: string | null; fundingEmployer: string | null; employerReducesTakeHome: boolean | null;
+  pension: PNum; pensionPreTax: boolean | null; employerPension: PNum;
+  hsa: number; healthcare: number; federalPreTax: number; section125: number; afterTax: PNum; taxReserve: PNum;
+}
+export interface SnapshotPlanner {
+  payments: SnapshotPlannerPayment[];
+  /** Occurrences left out, by Planner status (and repeated occurrences). */
+  excluded: Record<string, number>;
+  monthly: Array<{ month: string; gross: number; payments: number }>;
+  annual: ReturnType<typeof getProjectedTotals>;
+}
+
+/**
+ * Active scheduled Planner payments of the estimate's own full-year selection
+ * (the occurrences the forecast counts). Converted, matched, skipped and
+ * awaiting-record occurrences are left out, and a repeated occurrence is read once.
+ * Every amount is the occurrence's own or `getProjectedTotals` of it.
+ */
+export function buildSnapshotPlanner(selection: Pick<CanonicalRecordSelection, "projectedPaychecks"> | null | undefined,
+  streams: ReadonlyArray<ProjectedIncomeStream> | null | undefined, companies: readonly Record<string, any>[], taxYear: number): SnapshotPlanner | null {
+  if (!selection || !streams) return null;
+  const resolver = buildReportCompanyResolver(companies);
+  const streamList = streams as ProjectedIncomeStream[];
+  const streamById = new Map(streamList.map((s) => [s.id, s] as const));
+  const reduces = employerRetirementReducesByStream(streamList, companies as any);
+  const excluded: Record<string, number> = {};
+  const seen = new Set<string>();
+  const active: ProjectedPaycheck[] = [];
+  for (const p of selection.projectedPaychecks as ProjectedPaycheck[]) {
+    const reason = p.matchStatus !== "active" ? p.matchStatus : null;
+    const id = `${p.streamId}|${p.bonusEventId ?? ""}|${p.type}|${p.date}`;
+    if (reason || seen.has(id)) { const k = reason ?? "duplicate"; excluded[k] = (excluded[k] ?? 0) + 1; continue; }
+    seen.add(id);
+    active.push(p);
+  }
+  const num = (v: unknown): PNum => (typeof v === "number" && Number.isFinite(v) ? r2(v) : null);
+  const payments = active.map((p): SnapshotPlannerPayment => {
+    const stream = streamById.get(p.streamId);
+    const filing = normalizeFilingType(stream?.company_type ?? p.streamCompanyType);
+    const sourceId = stream?.source_id ?? p.streamSourceId ?? null;
+    const company = resolver.companyOf({ source_id: sourceId, company: stream?.company ?? p.label });
+    const taxpayer = company?.employeeRole === "spouse" ? "spouse" : "primary";
+    // Same identity as the employer income rows above.
+    const base = String(company?.name || stream?.company || p.label || sourceId || "unknown").trim().toLowerCase();
+    const totals = getProjectedTotals([p], streamList, companies as any);
+    const split = splitEmployeeDeferral(p.retirement401k, p.payrollDetail);
+    const fund = p.payrollDetail?.fund;
+    const hasEmployer = Number(p.employerRetirementContribution) > 0;
+    return {
+      date: p.date, kind: p.type, incomeType: filing, w2: filing === "w2" || filing === "scorp_w2",
+      employerKey: taxpayer === "spouse" ? `${base}::spouse` : base, companyId: company?.id != null ? String(company.id) : sourceId ? String(sourceId) : null, taxpayer,
+      frequency: p.type === "bonus" ? "one_time" : stream?.pay_frequency ?? null,
+      customIntervalDays: p.type === "bonus" ? null : stream?.custom_interval_days ?? null,
+      gross: r2(p.grossAmount), takeHome: r2(Math.max(0, p.netAmount ?? 0)),
+      federal: r2(totals.federalWithheld), state: r2(totals.stateWithheld),
+      socialSecurity: num(p.ssWithholding), medicare: num(p.medicareWithholding), additionalMedicare: num(p.payrollTax?.additionalMedicare),
+      employeeRetirement: r2(p.retirement401k), employeeTraditional: r2(split.sharedTraditional + split.gov457Traditional), employeeRoth: r2(split.sharedRoth + split.gov457Roth),
+      employerRetirement: num(p.employerRetirementContribution), employerEstimated: !!p.employerMatchEstimated,
+      fundingEmployee: fund?.ee ?? null, fundingEmployer: fund?.er ?? null,
+      employerReducesTakeHome: !hasEmployer ? null : fund?.er ? fund.er !== "addition" : stream ? !!reduces[stream.id] : null,
+      pension: num(p.payrollDetail?.pension), pensionPreTax: p.payrollDetail?.pension != null ? !!p.payrollDetail.pensionPretax : null, employerPension: num(p.payrollDetail?.employerDb),
+      hsa: r2(p.hsaContribution || 0), healthcare: r2(p.healthcareDeduction || 0),
+      federalPreTax: r2(totals.preTaxDeductions), section125: r2(totals.section125Deductions), afterTax: num(p.payrollDetail?.postTax), taxReserve: num(p.additionalTaxReserve),
+    };
+  }).sort((a, b) => a.date.localeCompare(b.date));
+  const count = new Map<number, number>();
+  for (const p of active) { const m = Number(p.date.slice(5, 7)) - 1; count.set(m, (count.get(m) ?? 0) + 1); }
+  return {
+    payments, excluded,
+    monthly: getMonthlyPlannerBreakdown(active, taxYear).map((m) => ({ month: `${taxYear}-${String(m.month + 1).padStart(2, "0")}`, gross: r2(m.plannedIncome), payments: count.get(m.month) ?? 0 })),
+    annual: getProjectedTotals(active, streamList, companies as any),
+  };
 }
 
 /** Whether the snapshot may be exported. Mirrors the Reports readiness rule; never exports a half-loaded or failed calculation. */
@@ -324,8 +412,9 @@ export function buildAiFinancialSnapshot(args: AiFinancialSnapshotArgs) {
     const incomeRows = args.employerIncome?.[key];
     const incomeByKey = new Map((incomeRows ?? []).map((r) => [r.key, r]));
     const payrollByKey = new Map(rec.employers.map((e) => [e.key, e]));
-    const mixedRecordedPayroll = key === "recorded" && rec.paychecks.length > 0;
-    if (mixedRecordedPayroll) incomplete.push({ path: "employers.recorded", reason: "canonical_payroll_reconciliation_includes_planned_paychecks_recorded_only_fica_and_medicare_unavailable" });
+    // The reconciliation prices Medicare on scheduled paychecks only; recorded
+    // Medicare is not reported per employer, so it is unavailable, never $0.
+    const recordedOnly = key === "recorded";
     const keys = new Set([...payrollByKey.keys(), ...incomeByKey.keys()]);
     const estimateWages = (key === "recorded" ? args.actualEstimate : args.forecastEstimate)?.w2Income;
     const gross = incomeRows ? r2(incomeRows.reduce((sum, e) => sum + e.wages, 0)) : null;
@@ -333,17 +422,18 @@ export function buildAiFinancialSnapshot(args: AiFinancialSnapshotArgs) {
     if (difference) incomplete.push({ path: `employers.${key}.reconciliation`, reason: "engine_w2_income_not_fully_attributed_to_selected_employer_records" });
     return {
       basis: key === "recorded" ? "canonical_selected_recorded_income" : "canonical_selected_income_plus_active_planner_occurrences",
-      wage_definitions: { wages: "gross_w2_income_before_payroll_deductions", fica_wages: "gross_less_section_125_not_federal_taxable_wages" },
+      wage_definitions: { wages: "gross_w2_income_before_payroll_deductions", fica_wages: "gross_less_section_125_not_federal_taxable_wages",
+        medicare_withheld: key === "recorded" ? "not_reported_per_employer_for_recorded_paychecks" : "expected_on_scheduled_paychecks_only" },
       reconciliation: { employer_gross_wages: gross, engine_w2_income: val(`employers.${key}.reconciliation.engine_w2_income`, estimateWages), unattributed_engine_w2_income: difference },
       employers: [...keys].map((k) => {
         const e = payrollByKey.get(k), income = incomeByKey.get(k);
         return {
         id: idOf(k), taxpayer: person(income?.taxpayer ?? e?.taxpayer),
         wages: val(`employers.${key}.${idOf(k)}.wages`, income?.wages, "canonical_employer_income_not_available"),
-        fica_wages: val(`employers.${key}.${idOf(k)}.fica_wages`, mixedRecordedPayroll ? null : e?.wages, "recorded_only_payroll_wages_not_available"),
+        fica_wages: val(`employers.${key}.${idOf(k)}.fica_wages`, e?.wages, "payroll_reconciliation_has_no_row_for_employer"),
         social_security_wages: val(`employers.${key}.${idOf(k)}.social_security_wages`, key === "recorded" ? e?.actualSocialSecurityWages : e?.socialSecurityWages), social_security_withheld: val(`employers.${key}.${idOf(k)}.social_security_withheld`, key === "recorded" ? e?.actualSocialSecurityWithheld : e?.socialSecurityWithheld),
         social_security_over_withheld_at_employer: val(`employers.${key}.${idOf(k)}.social_security_over_withheld_at_employer`, e?.socialSecurityOverWithheld),
-        medicare_withheld: val(`employers.${key}.${idOf(k)}.medicare_withheld`, mixedRecordedPayroll ? null : e?.medicareWithheld, "recorded_only_medicare_not_available"), additional_medicare_withheld: val(`employers.${key}.${idOf(k)}.additional_medicare_withheld`, mixedRecordedPayroll ? null : e?.additionalMedicareWithheld, "recorded_only_medicare_not_available"),
+        medicare_withheld: val(`employers.${key}.${idOf(k)}.medicare_withheld`, recordedOnly ? null : e?.medicareWithheld, "recorded_medicare_not_reported_per_employer"), additional_medicare_withheld: val(`employers.${key}.${idOf(k)}.additional_medicare_withheld`, recordedOnly ? null : e?.additionalMedicareWithheld, "recorded_medicare_not_reported_per_employer"),
       }; }),
       taxpayers: rec.taxpayers.map((p) => ({
         taxpayer: person(p.taxpayer), employer_count: p.employerCount,
@@ -359,6 +449,60 @@ export function buildAiFinancialSnapshot(args: AiFinancialSnapshotArgs) {
     not_available_per_employer: ["federal_withholding", "state_withholding"],
   };
   incomplete.push({ path: "employers", reason: "federal_and_state_withholding_are_household_totals_not_split_by_employer" });
+
+  // ── Income Planner: active scheduled payments (the forecast's own occurrences) ──
+  const pl = args.planner;
+  if (!pl) unavailable.push({ path: "income_planner", reason: "planner_outputs_not_available" });
+  const businessIds = new Map<string, string>(d.worksheets.map((w, n) => [String(w.companyId), `business_${n + 1}`]));
+  let plannedOnly = 0;
+  const businessIdOf = (key: string) => {
+    if (!businessIds.has(key)) businessIds.set(key, `planned_business_${++plannedOnly}`);
+    return businessIds.get(key)!;
+  };
+  const plannerPayments = (pl?.payments ?? []).map((p) => ({
+    date: p.date,
+    payment_kind: p.kind,
+    company_id: p.w2 ? idOf(p.employerKey) : businessIdOf(p.companyId ?? p.employerKey),
+    income_type: p.incomeType,
+    taxpayer: p.w2 ? person(p.taxpayer) : person(p.companyId ? args.companyRoles.get(p.companyId) : null),
+    frequency: p.frequency, custom_interval_days: p.customIntervalDays,
+    gross: p.gross, take_home: p.takeHome,
+    withholding: { federal_income_tax: p.federal, state: p.state, social_security: p.socialSecurity, medicare: p.medicare, additional_medicare_included_in_medicare: p.additionalMedicare },
+    retirement: {
+      employee: p.employeeRetirement, employee_traditional: p.employeeTraditional, employee_roth: p.employeeRoth,
+      employer: p.employerRetirement, employer_is_formula_estimate: p.employerEstimated,
+      funding: { employee: p.fundingEmployee, employer: p.fundingEmployer, employer_reduces_take_home: p.employerReducesTakeHome },
+    },
+    mandatory_pension: { employee: p.pension, pre_tax: p.pensionPreTax, employer_funding: p.employerPension },
+    hsa: p.hsa, healthcare: p.healthcare,
+    other_deductions: { federal_pre_tax_total: p.federalPreTax, section_125_part: p.section125, after_tax: p.afterTax },
+    tax_reserve: p.taxReserve,
+  }));
+  if (pl && pl.payments.some((p) => p.w2 && (p.socialSecurity == null || p.medicare == null)))
+    incomplete.push({ path: "income_planner.payments.withholding", reason: "social_security_or_medicare_not_set_on_some_scheduled_w2_payments" });
+  const pa = pl?.annual;
+  const income_planner = {
+    status: pl ? "available" as const : "unavailable" as const,
+    basis: "active_scheduled_planner_payments_counted_by_the_forecast",
+    definitions: {
+      take_home: "expected_bank_deposit",
+      null_amount: "not_set_on_this_payment_not_zero",
+      funding_null: "no_method_saved_employee_defaults_to_payroll_deduction_employer_follows_company_setting",
+      federal_pre_tax_total: "pre_tax_amounts_the_forecast_removes_from_federal_wages_other_than_retirement_includes_w2_payroll_hsa_and_pre_tax_premiums",
+      mandatory_pension: "outside_elective_retirement_and_its_limits_pre_tax_part_is_inside_federal_pre_tax_total",
+      company_id: "employer_ids_match_employers_section_business_ids_match_business_recorded_planned_business_ids_have_no_recorded_activity",
+    },
+    excluded_occurrences: pl ? { converted: 0, matched: 0, suggested: 0, skipped: 0, past_due: 0, duplicate: 0, ...pl.excluded } : null,
+    payments: pl ? plannerPayments : null,
+    monthly_totals: pl ? pl.monthly : null,
+    annual_totals: pa ? {
+      payment_count: pa.count, gross: r2(pa.grossIncome), w2_gross: r2(pa.w2Income), self_employment_gross: r2(pa.seIncome), other_gross: r2(pa.otherIncome),
+      take_home: r2(pa.netIncome), federal_income_tax_withheld: r2(pa.federalWithheld), state_withheld: r2(pa.stateWithheld),
+      employee_retirement: r2(pa.retirement401k), employer_retirement: r2(pa.employerRetirementContribution), hsa: r2(pa.hsaContribution),
+      federal_pre_tax_total: r2(pa.preTaxDeductions), section_125_part: r2(pa.section125Deductions),
+      self_employed_health_insurance: r2(pa.healthInsuranceDeduction), forecast_business_expenses: r2(pa.forecastBusinessExpenses),
+    } : null,
+  };
 
   // ── Retirement ──
   const ret = args.retirement;
@@ -449,6 +593,7 @@ export function buildAiFinancialSnapshot(args: AiFinancialSnapshotArgs) {
     income_recorded,
     business_recorded,
     employers,
+    income_planner,
     retirement,
     deductions_recorded,
     recommendations,

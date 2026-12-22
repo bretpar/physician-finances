@@ -11,8 +11,9 @@ import { computeEmployeeDeferralExclusion, employeeDeferralExclusionLimits } fro
 import { computeRetirementOpportunity } from "@/lib/retirementOpportunityEngine";
 import { buildReportsTaxSummary, buildRecordedEstimatedPayments } from "@/lib/reportsDataset";
 import { summarizeTaxReserves } from "@/lib/taxReserves";
+import { getProjectedTotals } from "@/hooks/useProjectedIncome";
 import {
-  AI_SNAPSHOT_SCHEMA_NAME, AI_SNAPSHOT_SCHEMA_VERSION, aiSnapshotBlockReason, aiSnapshotFilename, buildAiFinancialSnapshot, buildSnapshotEmployerIncome,
+  AI_SNAPSHOT_SCHEMA_NAME, AI_SNAPSHOT_SCHEMA_VERSION, aiSnapshotBlockReason, aiSnapshotFilename, buildAiFinancialSnapshot, buildSnapshotEmployerIncome, buildSnapshotPlanner,
   type AiFinancialSnapshotArgs,
 } from "@/lib/aiFinancialSnapshot";
 
@@ -226,11 +227,15 @@ describe("export mapping corrections — representative household", () => {
     expect(s.employers.recorded!.reconciliation.unattributed_engine_w2_income).toBe(actual.w2Income);
     expect(s.data_quality.incomplete).toContainEqual({ path: "employers.recorded.reconciliation", reason: "engine_w2_income_not_fully_attributed_to_selected_employer_records" });
   });
-  it("does not mislabel planned payroll reconciliation amounts as recorded FICA or Medicare", () => {
-    const s = buildAiFinancialSnapshot(args({ payrollActual: payrollForecast }));
-    expect(s.employers.recorded!.employers[0].fica_wages).toBeNull();
-    expect(s.employers.recorded!.employers[0].medicare_withheld).toBeNull();
-    expect(s.data_quality.incomplete.some((i) => i.reason.includes("includes_planned_paychecks"))).toBe(true);
+  it("recorded payroll: FICA wages are the recorded wages; per-employer Medicare stays unavailable, never $0", () => {
+    const s = buildAiFinancialSnapshot(args());
+    const rows = s.employers.recorded!.employers;
+    expect(rows.map((e) => e.fica_wages)).toEqual([150_000, 120_000, 90_000]);
+    expect(rows.every((e) => e.medicare_withheld === null && e.additional_medicare_withheld === null)).toBe(true);
+    expect(s.data_quality.unavailable.some((i) => i.reason === "recorded_medicare_not_reported_per_employer")).toBe(true);
+    expect(s.data_quality.incomplete.some((i) => i.reason.includes("includes_planned_paychecks"))).toBe(false);
+    // The scheduled $7,500 paycheck is in the forecast only.
+    expect(s.employers.forecast!.employers[2].fica_wages).toBe(97_500);
   });
   it("business W-2 uses its selected gross transaction, never the enrichment mirror", () => {
     const business = { ...selection, personalEntries: [], projectedPaychecks: [],
@@ -293,4 +298,91 @@ describe("export is blocked until the calculations have settled", () => {
   });
   it("blocks after a failed load", () => expect(aiSnapshotBlockReason({ ...ok, readiness: "failed" })).toMatch(/failed/));
   it("blocks a single-company view", () => expect(aiSnapshotBlockReason({ ...ok, companyFilter: "Some Company" })).toMatch(/All Companies/));
+});
+
+describe("Export for AI Analysis — income_planner", () => {
+  const companies = [
+    { id: CLINIC_A, name: "Harborview Clinic", companyType: "w2", employeeRole: "primary" },
+    { id: SCHOOL, name: "Lakeside Schools", companyType: "w2", employeeRole: "spouse" },
+    { id: LOCUMS, name: "Parker Locums LLC", companyType: "1099_schedule_c", employeeRole: "primary" },
+    { id: "k1-co", name: "Evergreen Surgical Partners", companyType: "k1_partnership", employeeRole: "primary" },
+  ];
+  const stream = (id: string, source_id: string, company: string, company_type: string, pay_frequency: string) =>
+    ({ id, source_id, company, company_type, pay_frequency, custom_interval_days: null, state_withholding: 0, forecast_expense_per_period: 0 }) as any;
+  const streams = [
+    stream("s-clinic", CLINIC_A, "Harborview Clinic", "w2", "biweekly"), stream("s-school", SCHOOL, "Lakeside Schools", "w2", "monthly"),
+    stream("s-locums", LOCUMS, "Parker Locums LLC", "1099_schedule_c", "monthly"), stream("s-k1", "k1-co", "Evergreen Surgical Partners", "k1_partnership", "quarterly"),
+  ];
+  const clinic = {
+    date: "2026-12-24", type: "paycheck", label: "Harborview Clinic", streamId: "s-clinic", streamSourceId: CLINIC_A, streamCompanyType: "w2", matchStatus: "active",
+    grossAmount: 10_000, taxesWithheld: 1_800, federalWithholding: 1_500, stateWithholding: 300, ssWithholding: 620, medicareWithholding: 145, hasDetailedBreakdown: true,
+    retirement401k: 1_000, employerRetirementContribution: 400, preTaxDeductions: 950, healthcareDeduction: 200, hsaContribution: 150, netAmount: 5_685,
+    payrollDetail: { ret: { roth_401k: 400 }, pension: 440, postTax: 25, fund: { er: "addition" } },
+  };
+  const paychecks = [
+    clinic,
+    { ...clinic }, // the same occurrence twice
+    { ...clinic, date: "2026-12-10", matchStatus: "converted" },
+    { ...clinic, date: "2026-11-26", matchStatus: "skipped" },
+    { date: "2026-12-31", type: "paycheck", label: "Lakeside Schools", streamId: "s-school", streamSourceId: SCHOOL, streamCompanyType: "w2", matchStatus: "active",
+      grossAmount: 7_500, taxesWithheld: 0, federalWithholding: 0, stateWithholding: 0, ssWithholding: 465, medicareWithholding: 108.75, hasDetailedBreakdown: true,
+      retirement401k: 500, preTaxDeductions: 600, healthcareDeduction: 0, hsaContribution: 0, netAmount: 5_826.25, payrollDetail: { pension: 600, pensionPretax: true } },
+    { date: "2026-12-28", type: "paycheck", label: "Parker Locums LLC", streamId: "s-locums", streamSourceId: LOCUMS, streamCompanyType: "1099_schedule_c", matchStatus: "active",
+      grossAmount: 8_000, taxesWithheld: 0, retirement401k: 0, employerRetirementContribution: 1_000, preTaxDeductions: 0, healthcareDeduction: 0, hsaContribution: 0,
+      additionalTaxReserve: 2_400, netAmount: 8_000, payrollDetail: { fund: { er: "after" } } },
+    { date: "2026-12-30", type: "paycheck", label: "Evergreen Surgical Partners", streamId: "s-k1", streamSourceId: "k1-co", streamCompanyType: "k1_partnership", matchStatus: "active",
+      grossAmount: 6_000, taxesWithheld: 0, retirement401k: 0, preTaxDeductions: 0, healthcareDeduction: 0, hsaContribution: 0, netAmount: 6_000 },
+  ] as any[];
+  const planner = buildSnapshotPlanner({ projectedPaychecks: paychecks }, streams, companies, 2026)!;
+  const employerIncome = { recorded: [{ key: "harborview clinic", taxpayer: "primary" as const, wages: 150_000 }], forecast: [{ key: "harborview clinic", taxpayer: "primary" as const, wages: 160_000 }] };
+  const s = buildAiFinancialSnapshot(args({ planner, employerIncome, companyRoles: new Map([[LOCUMS, "primary"], ["k1-co", "primary"]]) }));
+  const p = s.income_planner;
+
+  it("lists each active scheduled payment once; converted, skipped and repeated occurrences are left out", () => {
+    expect(p.status).toBe("available");
+    expect(p.payments!.map((x) => [x.date, x.income_type, x.frequency])).toEqual([
+      ["2026-12-24", "w2", "biweekly"], ["2026-12-28", "1099_schedule_c", "monthly"], ["2026-12-30", "k1_partnership", "quarterly"], ["2026-12-31", "w2", "monthly"],
+    ]);
+    expect(p.excluded_occurrences).toMatchObject({ converted: 1, skipped: 1, duplicate: 1 });
+  });
+  it("carries the Planner's own amounts for a W-2 paycheck", () => {
+    expect(p.payments![0]).toMatchObject({
+      gross: 10_000, take_home: 5_685, taxpayer: "taxpayer",
+      withholding: { federal_income_tax: 1_500, state: 300, social_security: 620, medicare: 145, additional_medicare_included_in_medicare: null },
+      retirement: { employee: 1_000, employee_traditional: 600, employee_roth: 400, employer: 400, funding: { employee: null, employer: "addition", employer_reduces_take_home: false } },
+      mandatory_pension: { employee: 440, pre_tax: false, employer_funding: null },
+      hsa: 150, healthcare: 200, other_deductions: { after_tax: 25 }, tax_reserve: null,
+    });
+    expect(p.payments![3]).toMatchObject({ taxpayer: "spouse", mandatory_pension: { employee: 600, pre_tax: true }, retirement: { employer: null } });
+  });
+  it("1099 and K-1 payments: reserve and funding method kept, payroll taxes unavailable rather than $0", () => {
+    expect(p.payments![1]).toMatchObject({ gross: 8_000, take_home: 8_000, tax_reserve: 2_400, withholding: { social_security: null, medicare: null },
+      retirement: { employee: 0, employer: 1_000, funding: { employer: "after", employer_reduces_take_home: true } } });
+    expect(p.payments![2]).toMatchObject({ gross: 6_000, tax_reserve: null, retirement: { employer: null } });
+  });
+  it("identifiers match the employers and business sections and no name is written", () => {
+    expect(p.payments![0].company_id).toBe(s.employers.forecast!.employers.find((e) => e.wages === 160_000)!.id);
+    expect(p.payments![1].company_id).toBe(s.business_recorded.by_business[0].id);
+    expect(p.payments![2].company_id).toBe("planned_business_1");
+    expect(p.payments![3].company_id).not.toBe(p.payments![0].company_id);
+    const json = JSON.stringify(s);
+    for (const name of ["Harborview", "Lakeside", "Locums", "Evergreen", CLINIC_A, "s-clinic", "k1-co"]) expect(json).not.toContain(name);
+  });
+  it("monthly and annual totals equal the Planner's projected totals", () => {
+    const active = [paychecks[0], ...paychecks.slice(4)];
+    const totals = getProjectedTotals(active, streams, companies as any);
+    expect(p.annual_totals).toMatchObject({ payment_count: 4, gross: 31_500, w2_gross: 17_500, self_employment_gross: 14_000,
+      take_home: r2(totals.netIncome), federal_income_tax_withheld: 1_500, state_withheld: 300, employee_retirement: 1_500, employer_retirement: 1_400, hsa: 150 });
+    expect(r2(p.payments!.reduce((sum, x) => sum + x.gross, 0))).toBe(p.annual_totals!.gross);
+    expect(r2(p.payments!.reduce((sum, x) => sum + x.take_home, 0))).toBe(p.annual_totals!.take_home);
+    expect(p.monthly_totals!.find((m) => m.month === "2026-12")).toEqual({ month: "2026-12", gross: 31_500, payments: 4 });
+    expect(p.monthly_totals!.filter((m) => m.gross !== 0)).toHaveLength(1);
+  });
+  it("is marked unavailable, not empty, when the Planner outputs are missing", () => {
+    const none = buildAiFinancialSnapshot(args());
+    expect(none.income_planner).toMatchObject({ status: "unavailable", payments: null, monthly_totals: null, annual_totals: null });
+    expect(none.data_quality.unavailable).toContainEqual({ path: "income_planner", reason: "planner_outputs_not_available" });
+    expect(buildSnapshotPlanner(null, streams, companies, 2026)).toBeNull();
+    expect(buildSnapshotPlanner({ projectedPaychecks: [] }, undefined, companies, 2026)).toBeNull();
+  });
 });

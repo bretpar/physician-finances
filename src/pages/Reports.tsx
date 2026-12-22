@@ -28,6 +28,7 @@ import { useHsaContributions } from "@/hooks/useHsaContributions";
 import { computeHsaContributionSummary } from "@/lib/hsaComputation";
 import { useHomeOfficeDeductions } from "@/hooks/useHomeOfficeDeductions";
 import { useTaxEstimate, sumOwnerHealthcareDeduction } from "@/hooks/useTaxEstimate";
+import { useProjectedStreams } from "@/hooks/useProjectedIncome";
 import { useTaxSettings } from "@/hooks/useTaxSettings";
 import { useQuarterRecommendationInput } from "@/hooks/useQuarterRecommendationInput";
 import { buildQuarterRecommendation } from "@/lib/quarterRecommendation";
@@ -52,7 +53,7 @@ import { exportTaxPrepPdf, pct, FILING_STATUS_LABEL, type TransactionRow } from 
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { escapeCsvCell } from "@/lib/csv";
 import { useAccountRole } from "@/hooks/useAccountRole";
-import { aiSnapshotBlockReason, aiSnapshotFilename, buildAiFinancialSnapshot, buildSnapshotEmployerIncome } from "@/lib/aiFinancialSnapshot";
+import { aiSnapshotBlockReason, aiSnapshotFilename, buildAiFinancialSnapshot, buildSnapshotEmployerIncome, buildSnapshotPlanner } from "@/lib/aiFinancialSnapshot";
 
 const fmt = (n: number) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(n);
@@ -580,6 +581,7 @@ export default function Reports() {
   // ──── Developer-only: Export for AI Analysis ────
   // Arranges the settled figures above into one anonymized, versioned JSON file.
   const { isDeveloper } = useAccountRole();
+  const { data: plannerStreams } = useProjectedStreams();
   const aiExportBlocked = aiSnapshotBlockReason({ isDeveloper, readiness: taxReadiness.status, refreshing: taxReadiness.refreshing, companyFilter: taxCompany });
   function exportAiSnapshot() {
     if (aiExportBlocked) return;
@@ -611,6 +613,7 @@ export default function Reports() {
         forecast: buildSnapshotEmployerIncome(recordSelection?.actualPlusPlanned, reconciledYtdSummariesForecast, companies, taxYearContext.position !== "past"),
       },
       employeeDeferrals: employeeDeferralExclusion,
+      planner: buildSnapshotPlanner(recordSelection?.actualPlusPlanned, plannerStreams, companies, taxYearNum),
       dateOfBirth: taxSettings?.dateOfBirth,
       companyRoles: new Map((companies as any[]).map((c) => [String(c.id), c.employeeRole])),
     });
