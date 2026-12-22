@@ -51,6 +51,8 @@ import TaxDataUnavailable from "@/components/tax/TaxDataUnavailable";
 import { exportTaxPrepPdf, pct, FILING_STATUS_LABEL, type TransactionRow } from "@/lib/taxPrepPdf";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { escapeCsvCell } from "@/lib/csv";
+import { useAccountRole } from "@/hooks/useAccountRole";
+import { aiSnapshotBlockReason, aiSnapshotFilename, buildAiFinancialSnapshot } from "@/lib/aiFinancialSnapshot";
 
 const fmt = (n: number) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(n);
@@ -136,7 +138,7 @@ export default function Reports() {
   const hoQ = useHomeOfficeDeductions(taxYearNum);
   const { data: homeOfficeDeductions = [] } = hoQ;
   // Recorded-actuals estimate for the SELECTED year, from that year's rules.
-  const { actualEstimate: yearActualEstimate, isLoading: taxEstimateLoading, taxYearContext, reconciledYtdSummaries, ytdMirrorAmounts, uncountedRetirementRecords, inputsFailed: estimateInputsFailed, retryInputs: retryEstimateInputs } = useTaxEstimate({ taxYear: taxYearNum });
+  const { actualEstimate: yearActualEstimate, currentPaceEstimate, forecastEstimate, payrollTaxReconciliation, payrollTaxReconciliationActual, isLoading: taxEstimateLoading, taxYearContext, reconciledYtdSummaries, ytdMirrorAmounts, uncountedRetirementRecords, inputsFailed: estimateInputsFailed, retryInputs: retryEstimateInputs } = useTaxEstimate({ taxYear: taxYearNum });
   // No estimate is shown for a year whose federal rules are not in the app.
   const actualEstimate = taxYearContext.rulesSupported ? yearActualEstimate : null;
   const settingsQ = useTaxSettings();
@@ -343,6 +345,9 @@ export default function Reports() {
   // Dec 31 income cutoff and must still be counted once, in that year.
   const recordedPayments = useMemo(() => buildRecordedEstimatedPayments(taxPayments as any[], taxYearNum, paymentReportCutoff(today)), [taxPayments, taxYearNum, today]);
 
+  // Shared reserve calculation for the year (also read by the developer snapshot).
+  const taxReserves = useMemo(() => buildReportsTaxReserves(quarterInputBase, taxYearNum, cutoff, paymentReportCutoff(today)), [quarterInputBase, taxYearNum, cutoff, today]);
+
   // ──── Tax Summary (Section 4) ────
   // Liability, actual credits and saved reserves are three different things.
   const taxSummary = useMemo(() => {
@@ -350,7 +355,7 @@ export default function Reports() {
     const est = actualEstimate;
     const paymentsMade = recordedPayments.total;
     // Shared reserve calculation (same selection and funding rule as the quarterly tracker).
-    const reserves = buildReportsTaxReserves(quarterInputBase, taxYearNum, cutoff, paymentReportCutoff(today));
+    const reserves = taxReserves;
     return buildReportsTaxSummary({
       // Engine outputs as they are: the summary adds no tax calculation of its own.
       estimate: est,
@@ -359,7 +364,7 @@ export default function Reports() {
       reserveSaved: reserves.gross,
       reserveAvailable: reserves.available,
     });
-  }, [actualEstimate, quarterInputBase, taxYearNum, cutoff, today, recordedPayments]);
+  }, [actualEstimate, taxReserves, recordedPayments]);
 
   // ──── Quarterly (Section 5) ────
   const quarterly = useMemo(() => {
@@ -572,8 +577,42 @@ export default function Reports() {
     setPdfPreviewOpen(false);
   }
 
-  function downloadBlob(content: string, filename: string) {
-    const blob = new Blob([content], { type: "text/csv" });
+  // ──── Developer-only: Export for AI Analysis ────
+  // Arranges the settled figures above into one anonymized, versioned JSON file.
+  const { isDeveloper } = useAccountRole();
+  const aiExportBlocked = aiSnapshotBlockReason({ isDeveloper, readiness: taxReadiness.status, refreshing: taxReadiness.refreshing, companyFilter: taxCompany });
+  function exportAiSnapshot() {
+    if (aiExportBlocked) return;
+    const generatedAt = new Date().toISOString();
+    const rulesSupported = taxYearContext.rulesSupported;
+    const snapshot = buildAiFinancialSnapshot({
+      generatedAt,
+      taxYear: taxYearNum,
+      cutoff,
+      yearPosition: taxYearContext.position,
+      rulesSupported,
+      filingStatus: taxSettings?.filingStatus,
+      actualEstimate,
+      currentPaceEstimate: rulesSupported ? currentPaceEstimate : null,
+      forecastEstimate: rulesSupported ? forecastEstimate : null,
+      income: incomeSummary,
+      investments,
+      dataset,
+      deductions,
+      retirement,
+      taxSummary,
+      recordedPayments,
+      reserves: taxReserves,
+      quarters: quarterly,
+      payrollActual: rulesSupported ? payrollTaxReconciliationActual : null,
+      payrollForecast: rulesSupported ? payrollTaxReconciliation : null,
+      companyRoles: new Map((companies as any[]).map((c) => [String(c.id), c.employeeRole])),
+    });
+    downloadBlob(JSON.stringify(snapshot, null, 2), aiSnapshotFilename(taxYearNum, generatedAt), "application/json");
+  }
+
+  function downloadBlob(content: string, filename: string, type = "text/csv") {
+    const blob = new Blob([content], { type });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -873,6 +912,16 @@ export default function Reports() {
                 >
                   Include detailed transaction appendix
                 </DropdownMenuCheckboxItem>
+                {isDeveloper && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuLabel className="text-xs">Developer</DropdownMenuLabel>
+                    <DropdownMenuItem onClick={exportAiSnapshot} disabled={!!aiExportBlocked} data-testid="export-ai-snapshot">
+                      <FileText className="h-3.5 w-3.5 mr-2" /> Export for AI Analysis
+                    </DropdownMenuItem>
+                    {aiExportBlocked && <p className="px-2 pb-1.5 text-[11px] text-muted-foreground">{aiExportBlocked}</p>}
+                  </>
+                )}
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
