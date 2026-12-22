@@ -4,11 +4,10 @@
  * taxpayer, one for the spouse, one Schedule C business. Every snapshot
  * figure must equal the canonical output it was read from.
  */
+import { computeRetirementRoomView } from "@/lib/retirementRoomView";
 import { describe, expect, it } from "vitest";
 import { calculateFullEstimate } from "@/lib/taxEngine";
 import { reconcileAnnualPayrollTax } from "@/lib/annualPayrollTax";
-import { computeEmployeeDeferralExclusion, employeeDeferralExclusionLimits } from "@/lib/employeeDeferralExclusion";
-import { computeRetirementOpportunity } from "@/lib/retirementOpportunityEngine";
 import { buildReportsTaxSummary, buildRecordedEstimatedPayments } from "@/lib/reportsDataset";
 import { summarizeTaxReserves } from "@/lib/taxReserves";
 import { getProjectedTotals } from "@/hooks/useProjectedIncome";
@@ -41,9 +40,6 @@ const payroll = (planned: boolean) => reconcileAnnualPayrollTax({
   paychecks: planned ? [{ date: "2026-12-30", employerKey: SCHOOL, ficaWages: 7_500, employeeDeferral: 500 }] : [],
 });
 const payrollActual = payroll(false), payrollForecast = payroll(true);
-const deferrals = (planned: boolean) => computeEmployeeDeferralExclusion({ limit: employeeDeferralExclusionLimits(2026),
-  confirmed: { primary: 20_000, spouse: 0 }, planned: { primary: 0, spouse: planned ? 500 : 0 } });
-
 const payments = buildRecordedEstimatedPayments([
   { amount: 5_000, payment_date: "2026-04-10", applied_tax_year: 2026, applied_quarter: "Q1", jurisdiction: "federal" },
   { amount: 4_000, payment_date: "2026-06-12", applied_tax_year: 2026, applied_quarter: "Q2", jurisdiction: "federal" },
@@ -64,6 +60,17 @@ const SAVED_COMPANIES = [
   { id: LOCUMS, name: "Parker Locums LLC" }, { id: "k1-co", name: "Evergreen Surgical Partners" },
 ];
 const alias = (prefix: string, id: string, household = HOUSEHOLD) => snapshotCompanyAlias(prefix, household, `id:${id}`);
+/** The Retirement Planner's own view for one household: recorded money, plus one scheduled paycheck for the taxpayer. */
+const room = (primary: number, spouse: number, scheduled: number) => computeRetirementRoomView({
+  taxYear: 2026,
+  companies: [{ id: CLINIC_A, name: "Harborview Clinic", companyType: "w2", employeeRole: "primary" }, { id: SCHOOL, name: "Lakeside Schools", companyType: "w2", employeeRole: "spouse" }],
+  paychecks: [
+    { incomeEntryId: "p", companyId: CLINIC_A, employee: primary, employer: 0, wages: 300_000, date: "2026-11-30", scheduled: false },
+    { incomeEntryId: "s", companyId: SCHOOL, employee: spouse, employer: 0, wages: 60_000, date: "2026-11-30", scheduled: false },
+    { incomeEntryId: "planner:st:2026-12-24", companyId: CLINIC_A, employee: scheduled, employer: 0, wages: 12_000, date: "2026-12-24", scheduled: true },
+  ].filter((p) => p.employee > 0),
+  standalone: [], ira: { traditionalContributed: 0, rothContributed: 0 }, includeProjection: true,
+});
 const args = (over: Partial<AiFinancialSnapshotArgs> = {}): AiFinancialSnapshotArgs => ({
   generatedAt: "2026-12-22T01:00:00.000Z", taxYear: 2026, cutoff: "2026-12-21", yearPosition: "current", rulesSupported: true,
   filingStatus: "married_filing_jointly",
@@ -98,7 +105,7 @@ const args = (over: Partial<AiFinancialSnapshotArgs> = {}): AiFinancialSnapshotA
     recorded: payrollActual.employers.map((e) => ({ key: e.key, taxpayer: e.taxpayer, wages: e.wages })),
     forecast: payrollForecast.employers.map((e) => ({ key: e.key, taxpayer: e.taxpayer, wages: e.wages })),
   },
-  employeeDeferrals: { actual: deferrals(false), forecast: deferrals(true) },
+  retirementRoom: room(20_000, 500, 1_000),
   companyRoles: new Map([[CLINIC_A, "primary"], [CLINIC_B, "primary"], [SCHOOL, "spouse"], [LOCUMS, "primary"]]),
   companies: SAVED_COMPANIES, householdKey: HOUSEHOLD,
   ...over,
@@ -218,13 +225,15 @@ describe("breakdowns by employer, business and taxpayer", () => {
     expect(s.data_quality.incomplete).toContainEqual({ path: `aliases.${id}`, reason: "no_saved_company_alias_follows_the_saved_name" });
   });
 
-  it("remaining employee deferral room uses the canonical contribution scope, per person", () => {
-    const primary = payrollActual.taxpayers.find((p) => p.taxpayer === "primary")!;
-    expect(snap.retirement.remaining_capacity.employee_deferral.recorded!.find((p) => p.taxpayer === "taxpayer")).toEqual({
-      taxpayer: "taxpayer", annual_limit: primary.employeeDeferralLimit, contributed: 20_000, remaining: primary.employeeDeferralRemainingCapacity, over_limit: 0,
+  it("remaining employee deferral room is the Retirement Planner's result, per person", () => {
+    const planner = room(20_000, 500, 1_000);
+    const capacity = snap.retirement.remaining_capacity.employee_deferral;
+    expect(capacity.source).toBe("retirement_planner");
+    expect(capacity.recorded!.find((p) => p.taxpayer === "taxpayer")).toEqual({
+      taxpayer: "taxpayer", annual_limit: planner.engine.employee402g.limit, contributed: 20_000, remaining: planner.engine.employee402g.remaining, over_limit: 0,
     });
-    const spouse = payrollForecast.taxpayers.find((p) => p.taxpayer === "spouse")!;
-    expect(snap.retirement.remaining_capacity.employee_deferral.forecast!.find((p) => p.taxpayer === "spouse")).toMatchObject({ contributed: 500, remaining: spouse.employeeDeferralRemainingCapacity });
+    expect(capacity.forecast!.find((p) => p.taxpayer === "taxpayer")).toMatchObject({ contributed: 21_000, of_which_scheduled: 1_000, remaining: planner.engineProjected!.employee402g.remaining });
+    expect(capacity.forecast!.find((p) => p.taxpayer === "spouse")).toMatchObject({ contributed: 500, remaining: planner.engineProjected!.spouseEmployee402g!.remaining });
   });
 });
 
@@ -259,22 +268,32 @@ describe("export mapping corrections — representative household", () => {
     expect(s.employers.recorded!.wage_definitions.fica_wages).toContain("section_125");
     expect(JSON.stringify(s)).not.toContain("Private");
   });
-  it("capacity counts taxpayer $15,086.64 and spouse $1,535.78, matching Retirement Planner", () => {
-    const actual = computeEmployeeDeferralExclusion({ limit: employeeDeferralExclusionLimits(2026),
-      confirmed: { primary: 14_086.64, spouse: 1_535.78 }, standalone: { primary: 500, spouse: 0 }, roth: { primary: 500, spouse: 0 } });
-    const forecast = computeEmployeeDeferralExclusion({ limit: employeeDeferralExclusionLimits(2026),
-      confirmed: actual.confirmed, standalone: actual.standalone, roth: actual.roth, planned: { primary: 1_000, spouse: 200 } });
-    const planner = computeRetirementOpportunity({ taxYear: 2026, plans: [
-      { companyName: "", planKind: "401k", entityKind: "w2", earner: "primary", employeeContribution: 15_086.64, employerContribution: 0 },
-      { companyName: "", planKind: "401k", entityKind: "w2", earner: "spouse", employeeContribution: 1_535.78, employerContribution: 0 },
-    ] });
-    const s = buildAiFinancialSnapshot(args({ employeeDeferrals: { actual, forecast } }));
-    expect(s.retirement.remaining_capacity.employee_deferral.recorded).toEqual([
-      { taxpayer: "taxpayer", annual_limit: planner.employee402g.limit, contributed: 15_086.64, remaining: r2(planner.employee402g.remaining), over_limit: 0 },
-      { taxpayer: "spouse", annual_limit: planner.spouseEmployee402g!.limit, contributed: 1_535.78, remaining: r2(planner.spouseEmployee402g!.remaining), over_limit: 0 },
+  it("capacity states the Retirement Planner figures: $15,086.64 recorded + $648.96 scheduled leaves $8,764.40", () => {
+    const planner = room(15_086.64, 1_535.78, 648.96);
+    const capacity = buildAiFinancialSnapshot(args({ retirementRoom: planner })).retirement.remaining_capacity.employee_deferral;
+    expect(capacity.recorded).toEqual([
+      { taxpayer: "taxpayer", annual_limit: 24_500, contributed: 15_086.64, remaining: 9_413.36, over_limit: 0 },
+      { taxpayer: "spouse", annual_limit: 24_500, contributed: 1_535.78, remaining: 22_964.22, over_limit: 0 },
     ]);
-    expect(s.retirement.remaining_capacity.employee_deferral.forecast![0].contributed).toBe(16_086.64);
-    expect(buildAiFinancialSnapshot(args({ employeeDeferrals: null })).retirement.remaining_capacity.employee_deferral.recorded).toBeNull();
+    expect(capacity.forecast![0]).toEqual({ taxpayer: "taxpayer", annual_limit: 24_500, contributed: 15_735.6, of_which_scheduled: 648.96, remaining: 8_764.4, over_limit: 0 });
+    // Every figure is the planner's own, unchanged.
+    expect(capacity.forecast![0].remaining).toBe(r2(planner.engineProjected!.employee402g.remaining));
+    expect(capacity.recorded![0].contributed).toBe(r2(planner.engine.employee402g.contributed));
+  });
+  it("capacity is null with a reason when the planner result is missing, never zero", () => {
+    const loading = buildAiFinancialSnapshot(args({ retirementRoom: null, retirementRoomUnavailableReason: "retirement_planner_inputs_still_loading" }));
+    expect(loading.retirement.remaining_capacity.employee_deferral.recorded).toBeNull();
+    expect(loading.data_quality.unavailable).toContainEqual({ path: "retirement.remaining_capacity.employee_deferral.recorded", reason: "retirement_planner_inputs_still_loading" });
+    const noProjection = buildAiFinancialSnapshot(args({ retirementRoom: { ...room(100, 0, 0), engineProjected: null } }));
+    expect(noProjection.retirement.remaining_capacity.employee_deferral.recorded).not.toBeNull();
+    expect(noProjection.retirement.remaining_capacity.employee_deferral.forecast).toBeNull();
+    // A spouse with a plan and nothing contributed is the planner's $0; a spouse with no plan at all is null.
+    const withPlan = room(100, 0, 0);
+    expect(buildAiFinancialSnapshot(args({ retirementRoom: withPlan })).retirement.remaining_capacity.employee_deferral.recorded!.find((p) => p.taxpayer === "spouse")).toMatchObject({ contributed: 0, remaining: 24_500 });
+    const { spouseEmployee402g: _none, ...engineWithoutSpouse } = withPlan.engine;
+    const noSpouse = buildAiFinancialSnapshot(args({ retirementRoom: { engine: engineWithoutSpouse, engineProjected: null } }));
+    expect(noSpouse.retirement.remaining_capacity.employee_deferral.recorded!.find((p) => p.taxpayer === "spouse")).toMatchObject({ contributed: null, remaining: null, over_limit: null });
+    expect(noSpouse.data_quality.unavailable).toContainEqual({ path: "retirement.remaining_capacity.employee_deferral.recorded.spouse.contributed", reason: "no_plan_recorded_for_taxpayer" });
     expect(buildAiFinancialSnapshot(args({ rulesSupported: false })).retirement.remaining_capacity.employee_deferral.recorded).toBeNull();
   });
   it("discloses an engine income amount not attributable to selected employer records", () => {

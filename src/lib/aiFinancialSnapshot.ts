@@ -26,8 +26,8 @@ import type { ReportsIncomeSummary } from "@/lib/reportsIncomeSummary";
 import type { ReportsRetirement } from "@/lib/reportsRetirement";
 import type { TaxReserveSummary } from "@/lib/taxReserves";
 import type { CanonicalRecordSelection } from "@/lib/taxRecordSelection";
-import type { EmployeeDeferralExclusion } from "@/lib/employeeDeferralExclusion";
-import { computeRetirementOpportunity, isRetirementYearSupported } from "@/lib/retirementOpportunityEngine";
+import type { RetirementRoomView } from "@/lib/retirementRoomView";
+import { isRetirementYearSupported } from "@/lib/retirementOpportunityEngine";
 import { buildReportCompanyResolver } from "@/lib/reportsCompany";
 import { classifyPersonalIncome } from "@/lib/incomeClassification";
 import { normalizeFilingType } from "@/lib/filingTypes";
@@ -36,7 +36,7 @@ import { splitEmployeeDeferral } from "@/lib/payrollDetail";
 import { employerRetirementReducesByStream, getMonthlyPlannerBreakdown, getProjectedTotals, type ProjectedIncomeStream, type ProjectedPaycheck } from "@/hooks/useProjectedIncome";
 
 export const AI_SNAPSHOT_SCHEMA_NAME = "paycheckmd.financial_snapshot";
-export const AI_SNAPSHOT_SCHEMA_VERSION = "1.3.0";
+export const AI_SNAPSHOT_SCHEMA_VERSION = "1.4.0";
 
 /** SHA-256 (hex) of a string. Synchronous and dependency-free so the snapshot stays a pure function. */
 export function sha256Hex(text: string): string {
@@ -125,7 +125,13 @@ export interface AiFinancialSnapshotArgs {
   payrollActual: AnnualPayrollTaxReconciliation | null;
   payrollForecast: AnnualPayrollTaxReconciliation | null;
   employerIncome?: { recorded: SnapshotEmployerIncome[] | null; forecast: SnapshotEmployerIncome[] | null };
-  employeeDeferrals?: { actual: EmployeeDeferralExclusion; forecast: EmployeeDeferralExclusion } | null;
+  /**
+   * The Retirement Planner's own settled result (`useRetirementRoom`): the
+   * export states its capacity figures and recomputes nothing. null/absent =
+   * not available; `retirementRoomUnavailableReason` says why.
+   */
+  retirementRoom?: Pick<RetirementRoomView, "engine" | "engineProjected"> | null;
+  retirementRoomUnavailableReason?: string | null;
   /** `buildSnapshotPlanner(...)`; null/absent = Planner outputs not available. */
   planner?: SnapshotPlanner | null;
   dateOfBirth?: string | null;
@@ -586,26 +592,34 @@ export function buildAiFinancialSnapshot(args: AiFinancialSnapshotArgs) {
 
   // ── Retirement ──
   const ret = args.retirement;
+  // Capacity is the Retirement Planner's result as it stands: `recorded` is
+  // its actual run (through today), `forecast` its projected run (recorded
+  // plus scheduled). Nothing is rebuilt from the tax estimate here.
+  const room = args.retirementRoom ?? null;
   const capacity = (key: "recorded" | "forecast") => {
-    const deferrals = key === "recorded" ? args.employeeDeferrals?.actual : args.employeeDeferrals?.forecast;
-    if (!deferrals || !args.rulesSupported || !isRetirementYearSupported(args.taxYear)) {
-      unavailable.push({ path: `retirement.remaining_capacity.employee_deferral.${key}`, reason: noEstimateReason });
+    const base = `retirement.remaining_capacity.employee_deferral.${key}`;
+    if (!args.rulesSupported || !isRetirementYearSupported(args.taxYear)) {
+      unavailable.push({ path: base, reason: noEstimateReason });
       return null;
     }
-    // The estimate has already classified/deduplicated 402(g) money (including
-    // Roth, business and standalone). Use the Retirement Planner's bucket engine,
-    // NOT the payroll-tax reconciliation, which does not receive these deferrals.
-    const engine = computeRetirementOpportunity({ taxYear: args.taxYear, dateOfBirth: args.dateOfBirth,
-      plans: (["primary", "spouse"] as const).map((earner) => ({
-        earner, planKind: "401k", entityKind: "w2", companyName: "",
-        employeeContribution: deferrals.confirmed[earner] + deferrals.planned[earner] + deferrals.standalone[earner] + deferrals.roth[earner], employerContribution: 0,
-      })),
-    });
+    if (!room) {
+      unavailable.push({ path: base, reason: args.retirementRoomUnavailableReason || "retirement_planner_result_not_available" });
+      return null;
+    }
+    const engine = key === "recorded" ? room.engine : room.engineProjected;
+    if (!engine) {
+      unavailable.push({ path: base, reason: "retirement_planner_projection_not_available" });
+      return null;
+    }
     return (["primary", "spouse"] as const).map((earner) => {
       const bucket = earner === "primary" ? engine.employee402g : engine.spouseEmployee402g;
-      const path = `retirement.remaining_capacity.employee_deferral.${key}.${person(earner)}`;
-      return { taxpayer: person(earner), annual_limit: val(`${path}.annual_limit`, bucket?.limit),
-        contributed: val(`${path}.contributed`, bucket?.contributed), remaining: val(`${path}.remaining`, bucket?.remaining),
+      const recorded = earner === "primary" ? room.engine.employee402g : room.engine.spouseEmployee402g;
+      const path = `${base}.${person(earner)}`;
+      const reason = "no_plan_recorded_for_taxpayer";
+      return { taxpayer: person(earner), annual_limit: val(`${path}.annual_limit`, bucket?.limit, reason),
+        contributed: val(`${path}.contributed`, bucket?.contributed, reason),
+        ...(key === "forecast" ? { of_which_scheduled: bucket ? r2(Math.max(0, bucket.contributed - (recorded?.contributed ?? 0))) : null } : {}),
+        remaining: val(`${path}.remaining`, bucket?.remaining, reason),
         over_limit: bucket ? r2(Math.max(0, bucket.contributed - bucket.limit)) : null };
     });
   };
@@ -622,8 +636,13 @@ export function buildAiFinancialSnapshot(args: AiFinancialSnapshotArgs) {
     by_taxpayer: ret.byEarner.map((e) => ({ taxpayer: e.earner as SnapshotTaxpayer, employee: r2(e.employee), employer: r2(e.employer), ira: r2(e.ira) })),
     not_in_totals: { needs_review: r2(ret.reviewTotal), possible_duplicates: r2(ret.possibleDuplicateAmount) },
     remaining_capacity: {
-      /** Shared 402(g) employee limit: canonical classified contributions, including business/standalone and Roth; excludes separate 457(b) and pension. */
-      employee_deferral: { recorded: capacity("recorded"), forecast: capacity("forecast") },
+      /**
+       * Shared 402(g) employee limit, as the Retirement Planner states it:
+       * paycheck, business-income and standalone employee contributions
+       * (traditional and Roth), money held pending verification included;
+       * separate 457(b) and mandatory pension excluded.
+       */
+      employee_deferral: { source: "retirement_planner", recorded: capacity("recorded"), forecast: capacity("forecast") },
       employer_and_self_employed_plans: null,
       ira: null,
     },

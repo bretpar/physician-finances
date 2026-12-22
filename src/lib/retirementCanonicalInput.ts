@@ -256,6 +256,37 @@ export interface BuiltRetirementInput {
 }
 
 /**
+ * Plan kind of the retirement money recorded on a company's paychecks and
+ * income records. Payroll money has no plan type of its own: it belongs to the
+ * company's ONLY explicit plan kind (from standalone rows) when there is
+ * exactly one, otherwise to the company's default kind; with several explicit
+ * kinds it is unresolved (`null`), never whichever kind appeared first.
+ */
+export function payrollPlanKindResolver(
+  companies: ReadonlyArray<Pick<CanonicalCompany, "id" | "companyType">>,
+  standalone: ReadonlyArray<{ companyId?: string | null; accountType?: string | null }>,
+): (companyId: string | null | undefined) => RetirementPlanKind | null {
+  const UNASSIGNED = "__unassigned__";
+  const explicitKinds = new Map<string, Set<RetirementPlanKind>>();
+  for (const row of standalone) {
+    const k = planKindForAccountType(row.accountType);
+    if (!k) continue;
+    const cid = row.companyId || UNASSIGNED;
+    if (!explicitKinds.has(cid)) explicitKinds.set(cid, new Set());
+    explicitKinds.get(cid)!.add(k);
+  }
+  return (companyId) => {
+    const cid = companyId || UNASSIGNED;
+    const kinds = explicitKinds.get(cid);
+    if (!kinds || kinds.size === 0) {
+      const c = companies.find((x) => x.id === cid);
+      return defaultPlanKindForEntity(c ? entityKindForCompanyType(c.companyType) : "unknown");
+    }
+    return kinds.size === 1 ? Array.from(kinds)[0] : null;
+  };
+}
+
+/**
  * Build the single engine input. Plan candidates come from the company catalog
  * (so a $0 plan still yields an opportunity or an explicit `unknown_plan_data`)
  * merged with contribution rows keyed by company.
@@ -292,25 +323,9 @@ export function buildRetirementOpportunityInput(
     return a;
   };
 
-  /* Explicit plan kinds per company (from standalone rows). Payroll money has no
-     plan type of its own: it is attributed to the company's ONLY explicit plan
-     kind when there is exactly one, otherwise to the company's default kind —
-     never to whichever kind happened to appear first. */
-  const explicitKinds = new Map<string, Set<RetirementPlanKind>>();
-  for (const row of args.sources.standalone) {
-    const k = planKindForAccountType(row.accountType);
-    if (!k) continue;
-    const cid = row.companyId || UNASSIGNED;
-    if (!explicitKinds.has(cid)) explicitKinds.set(cid, new Set());
-    explicitKinds.get(cid)!.add(k);
-  }
   /* Resolve BEFORE aggregating: none → company default, one → that plan,
      several → explicitly unresolved (its own plan entry, flagged). */
-  const payrollKindFor = (cid: string): RetirementPlanKind | null => {
-    const kinds = explicitKinds.get(cid);
-    if (!kinds || kinds.size === 0) return defaultPlanKindForEntity(entityFor(cid));
-    return kinds.size === 1 ? Array.from(kinds)[0] : null;
-  };
+  const payrollKindFor = payrollPlanKindResolver(args.companies, args.sources.standalone);
 
   for (const p of args.sources.paychecks) {
     if (p.scheduled && !projected) continue; // future money is never "actual"

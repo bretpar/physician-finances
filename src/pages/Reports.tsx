@@ -29,6 +29,8 @@ import { computeHsaContributionSummary } from "@/lib/hsaComputation";
 import { useHomeOfficeDeductions } from "@/hooks/useHomeOfficeDeductions";
 import { useTaxEstimate, sumOwnerHealthcareDeduction } from "@/hooks/useTaxEstimate";
 import { useProjectedStreams } from "@/hooks/useProjectedIncome";
+import { useRetirementRoom } from "@/hooks/useRetirementRoom";
+import { resolveRetirementReadiness, retirementInputState } from "@/lib/retirementReadiness";
 import { useTaxSettings } from "@/hooks/useTaxSettings";
 import { useQuarterRecommendationInput } from "@/hooks/useQuarterRecommendationInput";
 import { buildQuarterRecommendation } from "@/lib/quarterRecommendation";
@@ -140,7 +142,7 @@ export default function Reports() {
   const hoQ = useHomeOfficeDeductions(taxYearNum);
   const { data: homeOfficeDeductions = [] } = hoQ;
   // Recorded-actuals estimate for the SELECTED year, from that year's rules.
-  const { actualEstimate: yearActualEstimate, currentPaceEstimate, forecastEstimate, payrollTaxReconciliation, payrollTaxReconciliationActual, recordSelection, employeeDeferralExclusion, reconciledYtdSummariesForecast, isLoading: taxEstimateLoading, taxYearContext, reconciledYtdSummaries, ytdMirrorAmounts, uncountedRetirementRecords, inputsFailed: estimateInputsFailed, retryInputs: retryEstimateInputs } = useTaxEstimate({ taxYear: taxYearNum });
+  const { actualEstimate: yearActualEstimate, currentPaceEstimate, forecastEstimate, payrollTaxReconciliation, payrollTaxReconciliationActual, recordSelection, reconciledYtdSummariesForecast, isLoading: taxEstimateLoading, taxYearContext, reconciledYtdSummaries, ytdMirrorAmounts, uncountedRetirementRecords, inputsFailed: estimateInputsFailed, retryInputs: retryEstimateInputs } = useTaxEstimate({ taxYear: taxYearNum });
   // No estimate is shown for a year whose federal rules are not in the app.
   const actualEstimate = taxYearContext.rulesSupported ? yearActualEstimate : null;
   const settingsQ = useTaxSettings();
@@ -584,6 +586,12 @@ export default function Reports() {
   const { isDeveloper } = useAccountRole();
   const { user } = useAuth();
   const { data: plannerStreams } = useProjectedStreams();
+  // Retirement capacity is the Retirement Planner's own result, never rebuilt here.
+  const { retirementRoom, inputQueries: retirementRoomQueries } = useRetirementRoom({
+    taxYear: taxYearNum, companies, reconciledYtd: reconciledYtdSummariesForecast, uncountedRetirementRecords,
+    dateOfBirth: taxSettings?.dateOfBirth ?? null, filingStatus: taxSettings?.filingStatus ?? null,
+  });
+  const retirementRoomReadiness = resolveRetirementReadiness(retirementRoomQueries.map(retirementInputState));
   const aiExportBlocked = aiSnapshotBlockReason({ isDeveloper, readiness: taxReadiness.status, refreshing: taxReadiness.refreshing, companyFilter: taxCompany });
   function exportAiSnapshot() {
     if (aiExportBlocked) return;
@@ -614,7 +622,8 @@ export default function Reports() {
         recorded: buildSnapshotEmployerIncome(recordSelection?.actualOnly, reconciledYtdSummaries, companies, false),
         forecast: buildSnapshotEmployerIncome(recordSelection?.actualPlusPlanned, reconciledYtdSummariesForecast, companies, taxYearContext.position !== "past"),
       },
-      employeeDeferrals: employeeDeferralExclusion,
+      retirementRoom: retirementRoomReadiness.status === "ready" && !retirementRoomReadiness.refreshing ? retirementRoom : null,
+      retirementRoomUnavailableReason: retirementRoomReadiness.failed ? "retirement_planner_inputs_failed_to_load" : "retirement_planner_inputs_still_loading",
       planner: buildSnapshotPlanner(recordSelection?.actualPlusPlanned, plannerStreams, companies, taxYearNum),
       dateOfBirth: taxSettings?.dateOfBirth,
       companyRoles: new Map((companies as any[]).map((c) => [String(c.id), c.employeeRole])),

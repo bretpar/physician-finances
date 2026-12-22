@@ -24,7 +24,7 @@ const YEAR = 2026;
 describe("Tax Savings page company adapter", () => {
   it("passes saved match metadata into actual and projected planner room without recording money", () => {
     // Execute the production page's company mapping, not a recreated test adapter.
-    const page = readFileSync("src/pages/Mileage.tsx", "utf8");
+    const page = readFileSync("src/hooks/useRetirementRoom.ts", "utf8");
     const mapping = page.match(/companies: (companies\.map\([\s\S]*?\)\)),\s*w2WagesByEarner:/)?.[1];
     if (!mapping) throw new Error("Tax Savings company mapping not found");
     const adapter = new Function(

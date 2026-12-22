@@ -34,7 +34,8 @@ import { useSelectedFinancialYear } from "@/lib/financialYearStore";
 import { resolvePriorYearTaxInput } from "@/lib/safeHarbor";
 import { useRetirementContributions, useAnnualizedContributions, annualizeContributionAmount } from "@/hooks/useRetirementContributions";
 import { computeRetirementOpportunity, SELF_EMPLOYED_ENTITIES } from "@/lib/retirementOpportunityEngine";
-import { buildRetirementOpportunityInput, dedupeRetirementSources } from "@/lib/retirementCanonicalInput";
+import { buildRetirementOpportunityInput, dedupeRetirementSources, payrollPlanKindResolver } from "@/lib/retirementCanonicalInput";
+import { sumBusinessLinkedEmployeeDeferrals } from "@/lib/businessLinkedDeferrals";
 import { useTaxPayments } from "@/hooks/useTaxPayments";
 import { useTaxSavings } from "@/hooks/useTaxSavings";
 import { useHsaContributions } from "@/hooks/useHsaContributions";
@@ -928,6 +929,8 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       businessW2EmployerHsa,
       businessRetirement,
       businessRetirementQbi,
+      // The linked income records behind `businessRetirement` (read-only).
+      linkedRetirementEntries: linkedEntries.filter((e) => Number(e.retirement_401k || 0) > 0),
       seEmployerRetirementRows,
       ownerHealthcare,
       businessStateEligibleGross,
@@ -1301,6 +1304,11 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
     }
 
     const selection: RecordSelectionByScope = {};
+    // Plan kind of each company's payroll / income-record retirement money (canonical rule).
+    const payrollPlanKindOf = payrollPlanKindResolver(
+      companies.map((c) => ({ id: c.id, companyType: c.companyType })),
+      (retirementContribs || []).map((c) => ({ companyId: c.company_id, accountType: c.account_type })),
+    );
     const buildInput = (
       scope: typeof scopedTaxData.actualOnlyTaxInputs,
       incomeScope: "actualOnly" | "actualPlusPlanned",
@@ -1871,9 +1879,21 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
           plannedRothTotal += split.sharedRoth + split.gov457Roth;
         }
       }
+      // Employee deferrals recorded on business income share the same limit.
+      // Their deduction stays in the business retirement deduction; here they
+      // only use room, once, and never when already counted as a paycheck.
+      const businessLinkedDeferrals = sumBusinessLinkedEmployeeDeferrals({
+        linkedEntries: canonicalBusiness.linkedRetirementEntries as any[],
+        paycheckEntryIds: new Set((personal as any[]).map((e) => String(e.id))),
+        unresolved: scopedTaxData.uncountedRetirementRecords,
+        asOf: incomeScope === "actualOnly" ? todayStr : null,
+        planKindOf: payrollPlanKindOf,
+        earnerOf,
+      });
       const employeeDeferralExclusion = computeEmployeeDeferralExclusion({
         limit: employeeDeferralExclusionLimits(currentYear, (rates as any)?.dateOfBirth ?? null),
         confirmed: confirmedDeferrals,
+        businessLinked: businessLinkedDeferrals,
         planned: incomeScope === "actualPlusPlanned" ? plannedDeferrals : undefined,
         standalone: standaloneRetirementRouting[incomeScope].standaloneEmployee402g,
         roth: rothDeferrals,
@@ -2105,7 +2125,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   // generateProjectedPaychecks inside buildInput. Omitting them froze the
   // headline Projected Income / Projected Taxes numbers after an occurrence
   // edit or a planner conversion.
-}, [isLoading, inputsFailed, currentYear, explicitTaxYear, taxCtx.position, priorYearInput, investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup, options.excludeTransactionId, options.extraInvestmentRecords, setupAssumptions, ytdBusinessReconciliation, ytdBusinessReconciliationActual]);
+}, [isLoading, inputsFailed, currentYear, explicitTaxYear, taxCtx.position, priorYearInput, investmentDuplicateKeys, rates, reconciledIncomeEntries, scopedTaxData, hsaRows, todayStr, mileageEntries, taxPayments, taxSavings, streams, bonuses, overrides, plannerConversions, companies, isHealthcarePretax, annualizedRetirement, standaloneRetirementRouting, retirementContribs, homeOfficeDeductions, ytdCatchups, itemizedDeductionsAllowed, closureLookup, options.excludeTransactionId, options.extraInvestmentRecords, setupAssumptions, ytdBusinessReconciliation, ytdBusinessReconciliationActual]);
 
   // While saved records are re-read in the background, every figure below keeps
   // coming from the last fully loaded set, so an estimate never passes through
@@ -2186,6 +2206,11 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         confirmed: {
           primary: actual.employeeDeferralExclusion.confirmed.primary * annualizationFactor,
           spouse: actual.employeeDeferralExclusion.confirmed.spouse * annualizationFactor,
+        },
+        // Recorded on business income: annualized like the business deduction it belongs to.
+        businessLinked: {
+          primary: actual.employeeDeferralExclusion.businessLinked.primary * annualizationFactor,
+          spouse: actual.employeeDeferralExclusion.businessLinked.spouse * annualizationFactor,
         },
         roth: {
           primary: actual.employeeDeferralExclusion.roth.primary * annualizationFactor,

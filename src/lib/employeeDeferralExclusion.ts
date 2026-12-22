@@ -9,7 +9,8 @@
  * Planner warning shows). Each taxpayer has an own limit: spouses are never
  * pooled, and employer contributions never count toward it.
  *
- * Room is used in order: recorded paycheck deferrals, then planned paycheck
+ * Room is used in order: recorded paycheck deferrals, then employee deferrals
+ * recorded on business income (1099 / K-1 records), then planned paycheck
  * deferrals, then employee deferrals recorded outside paychecks that share
  * the same limit.
  *
@@ -49,6 +50,13 @@ export interface EmployeeDeferralExclusionInput {
   limit: DeferralByTaxpayer;
   /** Recorded paycheck deferrals (confirmed paychecks and year-to-date catch-ups). */
   confirmed: DeferralByTaxpayer;
+  /**
+   * Employee deferrals recorded on business income records that share this
+   * limit (traditional and Roth together), including money held pending
+   * verification. They only use room here: their deduction is the business
+   * retirement deduction and is never taken or reduced by this calculation.
+   */
+  businessLinked?: DeferralByTaxpayer;
   /** Planned paycheck deferrals for the rest of the year. Omit for Actual Only. */
   planned?: DeferralByTaxpayer;
   /** Employee deferrals recorded outside paychecks that share this limit. */
@@ -68,6 +76,9 @@ export interface EmployeeDeferralExclusion {
   confirmed: DeferralByTaxpayer;
   planned: DeferralByTaxpayer;
   standalone: DeferralByTaxpayer;
+  /** Business-linked employee deferrals counted against the limit (room only), and the part above it. */
+  businessLinked: DeferralByTaxpayer;
+  businessLinkedExcess: number;
   /** Part of each amount that reduces federal taxable income. */
   confirmedExcluded: number;
   plannedExcluded: number;
@@ -89,7 +100,9 @@ export function computeEmployeeDeferralExclusion(input: EmployeeDeferralExclusio
   const amounts = { confirmed: emptyDeferrals(), planned: emptyDeferrals(), standalone: emptyDeferrals() };
   const excessByTaxpayer = emptyDeferrals();
   const roth = emptyDeferrals();
+  const businessLinked = emptyDeferrals();
   let rothExcess = 0;
+  let businessLinkedExcess = 0;
   for (const t of TAXPAYERS) {
     const limit = input.limit[t];
     let room = Number.isFinite(limit) ? pos(limit) : Infinity;
@@ -99,14 +112,24 @@ export function computeEmployeeDeferralExclusion(input: EmployeeDeferralExclusio
     rothExcess = cents(rothExcess + rothAmount - rothAllowed);
     excessByTaxpayer[t] = cents(excessByTaxpayer[t] + rothAmount - rothAllowed);
     room -= rothAllowed;
-    for (const part of ["confirmed", "planned", "standalone"] as const) {
+    const usePart = (part: "confirmed" | "planned" | "standalone") => {
       const amount = pos(input[part]?.[t]);
       const allowed = Math.min(amount, room);
       amounts[part][t] = cents(amount);
       excluded[part][t] = cents(allowed);
       excessByTaxpayer[t] = cents(excessByTaxpayer[t] + amount - allowed);
       room -= allowed;
-    }
+    };
+    usePart("confirmed");
+    // Recorded on business income: uses room after recorded paychecks, before anything planned.
+    const businessAmount = pos(input.businessLinked?.[t]);
+    const businessAllowed = Math.min(businessAmount, room);
+    businessLinked[t] = cents(businessAmount);
+    businessLinkedExcess = cents(businessLinkedExcess + businessAmount - businessAllowed);
+    excessByTaxpayer[t] = cents(excessByTaxpayer[t] + businessAmount - businessAllowed);
+    room -= businessAllowed;
+    usePart("planned");
+    usePart("standalone");
   }
   const excessOf = (part: "confirmed" | "planned" | "standalone") => cents(total(amounts[part]) - total(excluded[part]));
   return {
@@ -114,6 +137,8 @@ export function computeEmployeeDeferralExclusion(input: EmployeeDeferralExclusio
     confirmed: amounts.confirmed,
     planned: amounts.planned,
     standalone: amounts.standalone,
+    businessLinked,
+    businessLinkedExcess,
     confirmedExcluded: total(excluded.confirmed),
     plannedExcluded: total(excluded.planned),
     standaloneExcluded: total(excluded.standalone),

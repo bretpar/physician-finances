@@ -98,7 +98,10 @@ describe("Retirement Planner: reconciled year-to-date contributions", () => {
   it("the Retirement Planner reads its paycheck money through the reconciled rule", () => {
     const page = readFileSync("src/pages/Mileage.tsx", "utf8");
     expect(page).toContain("reconciledYtdSummariesForecast: reconciledYtd");
-    expect(page.match(/ledgerRetirementAmounts\(/g)?.length).toBe(2);
+    // The deduction total on the page, and the shared room assembly both the page and the AI export read.
+    const room = readFileSync("src/hooks/useRetirementRoom.ts", "utf8");
+    expect((page + room).match(/ledgerRetirementAmounts\(/g)?.length).toBe(2);
+    expect(room).toContain("ledgerRetirementAmounts(e, reconciledYtd).employee");
     expect(page).toContain("paycheckEmployeePretaxTotal: paycheckLinked.pretaxTotal");
   });
 });
