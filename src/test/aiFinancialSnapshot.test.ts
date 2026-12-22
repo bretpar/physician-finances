@@ -7,10 +7,12 @@
 import { describe, expect, it } from "vitest";
 import { calculateFullEstimate } from "@/lib/taxEngine";
 import { reconcileAnnualPayrollTax } from "@/lib/annualPayrollTax";
+import { computeEmployeeDeferralExclusion, employeeDeferralExclusionLimits } from "@/lib/employeeDeferralExclusion";
+import { computeRetirementOpportunity } from "@/lib/retirementOpportunityEngine";
 import { buildReportsTaxSummary, buildRecordedEstimatedPayments } from "@/lib/reportsDataset";
 import { summarizeTaxReserves } from "@/lib/taxReserves";
 import {
-  AI_SNAPSHOT_SCHEMA_NAME, AI_SNAPSHOT_SCHEMA_VERSION, aiSnapshotBlockReason, aiSnapshotFilename, buildAiFinancialSnapshot,
+  AI_SNAPSHOT_SCHEMA_NAME, AI_SNAPSHOT_SCHEMA_VERSION, aiSnapshotBlockReason, aiSnapshotFilename, buildAiFinancialSnapshot, buildSnapshotEmployerIncome,
   type AiFinancialSnapshotArgs,
 } from "@/lib/aiFinancialSnapshot";
 
@@ -38,6 +40,8 @@ const payroll = (planned: boolean) => reconcileAnnualPayrollTax({
   paychecks: planned ? [{ date: "2026-12-30", employerKey: SCHOOL, ficaWages: 7_500, employeeDeferral: 500 }] : [],
 });
 const payrollActual = payroll(false), payrollForecast = payroll(true);
+const deferrals = (planned: boolean) => computeEmployeeDeferralExclusion({ limit: employeeDeferralExclusionLimits(2026),
+  confirmed: { primary: 20_000, spouse: 0 }, planned: { primary: 0, spouse: planned ? 500 : 0 } });
 
 const payments = buildRecordedEstimatedPayments([
   { amount: 5_000, payment_date: "2026-04-10", applied_tax_year: 2026, applied_quarter: "Q1", jurisdiction: "federal" },
@@ -83,6 +87,11 @@ const args = (over: Partial<AiFinancialSnapshotArgs> = {}): AiFinancialSnapshotA
     { quarter: "Q4", recommended: 3_400, paid: 0, federalWithheld: 15_500 },
   ],
   payrollActual, payrollForecast,
+  employerIncome: {
+    recorded: payrollActual.employers.map((e) => ({ key: e.key, taxpayer: e.taxpayer, wages: e.wages })),
+    forecast: payrollForecast.employers.map((e) => ({ key: e.key, taxpayer: e.taxpayer, wages: e.wages })),
+  },
+  employeeDeferrals: { actual: deferrals(false), forecast: deferrals(true) },
   companyRoles: new Map([[CLINIC_A, "primary"], [CLINIC_B, "primary"], [SCHOOL, "spouse"], [LOCUMS, "primary"]]),
   ...over,
 });
@@ -153,13 +162,81 @@ describe("breakdowns by employer, business and taxpayer", () => {
     expect(snap.business_recorded.passive_k1).toEqual([{ id: "passive_k1_1", income: 2_400 }]);
   });
 
-  it("remaining employee deferral room is the payroll reconciliation's, per person", () => {
+  it("remaining employee deferral room uses the canonical contribution scope, per person", () => {
     const primary = payrollActual.taxpayers.find((p) => p.taxpayer === "primary")!;
     expect(snap.retirement.remaining_capacity.employee_deferral.recorded!.find((p) => p.taxpayer === "taxpayer")).toEqual({
       taxpayer: "taxpayer", annual_limit: primary.employeeDeferralLimit, contributed: 20_000, remaining: primary.employeeDeferralRemainingCapacity, over_limit: 0,
     });
     const spouse = payrollForecast.taxpayers.find((p) => p.taxpayer === "spouse")!;
     expect(snap.retirement.remaining_capacity.employee_deferral.forecast!.find((p) => p.taxpayer === "spouse")).toMatchObject({ contributed: 500, remaining: spouse.employeeDeferralRemainingCapacity });
+  });
+});
+
+describe("export mapping corrections — representative household", () => {
+  const companies = [{ id: CLINIC_A, name: "Private clinic", employeeRole: "primary" }, { id: SCHOOL, name: "Private school", employeeRole: "spouse" }];
+  const selection = {
+    businessIncomeTransactions: [], linkedEnrichmentEntries: [],
+    personalEntries: [
+      { id: "paycheck_a", source_id: CLINIC_A, income_type: "w2", paycheck_amount: 200_000 },
+      { id: "paycheck_b", source_id: SCHOOL, income_type: "w2", paycheck_amount: 35_889.20 },
+      { id: "interest", income_type: "interest", paycheck_amount: 12_007.20 },
+    ],
+    projectedPaychecks: [
+      { streamSourceId: CLINIC_A, streamCompanyType: "w2", matchStatus: "active", grossAmount: 10_000 },
+      { streamSourceId: CLINIC_A, streamCompanyType: "w2", matchStatus: "converted", grossAmount: 12_007.20 },
+      { streamSourceId: SCHOOL, streamCompanyType: "w2", matchStatus: "skipped", grossAmount: 1_000 },
+    ] as any[],
+  };
+  it("selected employer gross equals actual W-2 income; forecast adds active planned W-2 only", () => {
+    const recorded = buildSnapshotEmployerIncome(selection, [], companies, false)!;
+    const forecast = buildSnapshotEmployerIncome(selection, [], companies, true)!;
+    expect(r2(recorded.reduce((sum, e) => sum + e.wages, 0))).toBe(235_889.20);
+    expect(r2(forecast.reduce((sum, e) => sum + e.wages, 0))).toBe(245_889.20);
+    const payroll = reconcileAnnualPayrollTax({ taxYear: 2026, filingStatus: "married_filing_jointly", paychecks: [], employers: recorded.map((e) => ({ ...e, actualWages: e.wages - 1_000 })) });
+    const s = buildAiFinancialSnapshot(args({
+      actualEstimate: engine({ w2Income: 235_889.20 }), forecastEstimate: engine({ w2Income: 245_889.20 }),
+      payrollActual: payroll, payrollForecast: payroll, employerIncome: { recorded, forecast },
+    }));
+    expect(s.employers.recorded!.reconciliation).toEqual({ employer_gross_wages: 235_889.20, engine_w2_income: 235_889.20, unattributed_engine_w2_income: 0 });
+    expect(s.employers.forecast!.reconciliation.employer_gross_wages).toBe(245_889.20);
+    expect(s.employers.recorded!.employers[0]).toMatchObject({ wages: 200_000, fica_wages: 199_000 });
+    expect(s.employers.recorded!.wage_definitions.fica_wages).toContain("section_125");
+    expect(JSON.stringify(s)).not.toContain("Private");
+  });
+  it("capacity counts taxpayer $15,086.64 and spouse $1,535.78, matching Retirement Planner", () => {
+    const actual = computeEmployeeDeferralExclusion({ limit: employeeDeferralExclusionLimits(2026),
+      confirmed: { primary: 14_086.64, spouse: 1_535.78 }, standalone: { primary: 500, spouse: 0 }, roth: { primary: 500, spouse: 0 } });
+    const forecast = computeEmployeeDeferralExclusion({ limit: employeeDeferralExclusionLimits(2026),
+      confirmed: actual.confirmed, standalone: actual.standalone, roth: actual.roth, planned: { primary: 1_000, spouse: 200 } });
+    const planner = computeRetirementOpportunity({ taxYear: 2026, plans: [
+      { companyName: "", planKind: "401k", entityKind: "w2", earner: "primary", employeeContribution: 15_086.64, employerContribution: 0 },
+      { companyName: "", planKind: "401k", entityKind: "w2", earner: "spouse", employeeContribution: 1_535.78, employerContribution: 0 },
+    ] });
+    const s = buildAiFinancialSnapshot(args({ employeeDeferrals: { actual, forecast } }));
+    expect(s.retirement.remaining_capacity.employee_deferral.recorded).toEqual([
+      { taxpayer: "taxpayer", annual_limit: planner.employee402g.limit, contributed: 15_086.64, remaining: r2(planner.employee402g.remaining), over_limit: 0 },
+      { taxpayer: "spouse", annual_limit: planner.spouseEmployee402g!.limit, contributed: 1_535.78, remaining: r2(planner.spouseEmployee402g!.remaining), over_limit: 0 },
+    ]);
+    expect(s.retirement.remaining_capacity.employee_deferral.forecast![0].contributed).toBe(16_086.64);
+    expect(buildAiFinancialSnapshot(args({ employeeDeferrals: null })).retirement.remaining_capacity.employee_deferral.recorded).toBeNull();
+    expect(buildAiFinancialSnapshot(args({ rulesSupported: false })).retirement.remaining_capacity.employee_deferral.recorded).toBeNull();
+  });
+  it("discloses an engine income amount not attributable to selected employer records", () => {
+    const s = buildAiFinancialSnapshot(args({ employerIncome: { recorded: [], forecast: [] } }));
+    expect(s.employers.recorded!.reconciliation.unattributed_engine_w2_income).toBe(actual.w2Income);
+    expect(s.data_quality.incomplete).toContainEqual({ path: "employers.recorded.reconciliation", reason: "engine_w2_income_not_fully_attributed_to_selected_employer_records" });
+  });
+  it("does not mislabel planned payroll reconciliation amounts as recorded FICA or Medicare", () => {
+    const s = buildAiFinancialSnapshot(args({ payrollActual: payrollForecast }));
+    expect(s.employers.recorded!.employers[0].fica_wages).toBeNull();
+    expect(s.employers.recorded!.employers[0].medicare_withheld).toBeNull();
+    expect(s.data_quality.incomplete.some((i) => i.reason.includes("includes_planned_paychecks"))).toBe(true);
+  });
+  it("business W-2 uses its selected gross transaction, never the enrichment mirror", () => {
+    const business = { ...selection, personalEntries: [], projectedPaychecks: [],
+      businessIncomeTransactions: [{ id: "gross", transaction_type: "income", source_id: CLINIC_A, amount: 10_000 }],
+      linkedEnrichmentEntries: [{ id: "mirror", source_id: CLINIC_A, income_type: "w2", paycheck_amount: 8_000 }] };
+    expect(buildSnapshotEmployerIncome(business, [], [{ ...companies[0], companyType: "w2" }], false)![0].wages).toBe(10_000);
   });
 });
 

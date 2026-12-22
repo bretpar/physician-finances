@@ -22,9 +22,16 @@ import type { ReportsDataset, ReportsTaxSummary, ReportsEstimatedPayments, Repor
 import type { ReportsIncomeSummary } from "@/lib/reportsIncomeSummary";
 import type { ReportsRetirement } from "@/lib/reportsRetirement";
 import type { TaxReserveSummary } from "@/lib/taxReserves";
+import type { CanonicalRecordSelection } from "@/lib/taxRecordSelection";
+import type { EmployeeDeferralExclusion } from "@/lib/employeeDeferralExclusion";
+import { computeRetirementOpportunity, isRetirementYearSupported } from "@/lib/retirementOpportunityEngine";
+import { buildReportCompanyResolver } from "@/lib/reportsCompany";
+import { classifyPersonalIncome } from "@/lib/incomeClassification";
+import { normalizeFilingType } from "@/lib/filingTypes";
+import { buildIncomeClassifier } from "@/lib/incomeTransactionClassification";
 
 export const AI_SNAPSHOT_SCHEMA_NAME = "paycheckmd.financial_snapshot";
-export const AI_SNAPSHOT_SCHEMA_VERSION = "1.0.0";
+export const AI_SNAPSHOT_SCHEMA_VERSION = "1.1.0";
 
 export type SnapshotTaxpayer = "taxpayer" | "spouse" | "not_recorded";
 type Num = number | null;
@@ -69,12 +76,58 @@ export interface AiFinancialSnapshotArgs {
   quarters: ReadonlyArray<{ quarter: string; recommended?: number; paid?: number; federalWithheld?: number }>;
   payrollActual: AnnualPayrollTaxReconciliation | null;
   payrollForecast: AnnualPayrollTaxReconciliation | null;
+  employerIncome?: { recorded: SnapshotEmployerIncome[] | null; forecast: SnapshotEmployerIncome[] | null };
+  employeeDeferrals?: { actual: EmployeeDeferralExclusion; forecast: EmployeeDeferralExclusion } | null;
+  dateOfBirth?: string | null;
   /** Saved company id → who the company belongs to, as of the tax year. */
   companyRoles: ReadonlyMap<string, "primary" | "spouse" | null | undefined>;
 }
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const person = (role: unknown): SnapshotTaxpayer => (role === "spouse" ? "spouse" : role === "primary" ? "taxpayer" : "not_recorded");
+
+export interface SnapshotEmployerIncome { key: string; taxpayer: "primary" | "spouse"; wages: number }
+
+/** Aggregate only the records selected by the engine; never reselect raw ledger rows. */
+export function buildSnapshotEmployerIncome(selection: CanonicalRecordSelection | null | undefined,
+  summaries: ReadonlyArray<{ bucket: string; companyId: string | null; companyName: string; ownerPerson?: string | null; gross: number }>,
+  companies: readonly Record<string, any>[], includePlanned: boolean): SnapshotEmployerIncome[] | null {
+  if (!selection) return null;
+  const resolver = buildReportCompanyResolver(companies);
+  const rows = new Map<string, SnapshotEmployerIncome>();
+  const add = (row: Record<string, any>, wages: number, owner?: string | null) => {
+    const c = resolver.companyOf(row);
+    const taxpayer = (owner ?? c?.employeeRole) === "spouse" ? "spouse" : "primary";
+    // Same identity as the canonical payroll reconciliation, never emitted in JSON.
+    const base = String(c?.name || row.company || row.companyName || row.source_id || "unknown").trim().toLowerCase();
+    const key = taxpayer === "spouse" ? `${base}::spouse` : base;
+    const existing = rows.get(key) ?? { key, taxpayer, wages: 0 };
+    existing.wages += wages;
+    rows.set(key, existing);
+  };
+  const seen = new Set<string>();
+  for (const row of selection.personalEntries) {
+    if (classifyPersonalIncome(row) !== "w2") continue;
+    if (row.id && seen.has(String(row.id))) continue;
+    if (row.id) seen.add(String(row.id));
+    add(row, Number(row.paycheck_amount || 0));
+  }
+  // Business W-2 income is carried by the selected transaction, not by its
+  // linked enrichment mirror. The engine's gross lineage is already applied.
+  const classifier = buildIncomeClassifier(companies.map((c) => ({ id: String(c.id), name: String(c.name), companyType: c.companyType })));
+  for (const tx of selection.businessIncomeTransactions) {
+    if (classifier.classify(tx).cls !== "w2_business") continue;
+    add({ ...tx, company: tx.entity }, Math.abs(Number(tx.amount || 0)));
+  }
+  for (const s of summaries) if (s.bucket === "w2") add(s, s.gross, s.ownerPerson);
+  if (includePlanned) for (const p of selection.projectedPaychecks) {
+    if (p.matchStatus !== "active") continue;
+    const filing = normalizeFilingType(p.streamCompanyType);
+    if (filing !== "w2" && filing !== "scorp_w2") continue;
+    add({ source_id: p.streamSourceId, company: p.label }, p.grossAmount);
+  }
+  return [...rows.values()].map((r) => ({ ...r, wages: r2(r.wages) }));
+}
 
 /** Whether the snapshot may be exported. Mirrors the Reports readiness rule; never exports a half-loaded or failed calculation. */
 export function aiSnapshotBlockReason(state: { isDeveloper: boolean; readiness: "loading" | "failed" | "ready"; refreshing?: boolean; companyFilter: string }): string | null {
@@ -268,16 +321,33 @@ export function buildAiFinancialSnapshot(args: AiFinancialSnapshotArgs) {
       unavailable.push({ path: `employers.${key}`, reason: noEstimateReason });
       return null;
     }
+    const incomeRows = args.employerIncome?.[key];
+    const incomeByKey = new Map((incomeRows ?? []).map((r) => [r.key, r]));
+    const payrollByKey = new Map(rec.employers.map((e) => [e.key, e]));
+    const mixedRecordedPayroll = key === "recorded" && rec.paychecks.length > 0;
+    if (mixedRecordedPayroll) incomplete.push({ path: "employers.recorded", reason: "canonical_payroll_reconciliation_includes_planned_paychecks_recorded_only_fica_and_medicare_unavailable" });
+    const keys = new Set([...payrollByKey.keys(), ...incomeByKey.keys()]);
+    const estimateWages = (key === "recorded" ? args.actualEstimate : args.forecastEstimate)?.w2Income;
+    const gross = incomeRows ? r2(incomeRows.reduce((sum, e) => sum + e.wages, 0)) : null;
+    const difference = gross != null && estimateWages != null ? r2(estimateWages - gross) : null;
+    if (difference) incomplete.push({ path: `employers.${key}.reconciliation`, reason: "engine_w2_income_not_fully_attributed_to_selected_employer_records" });
     return {
-      employers: rec.employers.map((e) => ({
-        id: idOf(e.key), taxpayer: person(e.taxpayer),
-        wages: r2(e.wages), social_security_wages: r2(e.socialSecurityWages), social_security_withheld: r2(e.socialSecurityWithheld),
-        social_security_over_withheld_at_employer: r2(e.socialSecurityOverWithheld),
-        medicare_withheld: r2(e.medicareWithheld), additional_medicare_withheld: r2(e.additionalMedicareWithheld),
-      })),
+      basis: key === "recorded" ? "canonical_selected_recorded_income" : "canonical_selected_income_plus_active_planner_occurrences",
+      wage_definitions: { wages: "gross_w2_income_before_payroll_deductions", fica_wages: "gross_less_section_125_not_federal_taxable_wages" },
+      reconciliation: { employer_gross_wages: gross, engine_w2_income: val(`employers.${key}.reconciliation.engine_w2_income`, estimateWages), unattributed_engine_w2_income: difference },
+      employers: [...keys].map((k) => {
+        const e = payrollByKey.get(k), income = incomeByKey.get(k);
+        return {
+        id: idOf(k), taxpayer: person(income?.taxpayer ?? e?.taxpayer),
+        wages: val(`employers.${key}.${idOf(k)}.wages`, income?.wages, "canonical_employer_income_not_available"),
+        fica_wages: val(`employers.${key}.${idOf(k)}.fica_wages`, mixedRecordedPayroll ? null : e?.wages, "recorded_only_payroll_wages_not_available"),
+        social_security_wages: val(`employers.${key}.${idOf(k)}.social_security_wages`, key === "recorded" ? e?.actualSocialSecurityWages : e?.socialSecurityWages), social_security_withheld: val(`employers.${key}.${idOf(k)}.social_security_withheld`, key === "recorded" ? e?.actualSocialSecurityWithheld : e?.socialSecurityWithheld),
+        social_security_over_withheld_at_employer: val(`employers.${key}.${idOf(k)}.social_security_over_withheld_at_employer`, e?.socialSecurityOverWithheld),
+        medicare_withheld: val(`employers.${key}.${idOf(k)}.medicare_withheld`, mixedRecordedPayroll ? null : e?.medicareWithheld, "recorded_only_medicare_not_available"), additional_medicare_withheld: val(`employers.${key}.${idOf(k)}.additional_medicare_withheld`, mixedRecordedPayroll ? null : e?.additionalMedicareWithheld, "recorded_only_medicare_not_available"),
+      }; }),
       taxpayers: rec.taxpayers.map((p) => ({
         taxpayer: person(p.taxpayer), employer_count: p.employerCount,
-        social_security_wages: r2(p.socialSecurityWages), social_security_withheld: r2(p.socialSecurityWithheld),
+        social_security_wages: r2(key === "recorded" ? p.actualSocialSecurityWages : p.socialSecurityWages), social_security_withheld: r2(key === "recorded" ? p.actualSocialSecurityWithheld : p.socialSecurityWithheld),
         social_security_maximum: r2(p.socialSecurityMaximum),
         excess_social_security_credit: r2(key === "recorded" ? p.actualExcessSocialSecurityCredit : p.anticipatedExcessSocialSecurityCredit),
       })),
@@ -292,18 +362,28 @@ export function buildAiFinancialSnapshot(args: AiFinancialSnapshotArgs) {
 
   // ── Retirement ──
   const ret = args.retirement;
-  const capacity = (key: "recorded" | "forecast", rec: AnnualPayrollTaxReconciliation | null) => {
-    if (!rec) {
+  const capacity = (key: "recorded" | "forecast") => {
+    const deferrals = key === "recorded" ? args.employeeDeferrals?.actual : args.employeeDeferrals?.forecast;
+    if (!deferrals || !args.rulesSupported || !isRetirementYearSupported(args.taxYear)) {
       unavailable.push({ path: `retirement.remaining_capacity.employee_deferral.${key}`, reason: noEstimateReason });
       return null;
     }
-    return rec.taxpayers.map((p) => ({
-      taxpayer: person(p.taxpayer),
-      annual_limit: r2(p.employeeDeferralLimit),
-      contributed: r2(key === "recorded" ? p.actualEmployeeDeferrals : p.employeeDeferrals),
-      remaining: r2(p.employeeDeferralRemainingCapacity),
-      over_limit: r2(p.employeeDeferralsOverLimit),
-    }));
+    // The estimate has already classified/deduplicated 402(g) money (including
+    // Roth, business and standalone). Use the Retirement Planner's bucket engine,
+    // NOT the payroll-tax reconciliation, which does not receive these deferrals.
+    const engine = computeRetirementOpportunity({ taxYear: args.taxYear, dateOfBirth: args.dateOfBirth,
+      plans: (["primary", "spouse"] as const).map((earner) => ({
+        earner, planKind: "401k", entityKind: "w2", companyName: "",
+        employeeContribution: deferrals.confirmed[earner] + deferrals.planned[earner] + deferrals.standalone[earner] + deferrals.roth[earner], employerContribution: 0,
+      })),
+    });
+    return (["primary", "spouse"] as const).map((earner) => {
+      const bucket = earner === "primary" ? engine.employee402g : engine.spouseEmployee402g;
+      const path = `retirement.remaining_capacity.employee_deferral.${key}.${person(earner)}`;
+      return { taxpayer: person(earner), annual_limit: val(`${path}.annual_limit`, bucket?.limit),
+        contributed: val(`${path}.contributed`, bucket?.contributed), remaining: val(`${path}.remaining`, bucket?.remaining),
+        over_limit: bucket ? r2(Math.max(0, bucket.contributed - bucket.limit)) : null };
+    });
   };
   unavailable.push(
     { path: "retirement.remaining_capacity.employer_and_self_employed_plans", reason: "not_calculated_in_reports" },
@@ -318,8 +398,8 @@ export function buildAiFinancialSnapshot(args: AiFinancialSnapshotArgs) {
     by_taxpayer: ret.byEarner.map((e) => ({ taxpayer: e.earner as SnapshotTaxpayer, employee: r2(e.employee), employer: r2(e.employer), ira: r2(e.ira) })),
     not_in_totals: { needs_review: r2(ret.reviewTotal), possible_duplicates: r2(ret.possibleDuplicateAmount) },
     remaining_capacity: {
-      /** W-2 payroll employee deferrals against each person's annual limit (payroll reconciliation). */
-      employee_deferral: { recorded: capacity("recorded", args.payrollActual), forecast: capacity("forecast", args.payrollForecast) },
+      /** Shared 402(g) employee limit: canonical classified contributions, including business/standalone and Roth; excludes separate 457(b) and pension. */
+      employee_deferral: { recorded: capacity("recorded"), forecast: capacity("forecast") },
       employer_and_self_employed_plans: null,
       ira: null,
     },

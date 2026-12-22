@@ -52,7 +52,7 @@ import { exportTaxPrepPdf, pct, FILING_STATUS_LABEL, type TransactionRow } from 
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { escapeCsvCell } from "@/lib/csv";
 import { useAccountRole } from "@/hooks/useAccountRole";
-import { aiSnapshotBlockReason, aiSnapshotFilename, buildAiFinancialSnapshot } from "@/lib/aiFinancialSnapshot";
+import { aiSnapshotBlockReason, aiSnapshotFilename, buildAiFinancialSnapshot, buildSnapshotEmployerIncome } from "@/lib/aiFinancialSnapshot";
 
 const fmt = (n: number) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(n);
@@ -138,7 +138,7 @@ export default function Reports() {
   const hoQ = useHomeOfficeDeductions(taxYearNum);
   const { data: homeOfficeDeductions = [] } = hoQ;
   // Recorded-actuals estimate for the SELECTED year, from that year's rules.
-  const { actualEstimate: yearActualEstimate, currentPaceEstimate, forecastEstimate, payrollTaxReconciliation, payrollTaxReconciliationActual, isLoading: taxEstimateLoading, taxYearContext, reconciledYtdSummaries, ytdMirrorAmounts, uncountedRetirementRecords, inputsFailed: estimateInputsFailed, retryInputs: retryEstimateInputs } = useTaxEstimate({ taxYear: taxYearNum });
+  const { actualEstimate: yearActualEstimate, currentPaceEstimate, forecastEstimate, payrollTaxReconciliation, payrollTaxReconciliationActual, recordSelection, employeeDeferralExclusion, reconciledYtdSummariesForecast, isLoading: taxEstimateLoading, taxYearContext, reconciledYtdSummaries, ytdMirrorAmounts, uncountedRetirementRecords, inputsFailed: estimateInputsFailed, retryInputs: retryEstimateInputs } = useTaxEstimate({ taxYear: taxYearNum });
   // No estimate is shown for a year whose federal rules are not in the app.
   const actualEstimate = taxYearContext.rulesSupported ? yearActualEstimate : null;
   const settingsQ = useTaxSettings();
@@ -606,6 +606,12 @@ export default function Reports() {
       quarters: quarterly,
       payrollActual: rulesSupported ? payrollTaxReconciliationActual : null,
       payrollForecast: rulesSupported ? payrollTaxReconciliation : null,
+      employerIncome: {
+        recorded: buildSnapshotEmployerIncome(recordSelection?.actualOnly, reconciledYtdSummaries, companies, false),
+        forecast: buildSnapshotEmployerIncome(recordSelection?.actualPlusPlanned, reconciledYtdSummariesForecast, companies, taxYearContext.position !== "past"),
+      },
+      employeeDeferrals: employeeDeferralExclusion,
+      dateOfBirth: taxSettings?.dateOfBirth,
       companyRoles: new Map((companies as any[]).map((c) => [String(c.id), c.employeeRole])),
     });
     downloadBlob(JSON.stringify(snapshot, null, 2), aiSnapshotFilename(taxYearNum, generatedAt), "application/json");
