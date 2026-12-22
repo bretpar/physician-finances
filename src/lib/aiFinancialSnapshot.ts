@@ -300,7 +300,7 @@ export function buildAiFinancialSnapshot(args: AiFinancialSnapshotArgs) {
   const noEstimateReason = args.rulesSupported ? "no_estimate_for_year" : "tax_rules_not_published_for_year";
 
   // ── Aliases: one per saved company, from its id; never from order or name ──
-  const companyResolver = buildReportCompanyResolver((args.companies ?? []) as Array<Record<string, any>>);
+  const companyResolver = buildReportCompanyResolver((args.companies ?? []) as unknown as ReadonlyArray<Record<string, any>>);
   const household = String(args.householdKey ?? "");
   const aliasOwners = new Map<string, string>();
   const nameBased = new Set<string>();
