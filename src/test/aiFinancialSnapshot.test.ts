@@ -13,7 +13,7 @@ import { buildReportsTaxSummary, buildRecordedEstimatedPayments } from "@/lib/re
 import { summarizeTaxReserves } from "@/lib/taxReserves";
 import { getProjectedTotals } from "@/hooks/useProjectedIncome";
 import {
-  AI_SNAPSHOT_SCHEMA_NAME, AI_SNAPSHOT_SCHEMA_VERSION, aiSnapshotBlockReason, aiSnapshotFilename, buildAiFinancialSnapshot, buildSnapshotEmployerIncome, buildSnapshotPlanner,
+  AI_SNAPSHOT_SCHEMA_NAME, AI_SNAPSHOT_SCHEMA_VERSION, aiSnapshotBlockReason, aiSnapshotFilename, buildAiFinancialSnapshot, buildSnapshotEmployerIncome, buildSnapshotPlanner, sha256Hex, snapshotCompanyAlias,
   type AiFinancialSnapshotArgs,
 } from "@/lib/aiFinancialSnapshot";
 
@@ -58,6 +58,12 @@ const group = (gross: number, expenses: number) => ({
 });
 const empty = group(0, 0);
 
+const HOUSEHOLD = "account-0001";
+const SAVED_COMPANIES = [
+  { id: CLINIC_A, name: "Harborview Clinic" }, { id: CLINIC_B, name: "Cascade Hospital" }, { id: SCHOOL, name: "Lakeside Schools" },
+  { id: LOCUMS, name: "Parker Locums LLC" }, { id: "k1-co", name: "Evergreen Surgical Partners" },
+];
+const alias = (prefix: string, id: string, household = HOUSEHOLD) => snapshotCompanyAlias(prefix, household, `id:${id}`);
 const args = (over: Partial<AiFinancialSnapshotArgs> = {}): AiFinancialSnapshotArgs => ({
   generatedAt: "2026-12-22T01:00:00.000Z", taxYear: 2026, cutoff: "2026-12-21", yearPosition: "current", rulesSupported: true,
   filingStatus: "married_filing_jointly",
@@ -94,6 +100,7 @@ const args = (over: Partial<AiFinancialSnapshotArgs> = {}): AiFinancialSnapshotA
   },
   employeeDeferrals: { actual: deferrals(false), forecast: deferrals(true) },
   companyRoles: new Map([[CLINIC_A, "primary"], [CLINIC_B, "primary"], [SCHOOL, "spouse"], [LOCUMS, "primary"]]),
+  companies: SAVED_COMPANIES, householdKey: HOUSEHOLD,
   ...over,
 });
 const snap = buildAiFinancialSnapshot(args());
@@ -149,18 +156,66 @@ describe("numerical parity with the canonical calculations", () => {
 describe("breakdowns by employer, business and taxpayer", () => {
   it("employers are anonymized, keep their taxpayer and their payroll figures", () => {
     const rows = snap.employers.recorded!.employers;
-    expect(rows.map((e) => [e.id, e.taxpayer, e.wages])).toEqual([["employer_1", "taxpayer", 150_000], ["employer_2", "taxpayer", 120_000], ["employer_3", "spouse", 90_000]]);
+    expect(rows.map((e) => [e.id, e.taxpayer, e.wages])).toEqual([[alias("employer", CLINIC_A), "taxpayer", 150_000], [alias("employer", CLINIC_B), "taxpayer", 120_000], [alias("employer", SCHOOL), "spouse", 90_000]]);
+    for (const e of rows) expect(e.id).toMatch(/^employer_[0-9a-f]{10}$/);
+    expect(new Set(rows.map((e) => e.id)).size).toBe(3);
     const primary = payrollActual.taxpayers.find((p) => p.taxpayer === "primary")!;
     expect(snap.employers.recorded!.taxpayers.find((p) => p.taxpayer === "taxpayer")).toMatchObject({
       employer_count: 2, social_security_withheld: r2(primary.socialSecurityWithheld), excess_social_security_credit: r2(primary.actualExcessSocialSecurityCredit),
     });
     // The same employer keeps one id in the forecast.
-    expect(snap.employers.forecast!.employers.find((e) => e.taxpayer === "spouse")).toMatchObject({ id: "employer_3", wages: 97_500 });
+    expect(snap.employers.forecast!.employers.find((e) => e.taxpayer === "spouse")).toMatchObject({ id: alias("employer", SCHOOL), wages: 97_500 });
   });
 
   it("businesses are anonymized with their owner", () => {
-    expect(snap.business_recorded.by_business).toEqual([expect.objectContaining({ id: "business_1", kind: "schedule_c", owner: "taxpayer", gross_receipts: 92_000, net_profit: 80_000 })]);
-    expect(snap.business_recorded.passive_k1).toEqual([{ id: "passive_k1_1", income: 2_400 }]);
+    expect(snap.business_recorded.by_business).toEqual([expect.objectContaining({ id: alias("business", LOCUMS), kind: "schedule_c", owner: "taxpayer", gross_receipts: 92_000, net_profit: 80_000 })]);
+    expect(snap.business_recorded.passive_k1).toEqual([{ id: alias("passive_k1", "k1-co"), income: 2_400 }]);
+  });
+
+  it("SHA-256 used for the aliases matches the published test vectors", () => {
+    expect(sha256Hex("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    expect(sha256Hex("")).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    expect(sha256Hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")).toBe("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+  });
+
+  it("aliases stay the same across tax years, a company rename and a different record order", () => {
+    const ids = (s: ReturnType<typeof buildAiFinancialSnapshot>) => ({
+      employers: s.employers.recorded!.employers.map((e) => e.id).sort(),
+      forecast: s.employers.forecast!.employers.map((e) => e.id).sort(),
+      business: s.business_recorded.by_business.map((b) => b.id).sort(), passive: s.business_recorded.passive_k1.map((k) => k.id),
+    });
+    const base = args();
+    // 2027: every company renamed, employers and businesses arrive in another order, and a second business comes first.
+    const renamed = [...SAVED_COMPANIES, { id: "55555555-eeee-4eee-8eee-555555555555", name: "Second" }].map((c) => ({ ...c, name: `${c.name} (renamed)` })).reverse();
+    const reorder = (rec: typeof payrollActual) => ({ ...rec, employers: [...rec.employers].reverse() });
+    const other = { ...group(10_000, 1_000), entity: "Second", companyId: "55555555-eeee-4eee-8eee-555555555555", kind: "schedule_c", type: "1099 / Schedule C", flags: [] };
+    const next = buildAiFinancialSnapshot(args({
+      taxYear: 2027, companies: renamed, payrollActual: reorder(payrollActual), payrollForecast: reorder(payrollForecast),
+      employerIncome: { recorded: [...base.employerIncome!.recorded!].reverse(), forecast: [...base.employerIncome!.forecast!].reverse() },
+      dataset: { ...base.dataset, worksheets: [other as any, ...base.dataset.worksheets], passiveK1Rows: [{ entity: "Evergreen Surgical Partners (renamed)", income: 900 }] },
+    }));
+    const a = ids(snap), b = ids(next);
+    expect(b.employers).toEqual(a.employers);
+    expect(b.forecast).toEqual(a.forecast);
+    expect(b.business).toEqual(expect.arrayContaining(a.business));
+    expect(b.passive).toEqual(a.passive);
+    expect(next.data_quality.incomplete.filter((x) => x.path.startsWith("aliases."))).toEqual([]);
+  });
+
+  it("aliases are household-specific and expose neither the household nor the company", () => {
+    const elsewhere = buildAiFinancialSnapshot(args({ householdKey: "account-0002" }));
+    const mine = new Set(snap.employers.recorded!.employers.map((e) => e.id));
+    for (const e of elsewhere.employers.recorded!.employers) expect(mine.has(e.id)).toBe(false);
+    const json = JSON.stringify(snap);
+    for (const hidden of [HOUSEHOLD, CLINIC_A, CLINIC_B, SCHOOL, LOCUMS, CLINIC_A.slice(0, 8), "Harborview", "Cascade", "Lakeside"]) expect(json).not.toContain(hidden);
+    expect(snap.aliases).toMatchObject({ stable_across: ["tax_years", "company_renames", "record_order"] });
+  });
+
+  it("a record whose company was never saved is aliased from its saved name and flagged", () => {
+    const s = buildAiFinancialSnapshot(args({ companies: SAVED_COMPANIES.filter((c) => c.id !== CLINIC_B) }));
+    const id = snapshotCompanyAlias("employer", HOUSEHOLD, `name:${CLINIC_B}`);
+    expect(s.employers.recorded!.employers.map((e) => e.id)).toContain(id);
+    expect(s.data_quality.incomplete).toContainEqual({ path: `aliases.${id}`, reason: "no_saved_company_alias_follows_the_saved_name" });
   });
 
   it("remaining employee deferral room uses the canonical contribution scope, per person", () => {
@@ -315,7 +370,7 @@ describe("Export for AI Analysis — income_planner", () => {
   ];
   const clinic = {
     date: "2026-12-24", type: "paycheck", label: "Harborview Clinic", streamId: "s-clinic", streamSourceId: CLINIC_A, streamCompanyType: "w2", matchStatus: "active",
-    grossAmount: 10_000, taxesWithheld: 1_800, federalWithholding: 1_500, stateWithholding: 300, ssWithholding: 620, medicareWithholding: 145, hasDetailedBreakdown: true,
+    grossAmount: 10_000, taxesWithheld: 1_800, federalWithholding: 1_500, stateWithholding: 300, ssWithholding: 620, medicareWithholding: 145, hasDetailedBreakdown: true, stateSeparate: true,
     retirement401k: 1_000, employerRetirementContribution: 400, preTaxDeductions: 950, healthcareDeduction: 200, hsaContribution: 150, netAmount: 5_685,
     payrollDetail: { ret: { roth_401k: 400 }, pension: 440, postTax: 25, fund: { er: "addition" } },
   };
@@ -325,13 +380,13 @@ describe("Export for AI Analysis — income_planner", () => {
     { ...clinic, date: "2026-12-10", matchStatus: "converted" },
     { ...clinic, date: "2026-11-26", matchStatus: "skipped" },
     { date: "2026-12-31", type: "paycheck", label: "Lakeside Schools", streamId: "s-school", streamSourceId: SCHOOL, streamCompanyType: "w2", matchStatus: "active",
-      grossAmount: 7_500, taxesWithheld: 0, federalWithholding: 0, stateWithholding: 0, ssWithholding: 465, medicareWithholding: 108.75, hasDetailedBreakdown: true,
+      grossAmount: 7_500, taxesWithheld: 0, federalWithholding: 0, stateWithholding: 0, ssWithholding: 465, medicareWithholding: 108.75, hasDetailedBreakdown: true, stateSeparate: true,
       retirement401k: 500, preTaxDeductions: 600, healthcareDeduction: 0, hsaContribution: 0, netAmount: 5_826.25, payrollDetail: { pension: 600, pensionPretax: true } },
     { date: "2026-12-28", type: "paycheck", label: "Parker Locums LLC", streamId: "s-locums", streamSourceId: LOCUMS, streamCompanyType: "1099_schedule_c", matchStatus: "active",
-      grossAmount: 8_000, taxesWithheld: 0, retirement401k: 0, employerRetirementContribution: 1_000, preTaxDeductions: 0, healthcareDeduction: 0, hsaContribution: 0,
+      grossAmount: 8_000, taxesWithheld: 0, ssWithholding: 0, medicareWithholding: 0, stateSeparate: false, retirement401k: 0, employerRetirementContribution: 1_000, preTaxDeductions: 0, healthcareDeduction: 0, hsaContribution: 0,
       additionalTaxReserve: 2_400, netAmount: 8_000, payrollDetail: { fund: { er: "after" } } },
     { date: "2026-12-30", type: "paycheck", label: "Evergreen Surgical Partners", streamId: "s-k1", streamSourceId: "k1-co", streamCompanyType: "k1_partnership", matchStatus: "active",
-      grossAmount: 6_000, taxesWithheld: 0, retirement401k: 0, preTaxDeductions: 0, healthcareDeduction: 0, hsaContribution: 0, netAmount: 6_000 },
+      grossAmount: 6_000, taxesWithheld: 0, ssWithholding: 0, medicareWithholding: 0, retirement401k: 0, preTaxDeductions: 0, healthcareDeduction: 0, hsaContribution: 0, netAmount: 6_000 },
   ] as any[];
   const planner = buildSnapshotPlanner({ projectedPaychecks: paychecks }, streams, companies, 2026)!;
   const employerIncome = { recorded: [{ key: "harborview clinic", taxpayer: "primary" as const, wages: 150_000 }], forecast: [{ key: "harborview clinic", taxpayer: "primary" as const, wages: 160_000 }] };
@@ -348,22 +403,26 @@ describe("Export for AI Analysis — income_planner", () => {
   it("carries the Planner's own amounts for a W-2 paycheck", () => {
     expect(p.payments![0]).toMatchObject({
       gross: 10_000, take_home: 5_685, taxpayer: "taxpayer",
-      withholding: { federal_income_tax: 1_500, state: 300, social_security: 620, medicare: 145, additional_medicare_included_in_medicare: null },
+      withholding: { federal_income_tax: 1_500, state: 300, social_security: 620, medicare: 145, additional_medicare_included_in_medicare: null, social_security_basis: "entered", medicare_basis: "entered" },
       retirement: { employee: 1_000, employee_traditional: 600, employee_roth: 400, employer: 400, funding: { employee: null, employer: "addition", employer_reduces_take_home: false } },
       mandatory_pension: { employee: 440, pre_tax: false, employer_funding: null },
       hsa: 150, healthcare: 200, other_deductions: { after_tax: 25 }, tax_reserve: null,
     });
     expect(p.payments![3]).toMatchObject({ taxpayer: "spouse", mandatory_pension: { employee: 600, pre_tax: true }, retirement: { employer: null } });
   });
-  it("1099 and K-1 payments: reserve and funding method kept, payroll taxes unavailable rather than $0", () => {
-    expect(p.payments![1]).toMatchObject({ gross: 8_000, take_home: 8_000, tax_reserve: 2_400, withholding: { social_security: null, medicare: null },
+  it("1099 and K-1 payments: reserve and funding method kept, payroll taxes null (not applicable) even when saved as $0", () => {
+    const none = { social_security: null, medicare: null, additional_medicare_included_in_medicare: null, social_security_basis: "not_applicable", medicare_basis: "not_applicable" };
+    expect(p.payments![2].withholding).toMatchObject(none);
+    expect(s.data_quality.incomplete.some((x) => x.path === "income_planner.payments.withholding")).toBe(false);
+    expect(p.payments![1]).toMatchObject({ gross: 8_000, take_home: 8_000, tax_reserve: 2_400, withholding: none,
       retirement: { employee: 0, employer: 1_000, funding: { employer: "after", employer_reduces_take_home: true } } });
     expect(p.payments![2]).toMatchObject({ gross: 6_000, tax_reserve: null, retirement: { employer: null } });
   });
   it("identifiers match the employers and business sections and no name is written", () => {
     expect(p.payments![0].company_id).toBe(s.employers.forecast!.employers.find((e) => e.wages === 160_000)!.id);
     expect(p.payments![1].company_id).toBe(s.business_recorded.by_business[0].id);
-    expect(p.payments![2].company_id).toBe("planned_business_1");
+    expect(p.payments![2].company_id).toBe(alias("business", "k1-co")); // no recorded activity yet: same alias form
+    expect(p.payments![3].company_id).toBe(alias("employer", SCHOOL));
     expect(p.payments![3].company_id).not.toBe(p.payments![0].company_id);
     const json = JSON.stringify(s);
     for (const name of ["Harborview", "Lakeside", "Locums", "Evergreen", CLINIC_A, "s-clinic", "k1-co"]) expect(json).not.toContain(name);

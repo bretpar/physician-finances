@@ -53,6 +53,7 @@ import { exportTaxPrepPdf, pct, FILING_STATUS_LABEL, type TransactionRow } from 
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { escapeCsvCell } from "@/lib/csv";
 import { useAccountRole } from "@/hooks/useAccountRole";
+import { useAuth } from "@/contexts/AuthContext";
 import { aiSnapshotBlockReason, aiSnapshotFilename, buildAiFinancialSnapshot, buildSnapshotEmployerIncome, buildSnapshotPlanner } from "@/lib/aiFinancialSnapshot";
 
 const fmt = (n: number) =>
@@ -581,6 +582,7 @@ export default function Reports() {
   // ──── Developer-only: Export for AI Analysis ────
   // Arranges the settled figures above into one anonymized, versioned JSON file.
   const { isDeveloper } = useAccountRole();
+  const { user } = useAuth();
   const { data: plannerStreams } = useProjectedStreams();
   const aiExportBlocked = aiSnapshotBlockReason({ isDeveloper, readiness: taxReadiness.status, refreshing: taxReadiness.refreshing, companyFilter: taxCompany });
   function exportAiSnapshot() {
@@ -616,6 +618,8 @@ export default function Reports() {
       planner: buildSnapshotPlanner(recordSelection?.actualPlusPlanned, plannerStreams, companies, taxYearNum),
       dateOfBirth: taxSettings?.dateOfBirth,
       companyRoles: new Map((companies as any[]).map((c) => [String(c.id), c.employeeRole])),
+      companies: (savedCompanies as any[]).map((c) => ({ id: c.id, name: c.name })),
+      householdKey: user?.id ?? null,
     });
     downloadBlob(JSON.stringify(snapshot, null, 2), aiSnapshotFilename(taxYearNum, generatedAt), "application/json");
   }

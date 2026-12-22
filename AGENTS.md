@@ -55,5 +55,5 @@ Only change app code if the test reveals a real app bug.
 - Financial year: one shared selection (`src/lib/financialYearStore.ts`); `useTaxEstimate`/`useQuarterRecommendationInput` follow it unless given `taxYear`; other pages pin `currentTaxYear()`. Why: a quarter is priced only from its own tax year.
 - Estimated payments count by saved `applied_tax_year`/`applied_quarter`; reports cut them at `paymentReportCutoff`, not the income cutoff. Why: a January Q4 payment counts once, in the prior year.
 - Safe harbor: `safeHarbor.ts` + `prior_year_tax_inputs` (legacy `last_year_tax` through 2026); paid side only `federalCoverage.ts` (reviewed withholding + `jurisdiction=federal`). Why: never infer.
-- Planned W-2 FICA: only `walkPayrollTax` (_shared/payrollTaxCore.ts) via `applyPlannedPayrollTax`; pay dates via `nextRecurringPayDate`. Why: one paycheck everywhere.
+- Planned W-2 FICA: only `walkPayrollTax` via `applyPlannedPayrollTax`; saved amounts enter through `plannedSavedPayrollAmounts` (daily job too); pay dates via `nextRecurringPayDate`. Why: one paycheck everywhere.
 - Annual Setup pages 1–2 edit only the draft; paycheck and year both price via `resolveSetupPaycheck`; hiding a field never changes money (rules in `annualSetupEdits.ts`).

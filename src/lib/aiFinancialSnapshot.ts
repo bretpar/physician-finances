@@ -8,7 +8,10 @@
  *
  * Privacy: no names (people, employers, businesses, accounts), no saved ids,
  * no individual records, no free-text notes and no debug data. Employers and
- * businesses appear as `employer_1`, `business_1`, … within one snapshot.
+ * businesses appear under aliases (`employer_3fa91c20b7`): a one-way hash of
+ * the household and the company's saved identity, so one company keeps one
+ * alias across tax years, renames and record order, and the alias reveals
+ * neither the household nor the company.
  *
  * Missing values are `null` and listed under `data_quality.unavailable` with a
  * reason; they are never written as 0.
@@ -33,7 +36,50 @@ import { splitEmployeeDeferral } from "@/lib/payrollDetail";
 import { employerRetirementReducesByStream, getMonthlyPlannerBreakdown, getProjectedTotals, type ProjectedIncomeStream, type ProjectedPaycheck } from "@/hooks/useProjectedIncome";
 
 export const AI_SNAPSHOT_SCHEMA_NAME = "paycheckmd.financial_snapshot";
-export const AI_SNAPSHOT_SCHEMA_VERSION = "1.2.0";
+export const AI_SNAPSHOT_SCHEMA_VERSION = "1.3.0";
+
+/** SHA-256 (hex) of a string. Synchronous and dependency-free so the snapshot stays a pure function. */
+export function sha256Hex(text: string): string {
+  const K = new Uint32Array(64), H = new Uint32Array(8);
+  for (let n = 2, i = 0; i < 64; n++) {
+    let prime = true;
+    for (let d = 2; d * d <= n; d++) if (n % d === 0) { prime = false; break; }
+    if (!prime) continue;
+    if (i < 8) H[i] = (Math.sqrt(n) % 1) * 0x100000000;
+    K[i++] = (Math.cbrt(n) % 1) * 0x100000000;
+  }
+  const bytes = Array.from(new TextEncoder().encode(text));
+  const bits = bytes.length * 8;
+  bytes.push(0x80);
+  while (bytes.length % 64 !== 56) bytes.push(0);
+  for (let s = 56; s >= 0; s -= 8) bytes.push(s >= 32 ? Math.floor(bits / 0x100000000) >>> (s - 32) & 255 : bits >>> s & 255);
+  const w = new Uint32Array(64);
+  const rot = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+  for (let o = 0; o < bytes.length; o += 64) {
+    for (let i = 0; i < 16; i++) w[i] = (bytes[o + i * 4] << 24) | (bytes[o + i * 4 + 1] << 16) | (bytes[o + i * 4 + 2] << 8) | bytes[o + i * 4 + 3];
+    for (let i = 16; i < 64; i++) {
+      const s0 = rot(w[i - 15], 7) ^ rot(w[i - 15], 18) ^ (w[i - 15] >>> 3), s1 = rot(w[i - 2], 17) ^ rot(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+    }
+    let [a, b, c, d, e, g, h, k] = H as unknown as number[];
+    for (let i = 0; i < 64; i++) {
+      const t1 = (k + (rot(e, 6) ^ rot(e, 11) ^ rot(e, 25)) + ((e & g) ^ (~e & h)) + K[i] + w[i]) | 0;
+      const t2 = ((rot(a, 2) ^ rot(a, 13) ^ rot(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+      k = h; h = g; g = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    H[0] += a; H[1] += b; H[2] += c; H[3] += d; H[4] += e; H[5] += g; H[6] += h; H[7] += k;
+  }
+  return Array.from(H, (x) => x.toString(16).padStart(8, "0")).join("");
+}
+
+/**
+ * Deterministic alias of one company for one household: the same saved company
+ * id gives the same alias in every tax year, under any name and in any record
+ * order. Different households never share aliases, and neither the household
+ * nor the company can be read back from it.
+ */
+export const snapshotCompanyAlias = (prefix: string, householdKey: string, identity: string, length = 10) =>
+  `${prefix}_${sha256Hex(`paycheckmd.snapshot.alias.v1|${householdKey}|${identity}`).slice(0, length)}`;
 
 export type SnapshotTaxpayer = "taxpayer" | "spouse" | "not_recorded";
 type Num = number | null;
@@ -83,6 +129,10 @@ export interface AiFinancialSnapshotArgs {
   /** `buildSnapshotPlanner(...)`; null/absent = Planner outputs not available. */
   planner?: SnapshotPlanner | null;
   dateOfBirth?: string | null;
+  /** Saved companies (id, name): used only to tie a record to its company; never written to the JSON. */
+  companies?: ReadonlyArray<{ id: unknown; name?: unknown }>;
+  /** Stable private key of the household (the account id); never written to the JSON. */
+  householdKey?: string | null;
   /** Saved company id → who the company belongs to, as of the tax year. */
   companyRoles: ReadonlyMap<string, "primary" | "spouse" | null | undefined>;
 }
@@ -134,6 +184,7 @@ export function buildSnapshotEmployerIncome(selection: CanonicalRecordSelection 
 }
 
 type PNum = number | null;
+export type SnapshotPayrollBasis = "calculated" | "saved_on_schedule" | "entered" | "not_classified" | "not_applicable";
 /** One active scheduled Planner payment. `employerKey`/`companyId` are internal identities and never written to the JSON. */
 export interface SnapshotPlannerPayment {
   date: string; kind: "paycheck" | "bonus"; incomeType: string; w2: boolean;
@@ -141,6 +192,8 @@ export interface SnapshotPlannerPayment {
   frequency: string | null; customIntervalDays: number | null;
   gross: number; takeHome: number;
   federal: number; state: number; socialSecurity: PNum; medicare: PNum; additionalMedicare: PNum;
+  /** How the Social Security / Medicare amounts above were set. */
+  socialSecurityBasis: SnapshotPayrollBasis; medicareBasis: SnapshotPayrollBasis;
   employeeRetirement: number; employeeTraditional: number; employeeRoth: number;
   employerRetirement: PNum; employerEstimated: boolean;
   fundingEmployee: string | null; fundingEmployer: string | null; employerReducesTakeHome: boolean | null;
@@ -191,14 +244,23 @@ export function buildSnapshotPlanner(selection: Pick<CanonicalRecordSelection, "
     const split = splitEmployeeDeferral(p.retirement401k, p.payrollDetail);
     const fund = p.payrollDetail?.fund;
     const hasEmployer = Number(p.employerRetirementContribution) > 0;
+    const w2 = filing === "w2" || filing === "scorp_w2";
+    // Payroll taxes exist only on W-2 pay, and only as figures of their own when the
+    // paycheck's tax is split (a bonus or one unsplit total carries none): null, never $0.
+    const payrollSplit = w2 && p.type !== "bonus" && !!p.stateSeparate;
+    const basis = (fixed: boolean | undefined, calculated: boolean | undefined): SnapshotPayrollBasis =>
+      !w2 ? "not_applicable" : !payrollSplit ? "not_classified" : !p.payrollTax || fixed ? "entered" : calculated ? "calculated" : "saved_on_schedule";
     return {
-      date: p.date, kind: p.type, incomeType: filing, w2: filing === "w2" || filing === "scorp_w2",
+      date: p.date, kind: p.type, incomeType: filing, w2,
       employerKey: taxpayer === "spouse" ? `${base}::spouse` : base, companyId: company?.id != null ? String(company.id) : sourceId ? String(sourceId) : null, taxpayer,
       frequency: p.type === "bonus" ? "one_time" : stream?.pay_frequency ?? null,
       customIntervalDays: p.type === "bonus" ? null : stream?.custom_interval_days ?? null,
       gross: r2(p.grossAmount), takeHome: r2(Math.max(0, p.netAmount ?? 0)),
       federal: r2(totals.federalWithheld), state: r2(totals.stateWithheld),
-      socialSecurity: num(p.ssWithholding), medicare: num(p.medicareWithholding), additionalMedicare: num(p.payrollTax?.additionalMedicare),
+      socialSecurity: payrollSplit ? num(p.ssWithholding) : null, medicare: payrollSplit ? num(p.medicareWithholding) : null,
+      additionalMedicare: payrollSplit ? num(p.payrollTax?.additionalMedicare) : null,
+      socialSecurityBasis: basis(p.payrollTax?.socialSecurityFixed, p.payrollTax?.socialSecurityCalculated),
+      medicareBasis: basis(p.payrollTax?.medicareFixed, p.payrollTax?.medicareCalculated),
       employeeRetirement: r2(p.retirement401k), employeeTraditional: r2(split.sharedTraditional + split.gov457Traditional), employeeRoth: r2(split.sharedRoth + split.gov457Roth),
       employerRetirement: num(p.employerRetirementContribution), employerEstimated: !!p.employerMatchEstimated,
       fundingEmployee: fund?.ee ?? null, fundingEmployer: fund?.er ?? null,
@@ -236,6 +298,27 @@ export function buildAiFinancialSnapshot(args: AiFinancialSnapshotArgs) {
     return null;
   };
   const noEstimateReason = args.rulesSupported ? "no_estimate_for_year" : "tax_rules_not_published_for_year";
+
+  // ── Aliases: one per saved company, from its id; never from order or name ──
+  const companyResolver = buildReportCompanyResolver((args.companies ?? []) as Array<Record<string, any>>);
+  const household = String(args.householdKey ?? "");
+  const aliasOwners = new Map<string, string>();
+  const nameBased = new Set<string>();
+  /** `key` is a saved company id or a saved name (a record whose company no longer exists). */
+  const aliasOf = (prefix: string, key: unknown): string => {
+    const raw = String(key ?? "").trim();
+    const company = companyResolver.companyOf({ source_id: raw, company: raw });
+    const identity = company ? `id:${String(company.id)}` : `name:${raw.toLowerCase() || "unknown"}`;
+    let alias = snapshotCompanyAlias(prefix, household, identity);
+    // Practically unreachable; a longer alias keeps two companies apart, still deterministically.
+    if ((aliasOwners.get(alias) ?? identity) !== identity) alias = snapshotCompanyAlias(prefix, household, identity, 24);
+    aliasOwners.set(alias, identity);
+    if (!company && !nameBased.has(alias)) {
+      nameBased.add(alias);
+      incomplete.push({ path: `aliases.${alias}`, reason: "no_saved_company_alias_follows_the_saved_name" });
+    }
+    return alias;
+  };
 
   const scope = (key: string, est: TaxEstimate | null, basis: string): SnapshotEstimateScope => {
     if (!est) {
@@ -380,15 +463,15 @@ export function buildAiFinancialSnapshot(args: AiFinancialSnapshotArgs) {
   const business_recorded = {
     schedule_c: group(d.scheduleC),
     k1_active: group(d.k1Active),
-    by_business: d.worksheets.map((w, n) => ({
-      id: `business_${n + 1}`,
+    by_business: d.worksheets.map((w) => ({
+      id: aliasOf("business", w.companyId),
       kind: w.kind,
       owner: person(args.companyRoles.get(String(w.companyId))),
       ...group(w),
       expense_categories: w.categories.filter((c) => Number(c.amount) !== 0).map((c) => ({ category: c.label, amount: r2(Number(c.amount) || 0) })),
       review_flag_count: w.flags.length,
     })),
-    passive_k1: d.passiveK1Rows.map((row, n) => ({ id: `passive_k1_${n + 1}`, income: r2(row.income) })),
+    passive_k1: d.passiveK1Rows.map((row) => ({ id: aliasOf("passive_k1", row.entity), income: r2(row.income) })),
     not_included: {
       converted_planner_records_awaiting_review: { count: d.pendingReview.count, amount: r2(d.pendingReview.amount) },
       expense_refunds_needing_review: { count: d.refundsNeedingReview.count, amount: r2(d.refundsNeedingReview.amount) },
@@ -399,11 +482,9 @@ export function buildAiFinancialSnapshot(args: AiFinancialSnapshotArgs) {
   if (d.refundsNeedingReview.count > 0) incomplete.push({ path: "business_recorded.not_included.expense_refunds_needing_review", reason: "refunds_not_applied" });
 
   // ── Employers (canonical payroll reconciliation; one id per employer in both scopes) ──
-  const employerIds = new Map<string, string>();
-  const idOf = (key: string) => {
-    if (!employerIds.has(key)) employerIds.set(key, `employer_${employerIds.size + 1}`);
-    return employerIds.get(key)!;
-  };
+  // A reconciliation key is the employer (plus `::spouse` for that person's own wage count):
+  // both people at one employer share its alias and differ by `taxpayer`.
+  const idOf = (key: string) => aliasOf("employer", key.replace(/::spouse$/, ""));
   const payroll = (key: "recorded" | "forecast", rec: AnnualPayrollTaxReconciliation | null) => {
     if (!rec) {
       unavailable.push({ path: `employers.${key}`, reason: noEstimateReason });
@@ -453,12 +534,7 @@ export function buildAiFinancialSnapshot(args: AiFinancialSnapshotArgs) {
   // ── Income Planner: active scheduled payments (the forecast's own occurrences) ──
   const pl = args.planner;
   if (!pl) unavailable.push({ path: "income_planner", reason: "planner_outputs_not_available" });
-  const businessIds = new Map<string, string>(d.worksheets.map((w, n) => [String(w.companyId), `business_${n + 1}`]));
-  let plannedOnly = 0;
-  const businessIdOf = (key: string) => {
-    if (!businessIds.has(key)) businessIds.set(key, `planned_business_${++plannedOnly}`);
-    return businessIds.get(key)!;
-  };
+  const businessIdOf = (key: string) => aliasOf("business", key);
   const plannerPayments = (pl?.payments ?? []).map((p) => ({
     date: p.date,
     payment_kind: p.kind,
@@ -467,7 +543,10 @@ export function buildAiFinancialSnapshot(args: AiFinancialSnapshotArgs) {
     taxpayer: p.w2 ? person(p.taxpayer) : person(p.companyId ? args.companyRoles.get(p.companyId) : null),
     frequency: p.frequency, custom_interval_days: p.customIntervalDays,
     gross: p.gross, take_home: p.takeHome,
-    withholding: { federal_income_tax: p.federal, state: p.state, social_security: p.socialSecurity, medicare: p.medicare, additional_medicare_included_in_medicare: p.additionalMedicare },
+    withholding: {
+      federal_income_tax: p.federal, state: p.state, social_security: p.socialSecurity, medicare: p.medicare, additional_medicare_included_in_medicare: p.additionalMedicare,
+      social_security_basis: p.socialSecurityBasis, medicare_basis: p.medicareBasis,
+    },
     retirement: {
       employee: p.employeeRetirement, employee_traditional: p.employeeTraditional, employee_roth: p.employeeRoth,
       employer: p.employerRetirement, employer_is_formula_estimate: p.employerEstimated,
@@ -478,19 +557,20 @@ export function buildAiFinancialSnapshot(args: AiFinancialSnapshotArgs) {
     other_deductions: { federal_pre_tax_total: p.federalPreTax, section_125_part: p.section125, after_tax: p.afterTax },
     tax_reserve: p.taxReserve,
   }));
-  if (pl && pl.payments.some((p) => p.w2 && (p.socialSecurity == null || p.medicare == null)))
-    incomplete.push({ path: "income_planner.payments.withholding", reason: "social_security_or_medicare_not_set_on_some_scheduled_w2_payments" });
+  if (pl && pl.payments.some((p) => p.socialSecurityBasis === "not_classified" || p.medicareBasis === "not_classified"))
+    incomplete.push({ path: "income_planner.payments.withholding", reason: "social_security_and_medicare_not_split_out_on_some_scheduled_w2_payments" });
   const pa = pl?.annual;
   const income_planner = {
     status: pl ? "available" as const : "unavailable" as const,
     basis: "active_scheduled_planner_payments_counted_by_the_forecast",
     definitions: {
-      take_home: "expected_bank_deposit",
       null_amount: "not_set_on_this_payment_not_zero",
       funding_null: "no_method_saved_employee_defaults_to_payroll_deduction_employer_follows_company_setting",
       federal_pre_tax_total: "pre_tax_amounts_the_forecast_removes_from_federal_wages_other_than_retirement_includes_w2_payroll_hsa_and_pre_tax_premiums",
       mandatory_pension: "outside_elective_retirement_and_its_limits_pre_tax_part_is_inside_federal_pre_tax_total",
-      company_id: "employer_ids_match_employers_section_business_ids_match_business_recorded_planned_business_ids_have_no_recorded_activity",
+      company_id: "same_alias_as_the_employers_and_business_recorded_sections_and_as_other_tax_years",
+      payroll_withholding_basis: "calculated_is_the_standard_rate_through_the_employers_annual_limits_saved_on_schedule_is_the_schedules_own_amount_until_a_limit_changes_it_entered_is_kept_exactly_zero_included_not_classified_is_a_bonus_or_one_unsplit_tax_total_not_applicable_is_non_payroll_income",
+      take_home: "expected_bank_deposit_after_each_withholding_and_deduction_once",
     },
     excluded_occurrences: pl ? { converted: 0, matched: 0, suggested: 0, skipped: 0, past_due: 0, duplicate: 0, ...pl.excluded } : null,
     payments: pl ? plannerPayments : null,
@@ -601,6 +681,12 @@ export function buildAiFinancialSnapshot(args: AiFinancialSnapshotArgs) {
       null_means: "unavailable_not_zero",
       unavailable,
       incomplete,
+    },
+    aliases: {
+      method: "one_way_hash_of_household_and_saved_company_identity",
+      stable_across: ["tax_years", "company_renames", "record_order"],
+      prefixes: { employer: "w2_employer", business: "1099_or_k1_business", passive_k1: "passive_k1_entity" },
+      same_suffix_means_same_company: true,
     },
     privacy: { excluded: ["names", "saved_record_ids", "individual_transactions", "free_text_notes", "credentials", "debug_data"] },
   };

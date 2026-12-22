@@ -7,7 +7,7 @@ import { generateProjectedPaychecks, getProjectedTotals, type ProjectedIncomeStr
 import { buildOccurrenceLedgerFields } from "@/lib/plannerOccurrenceLedger";
 import { buildIncomeEntryRow } from "@/hooks/usePersonalIncome";
 import { computeUnifiedTaxEstimate } from "@/lib/taxCalculationService";
-import { applyFsa, ledgerFields, resolveOccurrence } from "../../supabase/functions/planner-convert-daily/calc";
+import { applyFsa, applyPayrollTax, ledgerFields, resolveOccurrence } from "../../supabase/functions/planner-convert-daily/calc";
 
 const cfg = {
   health: { enabled: true, perPaycheck: 100, startDate: "2026-01-01", endDate: "2026-12-31", annualElection: null },
@@ -20,6 +20,8 @@ const stream = { id: "fsa-stream", company: "Employer", company_type: "w2", sour
   pre_tax_deductions: 25, healthcare_deduction: 0, hsa_contribution: 0, state_withholding: 0, federal_withholding: 1000,
   ss_withholding: 0, medicare_withholding: 0, additional_tax_reserve: 0, is_active: true, include_in_tax: true, notes: "", custom_interval_days: null } as ProjectedIncomeStream;
 const permanentCfg = { ...cfg, health: { ...cfg.health, startDate: null, endDate: null } };
+// Nothing saved for Social Security / Medicare: both are calculated on $4,650 of wages (after the $350 FSA) = $355.73.
+const NET = 3269.27;
 const run = (s = stream, overrides: any[] = [], conversions: any[] = []) => generateProjectedPaychecks([s], [], [], overrides, conversions, [], undefined, null, undefined, { [s.id]: permanentCfg })[0];
 
 describe("FSA release regression", () => {
@@ -89,9 +91,9 @@ describe("FSA release regression", () => {
     expect(readPlannerFsa(s.notes)).toEqual(included);
     const p = run(s);
     expect(p.preTaxDeductions).toBe(375);
-    expect(p.netAmount).toBe(3625);
+    expect(p.netAmount).toBe(NET);
     expect(p.fsaAddedAmount).toBe(0);
-    expect(run().netAmount).toBe(3625);
+    expect(run().netAmount).toBe(NET);
     expect(run().fsaAddedAmount).toBe(350);
     expect(projectFsa(25, permanentCfg, date, { health: 0 }).preTaxDeductions).toBe(275);
   });
@@ -101,7 +103,7 @@ describe("FSA release regression", () => {
     const row = buildIncomeEntryRow({ ...ledger, income_type: "w2", income_date: date, source_id: "co" } as any);
     expect([row.fsa_health, row.fsa_dependent_care, row.fsa_limited_purpose]).toEqual([100, 200, 50]);
     expect(row.pre_tax_deductions).toBe(375);
-    expect(row.deposited_amount).toBe(3625);
+    expect(row.deposited_amount).toBe(NET);
     const summary = summarizeFsa({ year: Number(date.slice(0, 4)), filingStatus: "single", rows: [row], configsByCompany: { co: permanentCfg } });
     expect(summary.kinds.map((k) => k.contributed)).toEqual([100, 200, 50]);
   });
@@ -113,7 +115,8 @@ describe("FSA release regression", () => {
   it("daily conversion is identical to the client for defaults and explicit included values", () => {
     for (const s of [stream, { ...stream, pre_tax_deductions: 375, notes: plannerFsaNotes("", { health: 100, dependent_care: 200, limited_purpose: 50 }) }]) {
       const p = run(s);
-      const daily = ledgerFields(applyFsa(resolveOccurrence(s, undefined, date), { fsa_deductions: permanentCfg }, true), false);
+      const daily = ledgerFields(applyPayrollTax(applyFsa(resolveOccurrence(s, undefined, date), { fsa_deductions: permanentCfg }, true), { w2: true }), false);
+      expect(daily.deposited_amount).toBe(NET);
       const client = buildOccurrenceLedgerFields({ ...p, stateSeparate: true });
       expect(daily).toMatchObject({ pre_tax_deductions: client.pre_tax_deductions, deposited_amount: client.deposited_amount, fsa_health: 100, fsa_dependent_care: 200, fsa_limited_purpose: 50 });
     }
