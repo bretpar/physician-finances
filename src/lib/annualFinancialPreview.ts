@@ -280,8 +280,9 @@ export function buildAnnualFinancialPreview(input: {
       ficaWages: p.payrollTax?.ficaWages ?? Math.max(0, n(p.grossAmount) - d.totals.section125Deductions),
       employeeDeferral: sharedLimitDeferral(p.retirement401k, p.payrollDetail),
       employerContribution: n(p.employerRetirementContribution),
-      savedSocialSecurity: p.payrollTax ? p.payrollTax.savedSocialSecurity : n(p.ssWithholding),
-      savedMedicare: p.payrollTax ? p.payrollTax.savedMedicare : n(p.medicareWithholding),
+      // A calculated amount with nothing saved stays calculated (null), as the Planner priced it.
+      savedSocialSecurity: p.payrollTax ? (p.payrollTax.socialSecurityCalculated ? null : p.payrollTax.savedSocialSecurity) : n(p.ssWithholding),
+      savedMedicare: p.payrollTax ? (p.payrollTax.medicareCalculated ? null : p.payrollTax.savedMedicare) : n(p.medicareWithholding),
       fixed: p.payrollTax ? p.payrollTax.fixed : true,
       fixedSocialSecurity: p.payrollTax?.socialSecurityFixed,
       fixedMedicare: p.payrollTax?.medicareFixed,

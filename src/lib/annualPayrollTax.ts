@@ -346,6 +346,33 @@ export function plannedWithholdingOverrides(p: {
 }
 
 /**
+ * A priced planned W-2 paycheck as the annual reconciliation walks it: the
+ * same saved amounts and typed-in flags the Planner's own pass used, so both
+ * arrive at one Social Security and Medicare figure per paycheck. Bonuses and
+ * totals without a Social Security / Medicare split carry no figure:
+ * `classified` is false and the reconciliation estimates them as before.
+ */
+export function plannedPayrollWalkAmounts(p: {
+  type?: string;
+  stateSeparate?: boolean;
+  payrollTax?: {
+    savedSocialSecurity?: number | null; savedMedicare?: number | null;
+    socialSecurityFixed?: boolean; medicareFixed?: boolean;
+    socialSecurityCalculated?: boolean; medicareCalculated?: boolean;
+  } | null;
+}): { classified: false } | { classified: true; savedSocialSecurity: number | null; savedMedicare: number | null; fixedSocialSecurity: boolean; fixedMedicare: boolean } {
+  const t = p.payrollTax;
+  if (p.type === "bonus" || !p.stateSeparate || !t) return { classified: false };
+  return {
+    classified: true,
+    savedSocialSecurity: t.socialSecurityCalculated ? null : pos(t.savedSocialSecurity),
+    savedMedicare: t.medicareCalculated ? null : pos(t.savedMedicare),
+    fixedSocialSecurity: !!t.socialSecurityFixed,
+    fixedMedicare: !!t.medicareFixed,
+  };
+}
+
+/**
  * The excess Social Security credit as the tax estimate applies it: a federal
  * payment credit of its own, split into the part recorded paychecks already
  * establish and the part still expected from planned paychecks. Each spouse is

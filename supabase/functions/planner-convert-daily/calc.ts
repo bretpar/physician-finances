@@ -2,7 +2,7 @@
 // Pure calculation helpers for the daily conversion job (unit-tested from src/test).
 // deno-lint-ignore no-explicit-any
 type Row = Record<string, any>;
-import { occurrenceFicaWages, pricePlannedPaycheck, socialSecurityWageBaseFor, automaticPayrollParts, hasPayrollTreatmentNotes, buildPayrollEmployerIdentity, payrollAccumulatorKey, resolvePayrollTaxpayer, type PayrollTaxpayer } from "../_shared/payrollTaxCore.ts";
+import { occurrenceFicaWages, pricePlannedPaycheck, plannedSavedPayrollAmounts, socialSecurityWageBaseFor, automaticPayrollParts, hasPayrollTreatmentNotes, buildPayrollEmployerIdentity, payrollAccumulatorKey, resolvePayrollTaxpayer, type PayrollTaxpayer } from "../_shared/payrollTaxCore.ts";
 import { resolveElectionRole } from "../_shared/companyYearElectionsCore.ts";
 import { occurrencePayrollDetail, postTaxTotal, retirementCashSplit, section125Detail, readPayrollDetail, withPayrollDetail } from "../_shared/payrollDetailCore.ts";
 import { scoreRecordedIncomeMatch, scoreRecordedBusinessMatch, pickLikelyMatch } from "../_shared/plannerMatchCore.ts";
@@ -174,7 +174,8 @@ export function applyPayrollTax(
     employer: { key: "employer", ...(opts.baseline || {}) },
     paycheck: {
       date: o.date, employerKey: "employer", ficaWages,
-      savedSocialSecurity: num(o.ssWithholding), savedMedicare: num(o.medicareWithholding),
+      // Same rule as the app: a calculated amount with nothing saved is priced at the standard rate.
+      ...plannedSavedPayrollAmounts({ socialSecurity: o.ssWithholding, medicare: o.medicareWithholding, fixedSocialSecurity, fixedMedicare, automatic: parts }),
       fixedSocialSecurity, fixedMedicare,
     },
   });

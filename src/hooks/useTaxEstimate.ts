@@ -3,7 +3,7 @@ import { readBusinessRelationship } from "@/lib/businessRelationships";
 import { applySameYearRefunds } from "@/lib/signedExpense";
 import { paycheckSection125 } from "@/lib/w2PayrollTax";
 import { computeAdditionalMedicareWithholding, REGULAR_MEDICARE_TAX_RATE, type EmployerMedicareWages } from "@/lib/additionalMedicare";
-import { reconcileAnnualPayrollTax, excessSocialSecurityCredits, plannedWithholdingOverrides, ytdPayrollResidual, type AnnualPayrollTaxReconciliation, type PayrollEmployerBaseline, type PlannedPayrollPaycheck } from "@/lib/annualPayrollTax";
+import { reconcileAnnualPayrollTax, excessSocialSecurityCredits, plannedWithholdingOverrides, plannedPayrollWalkAmounts, ytdPayrollResidual, type AnnualPayrollTaxReconciliation, type PayrollEmployerBaseline, type PlannedPayrollPaycheck } from "@/lib/annualPayrollTax";
 import { fsaConfigsByStream, healthcarePretaxByStream } from "@/hooks/useProjectedIncome";
 import { employerMatchFormulaByStream } from "@/lib/employerMatchPaycheck";
 import { readEmployerContributionFormula } from "@/lib/employerContributionFormula";
@@ -1779,17 +1779,24 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         const plannedKey = employerKey(stream?.source_id, stream?.company);
         // Amounts typed in for this one paycheck are kept exactly, $0 included.
         const override = plannedWithholdingOverrides(p);
+        // The Planner's own pass priced this paycheck; the reconciliation walks the same saved amounts.
+        const walked = plannedPayrollWalkAmounts(p);
         const medicareRow = medicareEmployer(plannedKey);
         (medicareRow.projectedPaychecks ??= []).push({
           date: p.date,
           wages: plannedWages,
-          manualAdditionalWithheld: override.medicare == null ? null : Math.max(0, override.medicare - plannedWages * REGULAR_MEDICARE_TAX_RATE),
+          manualAdditionalWithheld: override.medicare != null
+            ? Math.max(0, override.medicare - plannedWages * REGULAR_MEDICARE_TAX_RATE)
+            // A schedule that saves Social Security but no Medicare has none on its paychecks.
+            : walked.classified && walked.savedMedicare === 0 ? 0 : null,
         });
         payrollEmployer(plannedKey, earnerOf(stream?.source_id, stream?.company), stream?.company);
         plannedPayroll.push({
           date: p.date, employerKey: plannedKey, ficaWages: plannedWages,
-          ...(override.socialSecurity == null ? {} : { savedSocialSecurity: override.socialSecurity, fixedSocialSecurity: true }),
-          ...(override.medicare == null ? {} : { savedMedicare: override.medicare, fixedMedicare: true }),
+          ...(walked.classified ? {
+            savedSocialSecurity: walked.savedSocialSecurity, savedMedicare: walked.savedMedicare,
+            fixedSocialSecurity: walked.fixedSocialSecurity, fixedMedicare: walked.fixedMedicare,
+          } : {}),
         });
       }
       // Employers forecast from Settings only (no Planner stream): the same

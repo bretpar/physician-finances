@@ -199,6 +199,31 @@ export function walkPayrollTax(input: {
 }
 
 /**
+ * A planned paycheck's saved Social Security / Medicare as the walk reads them.
+ * A calculated amount with nothing saved is `null` (the standard rate, through
+ * the employer's limits), never "none":
+ *   • one explicitly left calculated on an edit or copy (`automatic`), or
+ *   • an unedited schedule that saves neither amount.
+ * A typed-in amount (`fixed…`) keeps its value, $0 included, and a schedule
+ * that saves one of the two keeps the other's $0. The single rule for the
+ * Planner, the forecast reconciliation and the scheduled job.
+ */
+export function plannedSavedPayrollAmounts(input: {
+  socialSecurity: unknown;
+  medicare: unknown;
+  fixedSocialSecurity: boolean;
+  fixedMedicare: boolean;
+  automatic?: { socialSecurity?: boolean; medicare?: boolean };
+}): { savedSocialSecurity: number | null; savedMedicare: number | null } {
+  const ss = pos(input.socialSecurity), medicare = pos(input.medicare);
+  const neitherSaved = !input.fixedSocialSecurity && !input.fixedMedicare && ss <= 0 && medicare <= 0;
+  return {
+    savedSocialSecurity: !input.fixedSocialSecurity && ss <= 0 && (neitherSaved || !!input.automatic?.socialSecurity) ? null : ss,
+    savedMedicare: !input.fixedMedicare && medicare <= 0 && (neitherSaved || !!input.automatic?.medicare) ? null : medicare,
+  };
+}
+
+/**
  * One planned paycheck priced from its employer's year-to-date position.
  * Returns the paycheck's Social Security, Medicare (including the 0.9%) and
  * the change in take-home pay against its saved amounts.

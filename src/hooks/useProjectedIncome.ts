@@ -15,7 +15,7 @@ import { getFederalIncomeTaxWithheld } from "@/lib/federalWithholding";
 import { nextPayDate } from "@/lib/paySchedule";
 import { paycheckSection125 } from "@/lib/w2PayrollTax";
 import {
-  walkPayrollTax, occurrenceFicaWages, socialSecurityWageBaseFor, buildPayrollEmployerIdentity, resolvePayrollTaxpayer,
+  walkPayrollTax, plannedSavedPayrollAmounts, occurrenceFicaWages, socialSecurityWageBaseFor, buildPayrollEmployerIdentity, resolvePayrollTaxpayer,
   payrollAccumulatorKey, automaticPayrollParts, hasPayrollTreatmentNotes, type PayrollWalkEmployer, type PayrollTaxpayer,
 } from "../../supabase/functions/_shared/payrollTaxCore";
 import { scoreRecordedIncomeMatch, scoreRecordedBusinessMatch, pickLikelyMatch } from "../../supabase/functions/_shared/plannerMatchCore";
@@ -243,6 +243,9 @@ export interface ProjectedPaycheck {
     /** Saved per-paycheck amounts before the annual limits were applied. */
     savedSocialSecurity: number;
     savedMedicare: number;
+    /** Nothing saved and not typed in: priced at the standard rate (the saved amount above is 0). */
+    socialSecurityCalculated?: boolean;
+    medicareCalculated?: boolean;
     /** Entered for this one paycheck (or unclassified): never changed. */
     fixed: boolean;
     /** Social Security / Medicare entered for this one paycheck, tracked separately. */
@@ -2185,8 +2188,10 @@ export function applyPlannedPayrollTax(
           hsa: num(p.hsaContribution), healthcare: num(p.healthcareDeduction),
           healthcarePretax: !!healthcarePretaxStreams[p.streamId],
         }),
-        savedSocialSecurity: num(p.ssWithholding),
-        savedMedicare: num(p.medicareWithholding),
+        ...plannedSavedPayrollAmounts({
+          socialSecurity: p.ssWithholding, medicare: p.medicareWithholding, fixedSocialSecurity, fixedMedicare,
+          automatic: { socialSecurity: !!p.payrollTaxAutomatic || !!p.payrollSocialSecurityAutomatic, medicare: !!p.payrollTaxAutomatic || !!p.payrollMedicareAutomatic },
+        }),
         fixed: fixedSocialSecurity && fixedMedicare,
         fixedSocialSecurity,
         fixedMedicare,
@@ -2202,9 +2207,11 @@ export function applyPlannedPayrollTax(
       const i = Number(row.id);
       const p = paychecks[i];
       const w = inputById.get(row.id!)!;
-      const socialSecurity = w.fixedSocialSecurity ? w.savedSocialSecurity : row.socialSecurity;
-      const medicare = w.fixedMedicare ? w.savedMedicare : cents(row.medicare + row.additionalMedicare);
-      const change = cents((socialSecurity - w.savedSocialSecurity) + (medicare - w.savedMedicare));
+      // `null` = calculated with nothing saved: the whole amount comes off take-home pay once, here.
+      const savedSocialSecurity = w.savedSocialSecurity ?? 0, savedMedicare = w.savedMedicare ?? 0;
+      const socialSecurity = w.fixedSocialSecurity ? savedSocialSecurity : row.socialSecurity;
+      const medicare = w.fixedMedicare ? savedMedicare : cents(row.medicare + row.additionalMedicare);
+      const change = cents((socialSecurity - savedSocialSecurity) + (medicare - savedMedicare));
       out[i] = {
         ...p,
         ssWithholding: socialSecurity,
@@ -2214,12 +2221,14 @@ export function applyPlannedPayrollTax(
         payrollTax: {
           employerKey: w.employerKey,
           ficaWages: w.ficaWages,
-          savedSocialSecurity: w.savedSocialSecurity,
-          savedMedicare: w.savedMedicare,
+          savedSocialSecurity,
+          savedMedicare,
+          socialSecurityCalculated: w.savedSocialSecurity == null,
+          medicareCalculated: w.savedMedicare == null,
           fixed: w.fixed,
           socialSecurityFixed: w.fixedSocialSecurity,
           medicareFixed: w.fixedMedicare,
-          socialSecurityCeilingApplied: !w.fixedSocialSecurity && socialSecurity < w.savedSocialSecurity,
+          socialSecurityCeilingApplied: !w.fixedSocialSecurity && (w.savedSocialSecurity == null ? row.socialSecurityCeilingReached : socialSecurity < savedSocialSecurity),
           additionalMedicare: w.fixedMedicare ? 0 : row.additionalMedicare,
         },
       };
