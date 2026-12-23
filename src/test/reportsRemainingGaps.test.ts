@@ -35,7 +35,7 @@ describe("recorded vs tax-adjusted business profit", () => {
       recorded_income: 100_000, recorded_expenses: 10_000, recorded_profit: 90_000,
       deductible: 5_000, adjustments: 5_000, review: 0, tax_adjusted_profit: 95_000,
     });
-    expect(d.notes.join(" ")).toMatch(/does not yet apply these deductibility adjustments/);
+    expect(d.notes.join(" ")).toMatch(/tax estimate applies the deductibility adjustments/);
   });
 
   it("uncertain equipment is listed for review and never assumed deductible", () => {

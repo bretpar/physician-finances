@@ -22,7 +22,7 @@ import { SCHEDULE_C_CATEGORIES, resolveScheduleCCategory, type ScheduleCCategory
 import { HOME_OFFICE_REPORT_LABEL } from "@/lib/homeOfficeDeduction";
 import { getMileageEntryDeduction } from "@/hooks/useMileage";
 import { inReportPeriod, isAwaitingActualReview } from "@/lib/reportsEligibility";
-import { applySameYearRefunds, HELD_REFUND_NOTE } from "@/lib/signedExpense";
+import { applySameYearRefunds, HELD_REFUND_NOTE, knownNondeductibleShare } from "@/lib/signedExpense";
 import { paymentAppliesToTaxYear } from "@/lib/taxPaymentYear";
 import { buildQuarterRecommendation, type QuarterRecommendationInput } from "@/lib/quarterRecommendation";
 import { additionalFundingNeeded, summarizeTaxReserves, type TaxReserveSummary } from "@/lib/taxReserves";
@@ -247,7 +247,7 @@ function combine(sheets: ReportWorksheet[]): ReportBusinessGroup {
 }
 
 export const MEALS_NOTE = "Business meals are generally 50% deductible. The other 50% is treated as not deductible because no exception is documented in the records.";
-export const ESTIMATE_BASIS_NOTE = "The in-app tax estimate is based on recorded business profit and does not yet apply these deductibility adjustments or review items; the tax-adjusted profit is a reporting estimate only.";
+export const ESTIMATE_BASIS_NOTE = "The in-app tax estimate applies the deductibility adjustments shown here (such as the 50% meals limit). Amounts listed for accountant review are still deducted in the estimate until they are resolved.";
 export const EQUIPMENT_NOTE = "Includes equipment purchases that may need to be capitalized and depreciated rather than deducted as supplies.";
 export const VEHICLE_NOTE = "Standard mileage and recorded vehicle expenses are both present. Only the mileage amount is treated as established; recorded vehicle costs need review (parking and tolls may still qualify; fuel, repairs and insurance cannot be claimed with standard mileage for the same use).";
 
@@ -359,7 +359,8 @@ export function buildReportsDataset(args: ReportsDatasetArgs): ReportsDataset {
       b.recorded += amt;
       if (id === "car_truck") { vehicleTx += amt; continue; }
       if (/equipment/i.test(String(t.category || ""))) { b.review += amt; b.notes.add(EQUIPMENT_NOTE); continue; }
-      if (id === "meals") { b.deductible += amt * 0.5; b.adjustment += amt * 0.5; b.notes.add(MEALS_NOTE); continue; }
+      const nd = knownNondeductibleShare(t.category);
+      if (nd > 0) { b.deductible += amt * (1 - nd); b.adjustment += amt * nd; b.notes.add(MEALS_NOTE); continue; }
       b.deductible += amt;
     }
     if (mileage > 0 || vehicleTx > 0) {

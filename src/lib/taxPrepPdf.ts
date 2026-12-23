@@ -566,7 +566,7 @@ function renderBusinessTable(doc: jsPDF, startY: number, b: BusinessSummaryRows,
     [bold("Recorded business profit"), boldR(fmt(b.netProfit)), "", "", ""],
   ];
   if (totalAdj > 0 || totalRev > 0) {
-    body.push([{ content: "Recorded vs. tax-adjusted profit — reporting estimate; the in-app tax estimate does not yet apply these adjustments", colSpan: 5, styles: { fontStyle: "italic", textColor: 110 } }]);
+    body.push([{ content: "Recorded vs. tax-adjusted profit — the in-app tax estimate applies the deductibility adjustments; review items are still deducted until resolved", colSpan: 5, styles: { fontStyle: "italic", textColor: 110 } }]);
     const rows = b.reconciliation ?? [
       { label: "Supported deductible expenses", amount: totalDed },
       { label: "Deductibility adjustments (recorded, not deductible)", amount: totalAdj },

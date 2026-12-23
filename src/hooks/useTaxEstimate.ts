@@ -1,6 +1,6 @@
 import { isProvisionalPayroll } from "@/lib/payrollConfirmation";
 import { readBusinessRelationship } from "@/lib/businessRelationships";
-import { applySameYearRefunds } from "@/lib/signedExpense";
+import { applySameYearRefunds, taxDeductibleExpenseAmount } from "@/lib/signedExpense";
 import { paycheckSection125 } from "@/lib/w2PayrollTax";
 import { computeAdditionalMedicareWithholding, REGULAR_MEDICARE_TAX_RATE, type EmployerMedicareWages } from "@/lib/additionalMedicare";
 import { reconcileAnnualPayrollTax, excessSocialSecurityCredits, plannedWithholdingOverrides, plannedPayrollWalkAmounts, ytdPayrollResidual, type AnnualPayrollTaxReconciliation, type PayrollEmployerBaseline, type PlannedPayrollPaycheck } from "@/lib/annualPayrollTax";
@@ -819,9 +819,10 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       // SE-taxable net profit.
       if (!company) continue;
       if (isSETaxableEntity({ filingType: filing, k1TaxTreatment: company.k1TaxTreatment, includeSETaxInRecommendation: company.includeSETaxInRecommendation })) {
-        seEligibleExpenses += signedExpenses.amountOf(t as any);
+        // Deductible amount only (50% meals limit): SE tax and QBI follow it.
+        seEligibleExpenses += taxDeductibleExpenseAmount(signedExpenses, t as any);
       }
-      if (isPassiveK1Company(company)) passiveK1Expenses += signedExpenses.amountOf(t as any);
+      if (isPassiveK1Company(company)) passiveK1Expenses += taxDeductibleExpenseAmount(signedExpenses, t as any);
       // Business-state-eligible operating expenses, attributed by the
       // expense's OWN company (same eligibility as receipts). Independent of
       // whether that company currently has income in scope, so excluding an
@@ -1428,12 +1429,17 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       // Preferential slice: net long-term gain + qualified dividends.
       const longTermCapitalGains = investmentPosition.preferentialInvestmentIncome;
 
-      const businessExpenses = applySameYearRefunds(scope.transactions
+      // Deductible expenses for AGI: recorded amounts less the known
+      // deductibility adjustments Reports applies (50% meals limit). Review
+      // flags never disallow anything. Recorded totals are untouched.
+      const businessExpenseRows = scope.transactions
         .filter((t) => t.transaction_type === "expense" && !isExcludedFromBusiness(t as any) && t.entity !== "Unassigned")
         // Exclude YTD catch-up expense mirror rows — cu.business.expenses
         // already feeds the tax math; the mirror exists only so Business
         // Activity shows the deduction in the ledger.
-        .filter((t) => (t as any).origin_type !== "ytd_catchup") as any[]).total;
+        .filter((t) => (t as any).origin_type !== "ytd_catchup") as any[];
+      const signedBusinessExpenses = applySameYearRefunds(businessExpenseRows);
+      const businessExpenses = businessExpenseRows.reduce((sum, t) => sum + taxDeductibleExpenseAmount(signedBusinessExpenses, t), 0);
       const homeOfficeByCompany = getIncludedHomeOfficeByCompany(homeOfficeDeductions);
       const homeOfficeDeduction = getIncludedHomeOfficeTotal(homeOfficeDeductions);
       let seEligibleHomeOfficeDeduction = 0;

@@ -78,3 +78,22 @@ export function applySameYearRefunds<T extends Row>(expenseRows: readonly T[]): 
 
 export const HELD_REFUND_NOTE = (count: number, amount: string) =>
   `${count} expense ${count === 1 ? "refund" : "refunds"} (${amount}) ${count === 1 ? "is" : "are"} larger than the same-year expenses recorded for that business and category, so ${count === 1 ? "it" : "they"} may be a recovery of a prior-year expense. Not applied to expenses or income — needs review.`;
+
+/**
+ * Known deductibility adjustments, shared by Reports and the tax estimate.
+ * Share of a recorded expense that is NOT deductible under a general rule:
+ * business meals are 50% deductible unless an exception is documented.
+ * Amounts only flagged for review (equipment, mixed vehicle method) are not
+ * disallowed here — review is a question for the preparer, not an adjustment.
+ */
+export const MEALS_NONDEDUCTIBLE_SHARE = 0.5;
+
+export function knownNondeductibleShare(category: unknown): number {
+  if (/equipment/i.test(String(category || ""))) return 0;
+  return resolveScheduleCCategory(category as any) === "meals" ? MEALS_NONDEDUCTIBLE_SHARE : 0;
+}
+
+/** Tax-deductible part of an expense row: its signed amount less the known adjustment. Recorded amounts are never changed. */
+export function taxDeductibleExpenseAmount<T extends Row>(signed: SignedExpenses<T>, row: T): number {
+  return signed.amountOf(row) * (1 - knownNondeductibleShare(row.category));
+}
