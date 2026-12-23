@@ -1,3 +1,9 @@
+# Planner conversion QA — three targeted paths
+- [x] Convert Anyway preserves resolved occurrence overrides and payroll details.
+- [x] Linked business income-entry reuse preserves health insurance deductibility.
+- [x] Suggested bonus confirmation uses its own amounts and bonus conversion identity.
+- [x] Three mock-only conversion fixtures passed; no real records changed, publishing or deployment.
+
 # Payment reconciliation around one authoritative payment record
 - [x] The saved payment decides gross, taxes, retirement and deductions; linked deposits are evidence of cash. No confirmation can change saved amounts.
 - [x] Business ledger: one row per payment at the saved gross, expandable to its saved inputs, expected net, combined deposits, each deposit and status.

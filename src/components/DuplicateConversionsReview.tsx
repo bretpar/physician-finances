@@ -23,7 +23,7 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
-import { useProjectedStreams, useManualPlannerConvert } from "@/hooks/useProjectedIncome";
+import { useProjectedStreams, useManualPlannerConvert, generateYearScopedProjectedPaychecks, buildPlannerOccurrenceConvertInput, employerRetirementReducesByStream, fsaConfigsByStream, healthcarePretaxByStream, type ProjectedIncomeStream, type ProjectedBonusEvent, type ProjectedIncomeOverride } from "@/hooks/useProjectedIncome";
 import { ledgerForIncomeType } from "@/lib/ledgerRouting";
 import { toCanonicalIncomeType } from "@/lib/filingTypes";
 
@@ -162,39 +162,41 @@ export function DuplicateConversionsReview() {
   });
 
   // Force-convert: delete the duplicate_skipped row, then re-run manual convert
-  // which creates a fresh planner_conversion + ledger row from the stream's planned fields.
+  // which creates a fresh planner_conversion + ledger row from the resolved occurrence.
   const forceConvertMutation = useMutation({
     mutationFn: async (row: DuplicateConversionRow) => {
-      const stream = row.stream_id ? streamById.get(row.stream_id) : null;
+      // Resolve the same occurrence set as the Planner before releasing the duplicate slot.
+      const [streamResult, bonusResult, overrideResult, incomeResult, companyResult] = await Promise.all([
+        supabase.from("projected_income_streams").select("*"),
+        supabase.from("projected_bonus_events").select("*"),
+        supabase.from("projected_income_overrides").select("*"),
+        supabase.from("income_entries").select("*"),
+        supabase.from("companies").select("id, name, company_type, employee_role, advanced_field_visibility"),
+      ]);
+      for (const result of [streamResult, bonusResult, overrideResult, incomeResult, companyResult]) {
+        if (result.error) throw result.error;
+      }
+      const allStreams = (streamResult.data || []) as ProjectedIncomeStream[];
+      const bonuses = (bonusResult.data || []) as ProjectedBonusEvent[];
+      const streamId = row.bonus_event_id ? bonuses.find((b) => b.id === row.bonus_event_id)?.stream_id : row.stream_id;
+      const stream = allStreams.find((s) => s.id === streamId);
       if (!stream) throw new Error("Planned stream no longer exists");
-      const incomeType = toCanonicalIncomeType(stream.company_type || "w2");
-      const bucket = ledgerForIncomeType(incomeType);
-
-      // Drop the blocking duplicate_skipped record
-      const { error: delErr } = await supabase
-        .from("planner_conversions").delete().eq("id", row.id);
+      const companies = (companyResult.data || []).map((c) => ({ id: c.id, name: c.name,
+        companyType: c.company_type, employeeRole: c.employee_role, advancedFieldVisibility: c.advanced_field_visibility }));
+      const employerReduces = employerRetirementReducesByStream(allStreams, companies as any);
+      const occurrences = generateYearScopedProjectedPaychecks(allStreams, bonuses, incomeResult.data as any,
+        (overrideResult.data || []) as ProjectedIncomeOverride[], [], [], employerReduces, null, undefined,
+        fsaConfigsByStream(allStreams, companies as any), Number(row.occurrence_date.slice(0, 4)),
+        healthcarePretaxByStream(allStreams, companies as any), companies);
+      const occurrence = occurrences.find((p) => p.date === row.occurrence_date &&
+        (row.bonus_event_id ? p.bonusEventId === row.bonus_event_id : p.streamId === streamId && p.type === "paycheck"));
+      if (!occurrence || occurrence.isSkipped) throw new Error("Planned occurrence is unavailable. Nothing was converted.");
+      const bucket = ledgerForIncomeType(toCanonicalIncomeType(stream.company_type || "w2"));
+      const { error: delErr } = await supabase.from("planner_conversions").delete().eq("id", row.id);
       if (delErr) throw delErr;
-
       await manualConvert.mutateAsync({
-        streamId: stream.id,
-        bonusEventId: row.bonus_event_id,
-        occurrenceDate: row.occurrence_date,
-        ledgerBucket: bucket,
-        label: stream.company,
-        sourceId: stream.source_id,
-        incomeType,
-        uiIncomeSubtype: stream.ui_income_subtype,
-        grossAmount: Number(stream.paycheck_amount) || 0,
-        taxesWithheld: Number(stream.taxes_withheld) || 0,
-        preTaxDeductions: Number(stream.pre_tax_deductions) || 0,
-        retirement401k: Number(stream.retirement_401k) || 0,
-        healthcareDeduction: Number(stream.healthcare_deduction) || 0,
-        hsaContribution: Number(stream.hsa_contribution) || 0,
-        federalWithholding: Number(stream.federal_withholding) || 0,
-        stateWithholding: Number(stream.state_withholding) || 0,
-        ssWithholding: Number(stream.ss_withholding) || 0,
-        medicareWithholding: Number(stream.medicare_withholding) || 0,
-        isBonus: Boolean(row.bonus_event_id),
+        ...buildPlannerOccurrenceConvertInput(occurrence, bucket),
+        employerRetirementReducesPaycheck: !!employerReduces[stream.id],
       });
     },
     onSuccess: () => {

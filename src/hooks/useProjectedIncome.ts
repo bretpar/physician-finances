@@ -606,6 +606,9 @@ export function useConfirmSuggestedMatch() {
   return useMutation({
     mutationFn: async (input: {
       streamId: string;
+      bonusEventId?: string | null;
+      /** Resolved bonus occurrence; never reconstruct it from parent paycheck defaults. */
+      occurrence?: ProjectedPaycheck;
       occurrenceDate: string;
       /** ID of the existing ledger row (income_entries.id for personal, transactions.id for business). */
       incomeEntryId: string;
@@ -615,13 +618,19 @@ export function useConfirmSuggestedMatch() {
       if (!user) throw new Error("Not authenticated");
       const orgId = await getUserOrgId();
 
-      // Idempotent pre-check
-      const { data: existing } = await supabase
-        .from("planner_conversions")
-        .select("id, income_entry_id, transaction_id")
-        .eq("stream_id", input.streamId)
-        .eq("occurrence_date", input.occurrenceDate)
-        .maybeSingle();
+      const bonusOccurrence = input.bonusEventId ? input.occurrence : null;
+      if (input.bonusEventId && (!bonusOccurrence || bonusOccurrence.type !== "bonus" ||
+        bonusOccurrence.bonusEventId !== input.bonusEventId || bonusOccurrence.streamId !== input.streamId ||
+        bonusOccurrence.date !== input.occurrenceDate)) {
+        throw new Error("The bonus occurrence is unavailable. Refresh the Planner before confirming.");
+      }
+      const conversionQuery = () => {
+        const q = supabase.from("planner_conversions").select("id, income_entry_id, transaction_id");
+        return input.bonusEventId ? q.eq("bonus_event_id", input.bonusEventId)
+          : q.eq("stream_id", input.streamId).eq("occurrence_date", input.occurrenceDate);
+      };
+      // Bonuses have their own conversion identity, separate from same-day paychecks.
+      const { data: existing } = await conversionQuery().maybeSingle();
 
       let conversionId: string | null = (existing as any)?.id ?? null;
       // A planned paycheck already recorded keeps its destination. Another
@@ -644,8 +653,8 @@ export function useConfirmSuggestedMatch() {
           .insert({
             user_id: user.id,
             organization_id: orgId,
-            stream_id: input.streamId,
-            bonus_event_id: null,
+            stream_id: input.bonusEventId ? null : input.streamId,
+            bonus_event_id: input.bonusEventId ?? null,
             occurrence_date: input.occurrenceDate,
             ledger_bucket: input.ledgerBucket,
             income_entry_id: input.ledgerBucket === "personal" ? input.incomeEntryId : null,
@@ -658,12 +667,7 @@ export function useConfirmSuggestedMatch() {
         if (error) {
           // Race: treat as already converted
           if ((error as any).code !== "23505") throw error;
-          const { data: again } = await supabase
-            .from("planner_conversions")
-            .select("id")
-            .eq("stream_id", input.streamId)
-            .eq("occurrence_date", input.occurrenceDate)
-            .maybeSingle();
+          const { data: again } = await conversionQuery().maybeSingle();
           conversionId = (again as any)?.id ?? null;
         } else {
           conversionId = (inserted as any).id as string;
@@ -701,16 +705,16 @@ export function useConfirmSuggestedMatch() {
 
           const s: any = stream || {};
           const ov: any = overrideRow || {};
-          const gross = Number(ov.paycheck_amount ?? s.paycheck_amount ?? 0) || 0;
-          const detail = resolveOccurrenceDetail(s as ProjectedIncomeStream, overrideRow as any);
-          const payrollDetail = occurrencePayrollDetail(s.notes, ov.notes, !!overrideRow && ov.action === "modify");
-          const employerRetirementContribution = Number(
+          const gross = bonusOccurrence ? bonusOccurrence.grossAmount : Number(ov.paycheck_amount ?? s.paycheck_amount ?? 0) || 0;
+          const detail = bonusOccurrence ?? resolveOccurrenceDetail(s as ProjectedIncomeStream, overrideRow as any);
+          const payrollDetail = bonusOccurrence ? bonusOccurrence.payrollDetail ?? {} : occurrencePayrollDetail(s.notes, ov.notes, !!overrideRow && ov.action === "modify");
+          const employerRetirementContribution = bonusOccurrence ? (bonusOccurrence.employerMatchEstimated ? 0 : Number(bonusOccurrence.employerRetirementContribution ?? 0)) : Number(
             overrideRow && ov.action === "modify"
               ? ov.employer_retirement_contribution ?? 0
               : s.employer_retirement_contribution ?? 0,
           ) || 0;
           const plannerNotes = Object.keys(payrollDetail).length > 0
-            ? plannerRecordNotes(false, payrollDetail)
+            ? plannerRecordNotes(!!bonusOccurrence, payrollDetail)
             : undefined;
           const { data: employer, error: employerError } = s.source_id
             ? await supabase.from("companies").select("advanced_field_visibility").eq("id", s.source_id).maybeSingle()
@@ -721,7 +725,7 @@ export function useConfirmSuggestedMatch() {
             ov.new_date || input.occurrenceDate, readPlannerFsa(overrideRow ? ov.notes : s.notes));
           // Canonical mapping — splits the planner aggregate pre-tax amount so
           // health/HSA are never double-counted inside "Other pre-tax".
-          const mapped = buildOccurrenceLedgerFields({
+          const mapped = bonusOccurrence ? buildOccurrenceLedgerFields(bonusOccurrence) : buildOccurrenceLedgerFields({
             grossAmount: gross,
             taxesWithheld: detail.taxesWithheld,
             retirement401k: Number(ov.retirement_401k ?? s.retirement_401k ?? 0) || 0,
@@ -812,18 +816,18 @@ export function useConfirmSuggestedMatch() {
           const s: any = stream || {};
           const ov: any = overrideRow || {};
           const tx: any = txRow || {};
-          const gross = Number(ov.paycheck_amount ?? s.paycheck_amount ?? 0) || 0;
-          const detail = resolveOccurrenceDetail(s as ProjectedIncomeStream, overrideRow as any);
-          const payrollDetail = occurrencePayrollDetail(s.notes, ov.notes, !!overrideRow && ov.action === "modify");
-          const employerRetirementContribution = Number(
+          const gross = bonusOccurrence ? bonusOccurrence.grossAmount : Number(ov.paycheck_amount ?? s.paycheck_amount ?? 0) || 0;
+          const detail = bonusOccurrence ?? resolveOccurrenceDetail(s as ProjectedIncomeStream, overrideRow as any);
+          const payrollDetail = bonusOccurrence ? bonusOccurrence.payrollDetail ?? {} : occurrencePayrollDetail(s.notes, ov.notes, !!overrideRow && ov.action === "modify");
+          const employerRetirementContribution = bonusOccurrence ? (bonusOccurrence.employerMatchEstimated ? 0 : Number(bonusOccurrence.employerRetirementContribution ?? 0)) : Number(
             overrideRow && ov.action === "modify"
               ? ov.employer_retirement_contribution ?? 0
               : s.employer_retirement_contribution ?? 0,
           ) || 0;
           const plannerNotes = Object.keys(payrollDetail).length > 0
-            ? plannerRecordNotes(false, payrollDetail)
+            ? plannerRecordNotes(!!bonusOccurrence, payrollDetail)
             : undefined;
-          const mapped = buildOccurrenceLedgerFields({
+          const mapped = bonusOccurrence ? buildOccurrenceLedgerFields(bonusOccurrence) : buildOccurrenceLedgerFields({
             grossAmount: gross,
             taxesWithheld: detail.taxesWithheld,
             retirement401k: Number(ov.retirement_401k ?? s.retirement_401k ?? 0) || 0,
@@ -924,7 +928,7 @@ export async function upsertBusinessIncomeMirror(args: {
     .limit(1)
     .maybeSingle();
   const { error } = existingIe
-    ? await supabase.from("income_entries").update(args.fields as any).eq("id", (existingIe as any).id)
+    ? await supabase.from("income_entries").update({ ...args.fields, notes: args.notes } as any).eq("id", (existingIe as any).id)
     : await supabase.from("income_entries").insert({
         user_id: args.userId,
         organization_id: args.organizationId,
@@ -1046,6 +1050,26 @@ export function buildPlannedPersonalEntryFields(input: {
     ...ledger,
     tax_category: "ordinary",
     notes: plannerRecordNotes(input.isBonus, input.payrollDetail),
+  };
+}
+
+/** Serialize a resolved Planner occurrence without inheriting parent paycheck amounts. */
+export function buildPlannerOccurrenceConvertInput(p: ProjectedPaycheck, ledgerBucket: "personal" | "business") {
+  return {
+    streamId: p.streamId, bonusEventId: p.bonusEventId ?? null, occurrenceDate: p.date,
+    ledgerBucket, label: p.label, sourceId: p.streamSourceId ?? null,
+    incomeType: p.streamCompanyType || (ledgerBucket === "business" ? "1099_schedule_c" : "w2"),
+    uiIncomeSubtype: p.streamCompanyType ?? null,
+    grossAmount: p.grossAmount, taxesWithheld: p.taxesWithheld, preTaxDeductions: p.preTaxDeductions,
+    fsaDeductions: p.fsaDeductions, payrollDetail: p.payrollDetail ?? null,
+    hasDetailedBreakdown: !!p.hasDetailedBreakdown, stateSeparate: !!p.stateSeparate,
+    retirement401k: p.retirement401k,
+    employerRetirementContribution: p.employerMatchEstimated ? 0 : Number(p.employerRetirementContribution ?? 0),
+    employerMatchEstimated: !!p.employerMatchEstimated,
+    healthcareDeduction: p.healthcareDeduction, hsaContribution: p.hsaContribution,
+    federalWithholding: Number(p.federalWithholding ?? 0), stateWithholding: Number(p.stateWithholding ?? 0),
+    ssWithholding: Number(p.ssWithholding ?? 0), medicareWithholding: Number(p.medicareWithholding ?? 0),
+    additionalTaxReserve: Number(p.additionalTaxReserve ?? 0), isBonus: p.type === "bonus",
   };
 }
 

@@ -2148,6 +2148,8 @@ export default function ProjectedIncome() {
                                       : entry.suggestedIncomeId!;
                                     confirmSuggested.mutate({
                                       streamId: entry.streamId,
+                                      bonusEventId: entry.bonusEventId ?? null,
+                                      occurrence: entry.type === "bonus" ? entry : undefined,
                                       occurrenceDate: entry.date,
                                       incomeEntryId: ledgerId,
                                       ledgerBucket: bucket,

@@ -29,7 +29,7 @@ import { postTaxTotal, retirementCashSplit, withPayrollDetail, type PayrollDetai
 
 /** Notes for a paycheck recorded from the Planner, carrying its labelled payroll detail. */
 export function plannerRecordNotes(isBonus: boolean, detail?: PayrollDetail | null): string {
-  return withPayrollDetail(`From planner${isBonus ? " (bonus)" : ""}`, isBonus ? null : detail);
+  return withPayrollDetail(`From planner${isBonus ? " (bonus)" : ""}`, detail);
 }
 
 export interface OccurrenceLedgerSource {
