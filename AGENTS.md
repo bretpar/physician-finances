@@ -46,7 +46,6 @@ Only change app code if the test reveals a real app bug.
 - Planner employer overrides use `plannerEmployerMode`/`plannerEmployerNotes` notes metadata: manual zero wins, unmarked legacy zero stays automatic; `buildOccurrenceLedgerFields` drops `employerMatchEstimated` amounts unless confirmed at conversion. Why: keep user intent, never invent actual contributions.
 - Saving an actual paycheck with a formula estimate needs explicit acceptance, stored as manual provenance; saved paychecks hydrate in manual mode. Why: estimates are not deposits; formula edits must not change history.
 - Settings is a five-group landing (`?group=`, `settingsGroupForParams`); `?company`/`?section` links land in Companies; Link Review lives under Help. Why: deep links must still reveal their editor.
-- Planner match confirmation: `buildConfirmMatchPatch`; payroll enrichment only for a proven raw import (`isImportedOnlyIncomeRow`).
 - Investment taxable income comes only from `computeInvestmentPosition`: it owns explicitly capital Personal Income rows; generic losses stay ordinary and flagged; duplicates count once only when proven; no-basis sales count $0, flagged; personal dividends/interest join only NIIT. Why: one figure, records untouched.
 - `useTaxEstimate` scopes dated records via `isInTaxYear` in `scopedTaxData`; unfiltered sets only for matching.
 - Dashboard Business Profit scopes `computeBusinessSummary` by `taxYear`/`asOf`; Reports/PDF/CSV only via `src/lib/reports*.ts` builders (gross liabilities, credits once). Why: no page-local math.
@@ -56,5 +55,3 @@ Only change app code if the test reveals a real app bug.
 - Estimated payments count by saved `applied_tax_year`/`applied_quarter`; reports cut them at `paymentReportCutoff`, not the income cutoff. Why: a January Q4 payment counts once, in the prior year.
 - Safe harbor: `safeHarbor.ts` + `prior_year_tax_inputs` (legacy `last_year_tax` through 2026); paid side only `federalCoverage.ts` (reviewed withholding + `jurisdiction=federal`). Why: never infer.
 - Planned W-2 FICA: only `walkPayrollTax` via `applyPlannedPayrollTax`; saved amounts enter through `plannedSavedPayrollAmounts` (daily job too); pay dates via `nextRecurringPayDate`. Why: one paycheck everywhere.
-- Annual Setup pages 1–2 edit only the draft; paycheck and year both price via `resolveSetupPaycheck`; hiding a field never changes money (rules in `annualSetupEdits.ts`).
-- 1099/K-1 health insurance deductibility is `healthNondeductible` in the notes payroll detail (absent = deductible); only `sumOwnerHealthcareDeduction` and `getProjectedTotals` read it, and a detailed self-employed override's premium is taken out of its pre-tax aggregate. Why: one AGI deduction, premium and cash untouched, W-2 unaffected.

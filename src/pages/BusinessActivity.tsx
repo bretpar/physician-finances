@@ -1514,7 +1514,7 @@ export default function Transactions() {
         companyById.has(e.source_id) &&
         (filterCompany === "all" || e.source_id === filterCompany)
       )
-      .reduce((s, e) => s + Number((e as any).healthcare_deduction || 0) + Number(e.retirement_401k || 0) + Number(e.pre_tax_deductions || 0), 0);
+      .reduce((s, e) => s + (readPayrollDetail((e as any).notes).healthNondeductible ? 0 : Number((e as any).healthcare_deduction || 0)) + Number(e.retirement_401k || 0) + Number(e.pre_tax_deductions || 0), 0);
     return {
       revenue: shared.revenue,
       expenses: shared.deductions,

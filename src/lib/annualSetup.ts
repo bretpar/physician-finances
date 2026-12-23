@@ -917,7 +917,7 @@ function sourceKindFor(companyType: FilingType): string {
   return "1099_schedule_c";
 }
 
-function streamFieldsFor(source: SetupSource, p: SetupPaycheckPreview, startDate: string, baseNotes: string, fund?: RetirementFunding): Record<string, unknown> {
+function streamFieldsFor(source: SetupSource, p: SetupPaycheckPreview, startDate: string, baseNotes: string, fund?: RetirementFunding, healthNondeductible?: boolean): Record<string, unknown> {
   const isW2 = source.incomeType === "w2";
   const f = source.fields;
   return {
@@ -949,6 +949,8 @@ function streamFieldsFor(source: SetupSource, p: SetupPaycheckPreview, startDate
       ...(isW2 ? { pension: p.pension, pensionPretax: p.pensionPreTax > 0, pension415: source.pension415, employerDb: p.employerDb } : {}),
       // The saved schedule's own funding methods carry to its successor; a new source follows its company's defaults.
       ...(fund ? { fund } : {}),
+      // The saved schedule's 1099 / K-1 health insurance treatment carries to its successor.
+      ...(!isW2 && healthNondeductible ? { healthNondeductible: true } : {}),
     })),
   };
 }
@@ -1065,6 +1067,7 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
     }
     const fsaAt = (date: string) => setupEmployerFsa(src, companyById.get(sourceId!), date);
     const baseNotes = stripPayrollDetail(existing?.notes ?? "");
+    const baseHealthNondeductible = readPayrollDetail(existing?.notes).healthNondeductible === true;
     // The copied paycheck's funding methods win part by part; otherwise the saved schedule's carry on.
     const fundingCompany = companyById.get(sourceId!);
     const newFundingDefaults = (src.incomeType === "1099" || src.incomeType === "k1") && !existing && !src.representativeEntryId
@@ -1087,7 +1090,7 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
     if (src.incomeType === "w2" && stateApplies && p.state <= 0 && src.fields.state.mode !== "entered") {
       issues.push({ sourceKey: src.key, level: "note", message: `${label}: state withholding is not estimated automatically. Enter it if your state withholds.` });
     }
-    const fields = streamFieldsFor(src, p, startDate, baseNotes, baseFund);
+    const fields = streamFieldsFor(src, p, startDate, baseNotes, baseFund, baseHealthNondeductible);
     // The schedule this source's plan starts on, for dated benefit changes below.
     let segment: ProjectedIncomeStream;
     let segmentFields: Record<string, unknown> | null = null;
@@ -1131,7 +1134,7 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
         current = applyBenefitChanges(current, group.changes);
         const start = String(segment.start_date);
         const p2 = resolveSetupPaycheck(current, year, start, fsaAt(start));
-        const f2 = streamFieldsFor(current, p2, start, baseNotes, baseFund);
+        const f2 = streamFieldsFor(current, p2, start, baseNotes, baseFund, baseHealthNondeductible);
         const endDate = segment.end_date;
         Object.assign(segment, f2, { end_date: endDate });
         if (segmentFields) Object.assign(segmentFields, f2, { end_date: endDate });
@@ -1151,7 +1154,7 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
       else plan.end_streams.push(change.endExisting);
       current = applyBenefitChanges(current, group.changes);
       const nextPaycheck = resolveSetupPaycheck(current, year, change.successorStartDate, fsaAt(change.successorStartDate));
-      const nextFields = streamFieldsFor(current, nextPaycheck, change.successorStartDate, baseNotes, baseFund);
+      const nextFields = streamFieldsFor(current, nextPaycheck, change.successorStartDate, baseNotes, baseFund, baseHealthNondeductible);
       const next = asStream(id, sourceId, nextFields, existing);
       streams.push(next);
       streamById.set(id, next);
