@@ -19,7 +19,7 @@ import { usePersonalIncomeEntries } from "@/hooks/usePersonalIncome";
 import { useTransactions, useTransactionHistory } from "@/hooks/useTransactions";
 import { useLineageConfirmationsQuery } from "@/hooks/useLineageConfirmations";
 import { parseLineageConfirmations } from "@/lib/paymentResolution";
-import { resolveLineageForTaxContext, confirmedGrossByTransactionId } from "@/lib/lineageContext";
+import { resolveLineageForTaxContext, confirmedGrossByTransactionId, confirmedBonusTransactionIds } from "@/lib/lineageContext";
 import { useTaxSettings, resolveEffectiveSsWageCap } from "@/hooks/useTaxSettings";
 import { useMileageYTD, getMileageEntryDeduction } from "@/hooks/useMileage";
 import { useProjectedStreams, useProjectedBonuses, generateYearScopedProjectedPaychecks, getProjectedTotals, useStreamOverrides, usePlannerConversions } from "@/hooks/useProjectedIncome";
@@ -961,6 +961,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
       allIncomeEntries: (incomeEntries || []) as any[],
       countedIncomeEntries: (reconciledIncomeEntries || []) as any[],
       confirmedGroupIds: lineageConfirmations,
+      confirmedBonusTransactionIds: confirmedBonusTransactionIds(plannerConversions as any),
     }) as { transactions: any[]; incomeEntries: NonNullable<typeof reconciledIncomeEntries>; findings: MergeLineageFinding[] };
     const replacementContext = excludeIncomeTransactionFromTaxContext(
       lineage.transactions as typeof matchingTxs,
@@ -1047,7 +1048,7 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
         matchingTransactions: matchingTxs,
       },
     };
-  }, [currentYear, transactions, reconciledIncomeEntries, personalEntries, stockTxs, investmentEntries, companies, rates?.businessStateTaxApplicationMode, rates?.businessStateTaxCompanyIds, todayStr, currentYear, options.excludeTransactionId, options.excludeInvestmentEntryId, lineageConfirmations, transactionHistory, incomeEntries, incomeClassifier, ytdBusinessReconciliation, ytdBusinessReconciliationActual]);
+  }, [currentYear, transactions, reconciledIncomeEntries, personalEntries, stockTxs, investmentEntries, companies, rates?.businessStateTaxApplicationMode, rates?.businessStateTaxCompanyIds, todayStr, currentYear, options.excludeTransactionId, options.excludeInvestmentEntryId, lineageConfirmations, transactionHistory, incomeEntries, incomeClassifier, ytdBusinessReconciliation, ytdBusinessReconciliationActual, plannerConversions]);
 
   // Every saved input the calculation reads must have loaded once before any
   // estimate is produced: a Planner override or conversion arriving late used

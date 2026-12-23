@@ -165,11 +165,9 @@ async function convertOne(args: ConvertOneArgs): Promise<"converted" | "duplicat
 
   // 1. Pre-check existence in planner_conversions (cheap, avoids RLS no-op insert noise)
   if (bonusEventId) {
-    const { data: existing } = await supabase
-      .from("planner_conversions")
-      .select("id")
-      .eq("bonus_event_id", bonusEventId)
-      .maybeSingle();
+    // A recurring bonus converts one occurrence at a time (bonus + date).
+    const q = supabase.from("planner_conversions").select("id").eq("bonus_event_id", bonusEventId);
+    const { data: existing } = await (paycheck.bonusRecurring ? q.eq("occurrence_date", paycheck.date) : q).maybeSingle();
     if (existing) return "exists";
   } else {
     const { data: existing } = await supabase

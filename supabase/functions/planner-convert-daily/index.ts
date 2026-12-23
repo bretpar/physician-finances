@@ -5,10 +5,8 @@
 // using the service role key. Idempotent: the planner_conversions unique
 // constraints prevent double-conversion if cron fires more than once per day.
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { resolveOccurrence, ledgerFields, applyFsa, applyPayrollTax, healthcarePretax, recordedFicaWages, findLikelyRecordedMatch, recordNotes, payrollIdentityForYear } from "./calc.ts";
-import {
-  nextRecurringPayDate, addRecurringMonths, createPayrollConversionSequence,
-} from "../_shared/payrollTaxCore.ts";
+import { generateOccurrences as generateDueOccurrences, resolveOccurrence, ledgerFields, applyFsa, applyPayrollTax, healthcarePretax, recordedFicaWages, findLikelyRecordedMatch, bonusOccurrenceKey, recordNotes, payrollIdentityForYear } from "./calc.ts";
+import { createPayrollConversionSequence } from "../_shared/payrollTaxCore.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -86,15 +84,10 @@ function isBusinessType(t: string): boolean {
   return BUSINESS_TYPES.has((t || "").toLowerCase().trim());
 }
 
-const ROLLOVER_LOOKBACK_DAYS = 31;
 function addDays(d: Date, n: number) { const r = new Date(d); r.setDate(r.getDate() + n); return r; }
-// One recurrence rule shared with the Income Planner (src/lib/paySchedule.ts):
-// a Jan 31 monthly schedule pays Feb 28, then Mar 28.
-const addMonths = addRecurringMonths;
 function ymd(d: Date) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
-const nextDate = (cur: Date, freq: string, custom: number | null) => nextRecurringPayDate(cur, freq, custom);
 
 interface OccurrenceRaw {
   date: string;
@@ -116,6 +109,8 @@ interface OccurrenceRaw {
   type: "paycheck" | "bonus";
   streamId: string;
   bonusId: string | null;
+  /** Recurring (quarterly) bonus: each occurrence date converts on its own. */
+  bonusRecurring?: boolean;
   isSkipped: boolean;
 }
 
@@ -129,89 +124,6 @@ function normalizeType(raw: string | null | undefined) {
   if (v === "w2" || v === "w2_user" || v === "w2_partner") return "w2";
   if (v === "k1") return "k1_partnership";
   return v;
-}
-
-function generateOccurrences(
-  streams: Stream[],
-  bonuses: Bonus[],
-  overrides: Override[],
-  todayStr: string,
-): OccurrenceRaw[] {
-  const overrideMap = new Map<string, Override>();
-  for (const o of overrides) overrideMap.set(`${o.stream_id}:${o.override_date}`, o);
-  const out: OccurrenceRaw[] = [];
-  const today = new Date(todayStr + "T00:00:00");
-  const yearStart = new Date(today.getFullYear() + "-01-01T00:00:00");
-  const yearStartStr = ymd(yearStart);
-  // Mirrors generateYearScopedProjectedPaychecks: an occurrence belongs to the
-  // year of its FINAL date (after a date override) and is due on that date.
-  // The scheduled-date window widens only as far as a moved occurrence needs.
-  const movedFrom = new Map<string, { min: Date; max: Date }>();
-  for (const o of overrides) {
-    if (o.action !== "modify" || !o.new_date || o.new_date === o.override_date) continue;
-    const d = new Date(o.override_date + "T00:00:00");
-    if (Number.isNaN(d.getTime())) continue;
-    const w = movedFrom.get(o.stream_id);
-    if (!w) movedFrom.set(o.stream_id, { min: d, max: d });
-    else { if (d < w.min) w.min = d; if (d > w.max) w.max = d; }
-  }
-  // Year rollover (mirrors rolloverScanStart in src/lib/plannerConversion.ts):
-  // a late-December paycheck still unprocessed when the year changed stays
-  // eligible for ROLLOVER_LOOKBACK_DAYS instead of being dropped on January 1.
-  const lookbackStr = ymd(addDays(today, -ROLLOVER_LOOKBACK_DAYS));
-  const scanStartStr = lookbackStr < yearStartStr ? lookbackStr : yearStartStr;
-  const scanStart = new Date(scanStartStr + "T00:00:00");
-  const due = (date: string) => date <= todayStr && date >= scanStartStr;
-
-  for (const s of streams) {
-    if (!s.is_active || !s.include_in_tax) continue;
-    const start = new Date(s.start_date + "T00:00:00");
-    const moved = movedFrom.get(s.id);
-    const windowEnd = moved && moved.max > today ? moved.max : today;
-    const end = s.end_date ? new Date(s.end_date + "T00:00:00") : windowEnd;
-
-    if (s.pay_frequency === "single") {
-      const dStr = ymd(start);
-      const r = resolveOccurrence(s, overrideMap.get(`${s.id}:${dStr}`), dStr);
-      if (r.date <= todayStr) out.push({ ...r, type: "paycheck", streamId: s.id, bonusId: null });
-      continue;
-    }
-
-    let cur = start;
-    const windowStart = moved && moved.min < scanStart ? moved.min : scanStart;
-    const effectiveStart = start < windowStart ? windowStart : start;
-    while (cur < effectiveStart) cur = nextDate(cur, s.pay_frequency, s.custom_interval_days);
-    while (cur <= end && cur <= windowEnd) {
-      const dStr = ymd(cur);
-      const r = resolveOccurrence(s, overrideMap.get(`${s.id}:${dStr}`), dStr);
-      if (due(r.date)) out.push({ ...r, type: "paycheck", streamId: s.id, bonusId: null });
-      cur = nextDate(cur, s.pay_frequency, s.custom_interval_days);
-    }
-  }
-
-  for (const b of bonuses) {
-    const s = streams.find((x) => x.id === b.stream_id);
-    if (!s?.is_active) continue;
-    const base = new Date(b.scheduled_date + "T00:00:00");
-    const dates: Date[] = [];
-    if (b.frequency === "one-time" || b.frequency === "annual") {
-      if (base <= today) dates.push(base);
-    } else if (b.frequency === "quarterly") {
-      let d = base;
-      while (d <= today) { dates.push(d); d = addMonths(d, 3); }
-    }
-    for (const d of dates) {
-      out.push({
-        date: ymd(d), amount: b.amount, taxesWithheld: b.taxes_withheld,
-        retirement401k: 0, employerRetirement: 0, preTaxDeductions: 0, healthcareDeduction: 0, hsaContribution: 0,
-        federalWithholding: 0, stateWithholding: 0, ssWithholding: 0, medicareWithholding: 0,
-        additionalTaxReserve: 0, hasDetailedBreakdown: false, stateSeparate: false,
-        type: "bonus", streamId: b.stream_id, bonusId: b.id, isSkipped: false,
-      });
-    }
-  }
-  // Pay-date order, so each employer's year-to-date wages build up correctly.
-  return out.sort((a, b) => a.date.localeCompare(b.date));
 }
 
 Deno.serve(async (req) => {
@@ -297,7 +209,8 @@ Deno.serve(async (req) => {
     const streams = (streamsRes.data || []) as Stream[];
     const bonuses = (bonusesRes.data || []) as Bonus[];
     const overrides = (overridesRes.data || []) as Override[];
-    const occurrences = generateOccurrences(streams, bonuses, overrides, today);
+    const occurrences = generateDueOccurrences(streams, bonuses, overrides, today) as OccurrenceRaw[];
+    const recurringBonusIds = new Set(bonuses.filter((b) => b.frequency === "quarterly").map((b) => b.id));
 
     // Company closure (same rule as src/lib/companyClosure.ts): an occurrence
     // dated in [closed_on, reopened_on) is never auto-converted, including by a
@@ -405,7 +318,7 @@ Deno.serve(async (req) => {
     // Ledger row → the occurrence that already owns it through a saved conversion.
     const rowOwners = new Map<string, string>();
     for (const c of (ownedRes.data || []) as any[]) {
-      const key = c.bonus_event_id ? `bonus:${c.bonus_event_id}` : c.stream_id && c.occurrence_date ? `stream:${c.stream_id}:${c.occurrence_date}` : null;
+      const key = c.bonus_event_id ? bonusOccurrenceKey(c.bonus_event_id, c.occurrence_date, recurringBonusIds.has(c.bonus_event_id)) : c.stream_id && c.occurrence_date ? `stream:${c.stream_id}:${c.occurrence_date}` : null;
       if (!key) continue;
       if (c.income_entry_id) rowOwners.set(c.income_entry_id, key);
       if (c.transaction_id) rowOwners.set(c.transaction_id, key);
@@ -428,7 +341,7 @@ Deno.serve(async (req) => {
       const isBusiness = isBusinessType(incomeType);
       const bucket = isBusiness ? "business" : "personal";
       const likelyMatch = () => findLikelyRecordedMatch(
-        { date: occ.date, amount: occ.amount, bonusId: occ.bonusId }, stream,
+        { date: occ.date, amount: occ.amount, bonusId: occ.bonusId, bonusRecurring: occ.bonusRecurring }, stream,
         bucket === "business" ? recordedBusiness : recordedIncome,
         { bucket, used: bucket === "business" ? usedBusiness : usedIncome, owners: rowOwners },
       );
@@ -436,7 +349,10 @@ Deno.serve(async (req) => {
 
       // Idempotency check
       const existsQ = occ.bonusId
-        ? admin.from("planner_conversions").select("id, status").eq("bonus_event_id", occ.bonusId).maybeSingle()
+        // A recurring bonus converts one occurrence at a time (bonus + date).
+        ? (occ.bonusRecurring
+          ? admin.from("planner_conversions").select("id, status").eq("bonus_event_id", occ.bonusId).eq("occurrence_date", occ.date).maybeSingle()
+          : admin.from("planner_conversions").select("id, status").eq("bonus_event_id", occ.bonusId).maybeSingle())
         : admin.from("planner_conversions").select("id, status").eq("stream_id", stream.id).eq("occurrence_date", occ.date).maybeSingle();
       const { data: existing } = await existsQ;
       if (existing) {

@@ -80,7 +80,7 @@ import {
   useAddStream, useUpdateStream, useDeleteStream, useChangeStreamFromDate,
   useAddBonus, useDeleteBonus, useUpdateBonus,
   useAddOverride, useUpdateOverride, useDeleteOverride,
-  usePlannerConversions, useConfirmSuggestedMatch, useManualPlannerConvert,
+  usePlannerConversions, useConfirmSuggestedMatch, useManualPlannerConvert, buildPlannerOccurrenceConvertInput,
   generateYearScopedProjectedPaychecks, employerRetirementReducesByStream, getProjectedTotals, getProjectedFederalWithholdingBreakdown,
   isStreamExpired, resolveOccurrenceDetail,
   type ProjectedIncomeStream, type ProjectedPaycheck, type ProjectedIncomeOverride,
@@ -1660,7 +1660,12 @@ export default function ProjectedIncome() {
         medicareWithholding: Number(entry.medicareWithholding ?? detail?.medicareWithholding ?? stream?.medicare_withholding ?? 0),
         additionalTaxReserve: Number(detail?.additionalTaxReserve ?? stream?.additional_tax_reserve ?? 0),
         isBonus: entry.type === "bonus",
-
+        // A bonus is recorded from its own occurrence: its own withholding and
+        // net amount, never the parent paycheck's withholding or tax reserve.
+        ...(entry.type === "bonus"
+          ? (({ employerRetirementContribution: _c, employerMatchEstimated: _m, ...own }) => own)(
+              buildPlannerOccurrenceConvertInput(entry, isBusiness ? "business" : "personal"))
+          : {}),
       },
       {
         onSuccess: () => {
@@ -2149,7 +2154,7 @@ export default function ProjectedIncome() {
                                     confirmSuggested.mutate({
                                       streamId: entry.streamId,
                                       bonusEventId: entry.bonusEventId ?? null,
-                                      occurrence: entry.type === "bonus" ? entry : undefined,
+                                      occurrence: entry,
                                       occurrenceDate: entry.date,
                                       incomeEntryId: ledgerId,
                                       ledgerBucket: bucket,

@@ -354,3 +354,34 @@ export function describeUncountedRetirement(records: ReadonlyArray<UncountedReti
   });
   return `Recorded but not counted: ${parts.join("; ")}. ${records.length === 1 ? "It is" : "They are"} saved on a payment record that was merged into bank deposits, and that match is not confirmed, so ${records.length === 1 ? "it is" : "they are"} in no contribution total or deduction.`;
 }
+
+/**
+ * A bank deposit the user confirmed as a Planner BONUS: the linked payment
+ * record holds the confirmed gross, the bank row only the net cash received.
+ * The payment counts at its saved gross, in memory only (same marker as merge
+ * lineage, so displays and the estimate read one amount). Applied only when
+ * the records prove it: an imported bank row recorded through that bonus's
+ * conversion, with exactly one linked payment record carrying the same
+ * conversion and a gross above zero. Anything else keeps the deposit.
+ */
+export function applyConfirmedBonusMatchGross<T extends Record<string, any>>(
+  transactions: T[],
+  incomeEntries: ReadonlyArray<Record<string, any>>,
+  bonusTransactionIds: ReadonlySet<string> | undefined,
+): T[] {
+  if (!bonusTransactionIds?.size) return transactions;
+  let changed = false;
+  const out = transactions.map((t) => {
+    if (!bonusTransactionIds.has(String(t.id)) || t.status !== "active" || t.transaction_type !== "income") return t;
+    if (t.source_type !== "plaid" || t.origin_type !== "planner_converted" || !t.origin_planner_conversion_id) return t;
+    if (t.lineage_net_deposit != null) return t;
+    const linked = incomeEntries.filter((e) => e.linked_transaction_id === t.id && e.status !== "merged");
+    if (linked.length !== 1 || linked[0].origin_planner_conversion_id !== t.origin_planner_conversion_id) return t;
+    const gross = num(linked[0].paycheck_amount);
+    const deposit = Math.abs(num(t.amount));
+    if (gross <= 0 || near(gross, deposit)) return t;
+    changed = true;
+    return { ...t, amount: Math.sign(Number(t.amount) || 1) * gross, lineage_net_deposit: deposit } as T;
+  });
+  return changed ? out : transactions;
+}

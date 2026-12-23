@@ -134,3 +134,73 @@ describe("three Planner conversion QA paths", () => {
     expect(state.db.projected_income_streams[0].healthcare_deduction).toBe(200);
   });
 });
+
+describe("five Planner conversion QA defects (after 7598613c)", () => {
+  const movedOverride = (): Row => ({ id: "ov1", stream_id: "s1", override_date: "2027-04-15", new_date: "2027-04-20", action: "modify",
+    paycheck_amount: 6200, taxes_withheld: 0, retirement_401k: 300, employer_retirement_contribution: 0, pre_tax_deductions: 0,
+    healthcare_deduction: 250, hsa_contribution: 0, federal_withholding: 0, state_withholding: 0, ss_withholding: 0,
+    medicare_withholding: 0, additional_tax_reserve: 0, has_detailed_breakdown: false,
+    notes: withPayrollDetail("edit", { healthNondeductible: true }) });
+
+  it.each([["from the Planner row", true], ["from Taxes match review", false]])(
+    "1. a moved payment confirmed %s keeps its own gross, deductions and insurance choice", async (_label, withOccurrence) => {
+      state.db.projected_income_streams[0].notes = "";
+      state.db.projected_income_overrides = [movedOverride()];
+      state.db.transactions = [{ id: "bank-1", amount: 5500, transaction_date: "2027-04-20", user_id: "fixture-user" }];
+      const moved = occurrences().find((p) => p.type === "paycheck")!;
+      expect(moved.date).toBe("2027-04-20");
+      const { result } = renderHook(() => useConfirmSuggestedMatch(), { wrapper });
+      await result.current.mutateAsync({ streamId: "s1", occurrence: withOccurrence ? moved : undefined,
+        occurrenceDate: "2027-04-20", incomeEntryId: "bank-1", ledgerBucket: "business" });
+      const saved = state.db.income_entries[0];
+      expect(saved.gross_amount).toBe(6200);
+      expect(saved.retirement_401k).toBe(300);
+      expect(saved.healthcare_deduction).toBe(250);
+      expect(readPayrollDetail(saved.notes).healthNondeductible).toBe(true);
+      expect(saved.deposited_amount).toBe(5500);
+      expect(state.db.projected_income_overrides[0]).toMatchObject({ paycheck_amount: 6200, new_date: "2027-04-20" });
+    });
+
+  it("2. a manually recorded W-2 bonus saves its own withholding and net, not the paycheck's", async () => {
+    Object.assign(state.db.projected_income_streams[0], { company_type: "w2", ui_income_subtype: "w2", notes: "",
+      taxes_withheld: 1050, federal_withholding: 650, state_withholding: 200, ss_withholding: 300, medicare_withholding: 100,
+      healthcare_deduction: 200, retirement_401k: 500, additional_tax_reserve: 50 });
+    state.db.companies[0].company_type = "w2";
+    state.db.projected_bonus_events = [{ id: "bonus1", stream_id: "s1", name: "Bonus", amount: 2000,
+      taxes_withheld: 440, scheduled_date: "2027-05-10", frequency: "one-time" }];
+    const bonus = occurrences().find((p) => p.type === "bonus")!;
+    const { result } = renderHook(() => useManualPlannerConvert(), { wrapper });
+    await result.current.mutateAsync(buildPlannerOccurrenceConvertInput(bonus, "personal"));
+    const saved = state.db.income_entries[0];
+    expect(saved.gross_amount).toBe(2000);
+    expect(saved.taxes_withheld).toBe(bonus.taxesWithheld);
+    expect(saved.deposited_amount).toBe(bonus.netAmount);
+    expect(saved.deposited_amount).toBe(2000 - bonus.taxesWithheld);
+    expect(saved.federal_withholding).not.toBe(650);
+    expect(saved.state_withholding).toBe(0);
+    for (const k of ["healthcare_deduction", "retirement_401k", "additional_tax_reserve", "pre_tax_deductions"]) expect(saved[k]).toBe(0);
+  });
+
+  it("5. recording one quarter of a recurring bonus leaves the later quarters scheduled", async () => {
+    state.db.projected_bonus_events = [{ id: "q-bonus", stream_id: "s1", name: "Quarterly", amount: 1000,
+      taxes_withheld: 100, scheduled_date: "2027-01-15", frequency: "quarterly" }];
+    const bonuses = () => generateYearScopedProjectedPaychecks(state.db.projected_income_streams as any,
+      state.db.projected_bonus_events as any, [], [], state.db.planner_conversions as any, [], undefined,
+      null, undefined, undefined, 2027).filter((p) => p.type === "bonus");
+    expect(bonuses().map((p) => p.date)).toEqual(["2027-01-15", "2027-04-15", "2027-07-15", "2027-10-15"]);
+    const { result } = renderHook(() => useManualPlannerConvert(), { wrapper });
+    const first = await result.current.mutateAsync(buildPlannerOccurrenceConvertInput(bonuses()[0], "business"));
+    expect(first.alreadyExisted).toBe(false);
+    expect(bonuses().map((p) => p.matchStatus === "converted")).toEqual([true, false, false, false]);
+    // The second quarter is its own conversion, not "already recorded".
+    const second = await result.current.mutateAsync(buildPlannerOccurrenceConvertInput(bonuses()[1], "business"));
+    expect(second.alreadyExisted).toBe(false);
+    expect(state.db.planner_conversions.map((c) => [c.bonus_event_id, c.occurrence_date])).toEqual([
+      ["q-bonus", "2027-01-15"], ["q-bonus", "2027-04-15"]]);
+    expect(bonuses().map((p) => p.matchStatus === "converted")).toEqual([true, true, false, false]);
+    // Recording the same quarter again changes nothing.
+    const again = await result.current.mutateAsync(buildPlannerOccurrenceConvertInput(bonuses()[1], "business"));
+    expect(again.alreadyExisted).toBe(true);
+    expect(state.db.planner_conversions).toHaveLength(2);
+  });
+});

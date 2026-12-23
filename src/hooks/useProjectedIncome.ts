@@ -224,6 +224,8 @@ export interface ProjectedPaycheck {
   streamSourceId?: string | null;
   /** If this is a bonus entry, the originating bonus event id */
   bonusEventId?: string;
+  /** True for a recurring (quarterly) bonus: each occurrence converts on its own. */
+  bonusRecurring?: boolean;
   /**
    * Single-paycheck edit whose Social Security / Medicare were left on the
    * calculated amounts: they keep following the employer's annual limits.
@@ -313,6 +315,7 @@ export interface OccurrenceIdentity {
   streamId: string;
   date: string;
   bonusEventId?: string | null;
+  bonusRecurring?: boolean;
   streamCompanyType?: string;
   streamSourceId?: string | null;
 }
@@ -322,12 +325,18 @@ export interface LedgerOwnershipIndex {
   owners: Map<string, string>;
 }
 
+/** Bonus schedules that repeat: one conversion per occurrence date, never one for the whole schedule. */
+export const isRecurringBonus = (b: { frequency?: string | null }) => b.frequency === "quarterly";
+/** Identity of one bonus occurrence. A one-time or annual bonus has a single occurrence, so its event id is enough. */
+export const bonusConversionKey = (bonusEventId: string, date: string | null | undefined, recurring: boolean) =>
+  recurring && date ? `bonus:${bonusEventId}:${date}` : `bonus:${bonusEventId}`;
+
 export function occurrenceOwnerKey(o: {
   stream_id?: string | null;
   occurrence_date?: string | null;
   bonus_event_id?: string | null;
-}): string | null {
-  if (o.bonus_event_id) return `bonus:${o.bonus_event_id}`;
+}, recurringBonusIds?: ReadonlySet<string>): string | null {
+  if (o.bonus_event_id) return bonusConversionKey(o.bonus_event_id, o.occurrence_date, !!recurringBonusIds?.has(o.bonus_event_id));
   if (o.stream_id && o.occurrence_date) return `stream:${o.stream_id}:${o.occurrence_date}`;
   return null;
 }
@@ -342,11 +351,12 @@ export function buildLedgerOwnershipIndex(
     transaction_id?: string | null;
     status?: string | null;
   }>,
+  recurringBonusIds?: ReadonlySet<string>,
 ): LedgerOwnershipIndex {
   const owners = new Map<string, string>();
   for (const c of conversions || []) {
     if (c.status && c.status !== "converted") continue;
-    const key = occurrenceOwnerKey(c);
+    const key = occurrenceOwnerKey(c, recurringBonusIds);
     if (!key) continue;
     if (c.income_entry_id) owners.set(c.income_entry_id, key);
     if (c.transaction_id) owners.set(c.transaction_id, key);
@@ -366,7 +376,7 @@ function ledgerRowAvailableForOccurrence(
   const owner = ownership?.owners.get(rowId);
   if (!owner) return true;
   const selfKey = identity.bonusEventId
-    ? `bonus:${identity.bonusEventId}`
+    ? bonusConversionKey(identity.bonusEventId, identity.date, !!identity.bonusRecurring)
     : `stream:${identity.streamId}:${identity.date}`;
   return owner === selfKey;
 }
@@ -398,7 +408,7 @@ function sourceIdentityCompatible(
 }
 
 function findMatchingIncome(
-  paycheck: { date: string; grossAmount: number; label: string; streamCompanyType?: string; streamSourceId?: string | null; streamId?: string; bonusEventId?: string | null },
+  paycheck: { date: string; grossAmount: number; label: string; streamCompanyType?: string; streamSourceId?: string | null; streamId?: string; bonusEventId?: string | null; bonusRecurring?: boolean },
   incomeEntries: MatchableIncomeEntry[],
   usedEntryIds: Set<string>,
   ownership?: LedgerOwnershipIndex,
@@ -407,6 +417,7 @@ function findMatchingIncome(
     streamId: paycheck.streamId || "",
     date: paycheck.date,
     bonusEventId: paycheck.bonusEventId ?? null,
+    bonusRecurring: paycheck.bonusRecurring,
     streamCompanyType: paycheck.streamCompanyType,
     streamSourceId: paycheck.streamSourceId ?? null,
   };
@@ -440,7 +451,7 @@ function findMatchingIncome(
  * Heuristic match only; the user must confirm before it becomes a stored link.
  */
 function findMatchingBusinessTransaction(
-  paycheck: { date: string; grossAmount: number; label: string; streamSourceId?: string | null; streamCompanyType?: string; streamId?: string; bonusEventId?: string | null },
+  paycheck: { date: string; grossAmount: number; label: string; streamSourceId?: string | null; streamCompanyType?: string; streamId?: string; bonusEventId?: string | null; bonusRecurring?: boolean },
   transactions: MatchableBusinessTransaction[],
   usedTxIds: Set<string>,
   ownership?: LedgerOwnershipIndex,
@@ -449,6 +460,7 @@ function findMatchingBusinessTransaction(
     streamId: paycheck.streamId || "",
     date: paycheck.date,
     bonusEventId: paycheck.bonusEventId ?? null,
+    bonusRecurring: paycheck.bonusRecurring,
     streamCompanyType: paycheck.streamCompanyType,
     streamSourceId: paycheck.streamSourceId ?? null,
   };
@@ -601,13 +613,28 @@ export function buildProjectedIncomeStreamInsert(
  * Idempotent: if a conversion row already exists for (stream_id, occurrence_date),
  * we skip the insert and just back-link the existing row to the ledger entry.
  */
+/**
+ * The single-payment edit that belongs to the occurrence shown on `date`.
+ * A moved payment is identified by its FINAL date, so the edit that moved a
+ * payment onto this date wins; an edit that moved a payment away from this
+ * date is not this occurrence.
+ */
+async function findOccurrenceOverride(streamId: string, date: string): Promise<{ data: any }> {
+  const { data } = await supabase.from("projected_income_overrides").select("*").eq("stream_id", streamId);
+  const rows = (data || []) as any[];
+  const movedHere = rows.find((o) => o.action === "modify" && o.new_date === date);
+  const own = rows.find((o) => o.override_date === date && !(o.action === "modify" && o.new_date && o.new_date !== date));
+  return { data: movedHere ?? own ?? null };
+}
+
 export function useConfirmSuggestedMatch() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (input: {
       streamId: string;
       bonusEventId?: string | null;
-      /** Resolved bonus occurrence; never reconstruct it from parent paycheck defaults. */
+      /** Resolved Planner occurrence (required for a bonus). Its own gross, deductions and
+       *  insurance choice are saved; nothing is rebuilt from the schedule's defaults. */
       occurrence?: ProjectedPaycheck;
       occurrenceDate: string;
       /** ID of the existing ledger row (income_entries.id for personal, transactions.id for business). */
@@ -624,9 +651,15 @@ export function useConfirmSuggestedMatch() {
         bonusOccurrence.date !== input.occurrenceDate)) {
         throw new Error("The bonus occurrence is unavailable. Refresh the Planner before confirming.");
       }
+      // A paycheck occurrence handed over by the Planner (moved or individually
+      // edited payments included) is saved exactly as the Planner shows it.
+      const paycheckOccurrence = !input.bonusEventId && input.occurrence && input.occurrence.type === "paycheck" &&
+        input.occurrence.streamId === input.streamId && input.occurrence.date === input.occurrenceDate ? input.occurrence : null;
+      const resolvedOccurrence = bonusOccurrence ?? paycheckOccurrence;
       const conversionQuery = () => {
         const q = supabase.from("planner_conversions").select("id, income_entry_id, transaction_id");
-        return input.bonusEventId ? q.eq("bonus_event_id", input.bonusEventId)
+        return input.bonusEventId
+          ? (bonusOccurrence?.bonusRecurring ? q.eq("bonus_event_id", input.bonusEventId).eq("occurrence_date", input.occurrenceDate) : q.eq("bonus_event_id", input.bonusEventId))
           : q.eq("stream_id", input.streamId).eq("occurrence_date", input.occurrenceDate);
       };
       // Bonuses have their own conversion identity, separate from same-day paychecks.
@@ -700,15 +733,15 @@ export function useConfirmSuggestedMatch() {
           const [{ data: stream }, { data: existingRow }, { data: overrideRow }] = await Promise.all([
             supabase.from("projected_income_streams").select("*").eq("id", input.streamId).maybeSingle(),
             supabase.from("income_entries").select("*").eq("id", input.incomeEntryId).maybeSingle(),
-            supabase.from("projected_income_overrides").select("*").eq("stream_id", input.streamId).eq("override_date", input.occurrenceDate).maybeSingle(),
+            findOccurrenceOverride(input.streamId, input.occurrenceDate),
           ]);
 
           const s: any = stream || {};
           const ov: any = overrideRow || {};
-          const gross = bonusOccurrence ? bonusOccurrence.grossAmount : Number(ov.paycheck_amount ?? s.paycheck_amount ?? 0) || 0;
-          const detail = bonusOccurrence ?? resolveOccurrenceDetail(s as ProjectedIncomeStream, overrideRow as any);
-          const payrollDetail = bonusOccurrence ? bonusOccurrence.payrollDetail ?? {} : occurrencePayrollDetail(s.notes, ov.notes, !!overrideRow && ov.action === "modify");
-          const employerRetirementContribution = bonusOccurrence ? (bonusOccurrence.employerMatchEstimated ? 0 : Number(bonusOccurrence.employerRetirementContribution ?? 0)) : Number(
+          const gross = resolvedOccurrence ? resolvedOccurrence.grossAmount : Number(ov.paycheck_amount ?? s.paycheck_amount ?? 0) || 0;
+          const detail = resolvedOccurrence ?? resolveOccurrenceDetail(s as ProjectedIncomeStream, overrideRow as any);
+          const payrollDetail = resolvedOccurrence ? resolvedOccurrence.payrollDetail ?? {} : occurrencePayrollDetail(s.notes, ov.notes, !!overrideRow && ov.action === "modify");
+          const employerRetirementContribution = resolvedOccurrence ? (resolvedOccurrence.employerMatchEstimated ? 0 : Number(resolvedOccurrence.employerRetirementContribution ?? 0)) : Number(
             overrideRow && ov.action === "modify"
               ? ov.employer_retirement_contribution ?? 0
               : s.employer_retirement_contribution ?? 0,
@@ -725,7 +758,7 @@ export function useConfirmSuggestedMatch() {
             ov.new_date || input.occurrenceDate, readPlannerFsa(overrideRow ? ov.notes : s.notes));
           // Canonical mapping — splits the planner aggregate pre-tax amount so
           // health/HSA are never double-counted inside "Other pre-tax".
-          const mapped = bonusOccurrence ? buildOccurrenceLedgerFields(bonusOccurrence) : buildOccurrenceLedgerFields({
+          const mapped = resolvedOccurrence ? buildOccurrenceLedgerFields(resolvedOccurrence) : buildOccurrenceLedgerFields({
             grossAmount: gross,
             taxesWithheld: detail.taxesWithheld,
             retirement401k: Number(ov.retirement_401k ?? s.retirement_401k ?? 0) || 0,
@@ -805,21 +838,16 @@ export function useConfirmSuggestedMatch() {
               .select("id, amount, transaction_date, vendor, source_id, company_type, user_id, organization_id")
               .maybeSingle(),
             supabase.from("projected_income_streams").select("*").eq("id", input.streamId).maybeSingle(),
-            supabase
-              .from("projected_income_overrides")
-              .select("*")
-              .eq("stream_id", input.streamId)
-              .eq("override_date", input.occurrenceDate)
-              .maybeSingle(),
+            findOccurrenceOverride(input.streamId, input.occurrenceDate),
           ]);
 
           const s: any = stream || {};
           const ov: any = overrideRow || {};
           const tx: any = txRow || {};
-          const gross = bonusOccurrence ? bonusOccurrence.grossAmount : Number(ov.paycheck_amount ?? s.paycheck_amount ?? 0) || 0;
-          const detail = bonusOccurrence ?? resolveOccurrenceDetail(s as ProjectedIncomeStream, overrideRow as any);
-          const payrollDetail = bonusOccurrence ? bonusOccurrence.payrollDetail ?? {} : occurrencePayrollDetail(s.notes, ov.notes, !!overrideRow && ov.action === "modify");
-          const employerRetirementContribution = bonusOccurrence ? (bonusOccurrence.employerMatchEstimated ? 0 : Number(bonusOccurrence.employerRetirementContribution ?? 0)) : Number(
+          const gross = resolvedOccurrence ? resolvedOccurrence.grossAmount : Number(ov.paycheck_amount ?? s.paycheck_amount ?? 0) || 0;
+          const detail = resolvedOccurrence ?? resolveOccurrenceDetail(s as ProjectedIncomeStream, overrideRow as any);
+          const payrollDetail = resolvedOccurrence ? resolvedOccurrence.payrollDetail ?? {} : occurrencePayrollDetail(s.notes, ov.notes, !!overrideRow && ov.action === "modify");
+          const employerRetirementContribution = resolvedOccurrence ? (resolvedOccurrence.employerMatchEstimated ? 0 : Number(resolvedOccurrence.employerRetirementContribution ?? 0)) : Number(
             overrideRow && ov.action === "modify"
               ? ov.employer_retirement_contribution ?? 0
               : s.employer_retirement_contribution ?? 0,
@@ -827,7 +855,7 @@ export function useConfirmSuggestedMatch() {
           const plannerNotes = Object.keys(payrollDetail).length > 0
             ? plannerRecordNotes(!!bonusOccurrence, payrollDetail)
             : undefined;
-          const mapped = bonusOccurrence ? buildOccurrenceLedgerFields(bonusOccurrence) : buildOccurrenceLedgerFields({
+          const mapped = resolvedOccurrence ? buildOccurrenceLedgerFields(resolvedOccurrence) : buildOccurrenceLedgerFields({
             grossAmount: gross,
             taxesWithheld: detail.taxesWithheld,
             retirement401k: Number(ov.retirement_401k ?? s.retirement_401k ?? 0) || 0,
@@ -939,10 +967,11 @@ export async function upsertBusinessIncomeMirror(args: {
 }
 
 /** The conversion row (if any) for one planned occurrence or bonus. */
-async function findPlannerConversion(input: { streamId: string; bonusEventId?: string | null; occurrenceDate: string }) {
+async function findPlannerConversion(input: { streamId: string; bonusEventId?: string | null; bonusRecurring?: boolean; occurrenceDate: string }) {
   const q = supabase.from("planner_conversions").select("id, status, income_entry_id, transaction_id, updated_at");
   const { data } = input.bonusEventId
-    ? await q.eq("bonus_event_id", input.bonusEventId).maybeSingle()
+    // A recurring bonus converts one occurrence at a time: its date is part of the identity.
+    ? await (input.bonusRecurring ? q.eq("bonus_event_id", input.bonusEventId).eq("occurrence_date", input.occurrenceDate) : q.eq("bonus_event_id", input.bonusEventId)).maybeSingle()
     : await q.eq("stream_id", input.streamId).eq("occurrence_date", input.occurrenceDate).maybeSingle();
   return (data as { id: string; status: string; income_entry_id: string | null; transaction_id: string | null; updated_at: string } | null) ?? null;
 }
@@ -956,7 +985,7 @@ const CONVERSION_BUSY_MESSAGE =
  * Wait for the request that holds this occurrence's conversion to finish, and
  * return its conversion once its ledger record exists (null if it never does).
  */
-async function waitForPlannerConversionDestination(input: { streamId: string; bonusEventId?: string | null; occurrenceDate: string }) {
+async function waitForPlannerConversionDestination(input: { streamId: string; bonusEventId?: string | null; bonusRecurring?: boolean; occurrenceDate: string }) {
   for (let i = 0; i < 12; i++) {
     const c = await findPlannerConversion(input);
     if (!c) return null;
@@ -1056,7 +1085,7 @@ export function buildPlannedPersonalEntryFields(input: {
 /** Serialize a resolved Planner occurrence without inheriting parent paycheck amounts. */
 export function buildPlannerOccurrenceConvertInput(p: ProjectedPaycheck, ledgerBucket: "personal" | "business") {
   return {
-    streamId: p.streamId, bonusEventId: p.bonusEventId ?? null, occurrenceDate: p.date,
+    streamId: p.streamId, bonusEventId: p.bonusEventId ?? null, bonusRecurring: !!p.bonusRecurring, occurrenceDate: p.date,
     ledgerBucket, label: p.label, sourceId: p.streamSourceId ?? null,
     incomeType: p.streamCompanyType || (ledgerBucket === "business" ? "1099_schedule_c" : "w2"),
     uiIncomeSubtype: p.streamCompanyType ?? null,
@@ -1084,6 +1113,8 @@ export function useManualPlannerConvert() {
     mutationFn: async (input: {
       streamId: string;
       bonusEventId?: string | null;
+      /** Recurring bonus: the conversion belongs to this occurrence date only. */
+      bonusRecurring?: boolean;
       occurrenceDate: string;
       ledgerBucket: "personal" | "business";
       // Ledger row payload
@@ -2301,17 +2332,18 @@ function generateRawProjectedPaychecks(
   // Index planner conversions so we can mark occurrences as "converted".
   // Tracks both per-stream/date paycheck conversions and per-bonus-event conversions.
   const convertedKeys = new Set<string>();
-  const convertedBonusIds = new Set<string>();
+  const convertedBonusKeys = new Set<string>();
+  const recurringBonusIds = new Set((bonuses || []).filter(isRecurringBonus).map((b) => b.id));
   if (plannerConversions) {
     for (const c of plannerConversions) {
       if (c.status !== "converted") continue;
-      if (c.bonus_event_id) convertedBonusIds.add(c.bonus_event_id);
+      if (c.bonus_event_id) convertedBonusKeys.add(bonusConversionKey(c.bonus_event_id, c.occurrence_date, recurringBonusIds.has(c.bonus_event_id)));
       else if (c.stream_id) convertedKeys.add(`${c.stream_id}:${c.occurrence_date}`);
     }
   }
 
   // Ledger rows already owned by a specific planner occurrence (stable identity).
-  const ledgerOwnership = buildLedgerOwnershipIndex(plannerConversions as any);
+  const ledgerOwnership = buildLedgerOwnershipIndex(plannerConversions as any, recurringBonusIds);
 
   // Track which ledger rows have been used for matching (separate sets per bucket)
   const usedEntryIds = new Set<string>();
@@ -2342,6 +2374,8 @@ function generateRawProjectedPaychecks(
     streamCompanyType?: string;
     streamSourceId?: string | null;
     bonusEventId?: string;
+  /** True for a recurring (quarterly) bonus: each occurrence converts on its own. */
+  bonusRecurring?: boolean;
   }> = [];
 
   for (const stream of streams) {
@@ -2494,6 +2528,7 @@ function generateRawProjectedPaychecks(
         label: `${bonus.name} (${stream?.company || "Bonus"})`,
         streamId: bonus.stream_id,
         bonusEventId: bonus.id,
+        bonusRecurring: isRecurringBonus(bonus),
         isSkipped: false, isModified: false, streamCompanyType: stream?.company_type, streamSourceId: stream?.source_id ?? null,
       });
     }
@@ -2568,7 +2603,7 @@ function generateRawProjectedPaychecks(
     const streamByIdForClosure = new Map(streams.map((s) => [s.id, s] as const));
     for (let i = rawPaychecks.length - 1; i >= 0; i--) {
       const r = rawPaychecks[i];
-      const converted = r.bonusEventId ? convertedBonusIds.has(r.bonusEventId) : convertedKeys.has(`${r.streamId}:${r.date}`);
+      const converted = r.bonusEventId ? convertedBonusKeys.has(bonusConversionKey(r.bonusEventId, r.date, !!r.bonusRecurring)) : convertedKeys.has(`${r.streamId}:${r.date}`);
       if (converted) continue;
       if (isOccurrenceClosed(closure, streamByIdForClosure.get(r.streamId), r.date)) rawPaychecks.splice(i, 1);
     }
@@ -2601,7 +2636,7 @@ function generateRawProjectedPaychecks(
     }
 
     // Auto-converted by the planner → ledger bridge: tag as "converted".
-    const isBonusConverted = raw.bonusEventId && convertedBonusIds.has(raw.bonusEventId);
+    const isBonusConverted = raw.bonusEventId && convertedBonusKeys.has(bonusConversionKey(raw.bonusEventId, raw.date, !!raw.bonusRecurring));
     const isPaycheckConverted = !raw.bonusEventId && convertedKeys.has(`${raw.streamId}:${raw.date}`);
     if (isBonusConverted || isPaycheckConverted) {
       paychecks.push({ ...raw, netAmount: Math.max(0, net), matchStatus: "converted" });
@@ -2612,7 +2647,7 @@ function generateRawProjectedPaychecks(
 
     if (bucket === "business") {
       const m = findMatchingBusinessTransaction(
-        { date: raw.date, grossAmount: raw.grossAmount, label: raw.label, streamSourceId: raw.streamSourceId, streamCompanyType: raw.streamCompanyType, streamId: raw.streamId, bonusEventId: raw.bonusEventId ?? null },
+        { date: raw.date, grossAmount: raw.grossAmount, label: raw.label, streamSourceId: raw.streamSourceId, streamCompanyType: raw.streamCompanyType, streamId: raw.streamId, bonusEventId: raw.bonusEventId ?? null, bonusRecurring: raw.bonusRecurring },
         businessTxs,
         usedTxIds,
         ledgerOwnership,
@@ -2637,7 +2672,7 @@ function generateRawProjectedPaychecks(
       }
     } else {
       const match = findMatchingIncome(
-        { date: raw.date, grossAmount: raw.grossAmount, label: raw.label, streamCompanyType: raw.streamCompanyType, streamSourceId: raw.streamSourceId, streamId: raw.streamId, bonusEventId: raw.bonusEventId ?? null },
+        { date: raw.date, grossAmount: raw.grossAmount, label: raw.label, streamCompanyType: raw.streamCompanyType, streamSourceId: raw.streamSourceId, streamId: raw.streamId, bonusEventId: raw.bonusEventId ?? null, bonusRecurring: raw.bonusRecurring },
         entries,
         usedEntryIds,
         ledgerOwnership,

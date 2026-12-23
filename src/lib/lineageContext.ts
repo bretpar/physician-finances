@@ -6,7 +6,7 @@
  *
  * Returns the counted set with lineage applied (in-memory copies only).
  */
-import { applyMergeLineageGross, type MergeLineageFinding } from "@/lib/taxRecordSelection";
+import { applyMergeLineageGross, applyConfirmedBonusMatchGross, type MergeLineageFinding } from "@/lib/taxRecordSelection";
 
 type Row = Record<string, any>;
 
@@ -18,6 +18,8 @@ export function resolveLineageForTaxContext<T extends Row, E extends Row>(args: 
   /** Income entries already selected for counting (orphan-filtered, deduped). */
   countedIncomeEntries: E[];
   confirmedGroupIds?: ReadonlySet<string>;
+  /** Bank deposits confirmed as a Planner bonus (see `confirmedBonusTransactionIds`). */
+  confirmedBonusTransactionIds?: ReadonlySet<string>;
 }): { transactions: T[]; incomeEntries: E[]; findings: MergeLineageFinding[] } {
   const history = args.transactionHistory && args.transactionHistory.length ? args.transactionHistory : args.activeTransactions;
   // Merged income entries (resolved via income_entry_links) are never stranded gross-pay candidates.
@@ -26,9 +28,9 @@ export function resolveLineageForTaxContext<T extends Row, E extends Row>(args: 
 
   const patchedTx = new Map<string, Row>();
   for (const t of res.transactions) if ((t as Row).lineage_net_deposit != null) patchedTx.set(t.id, t);
-  const transactions = patchedTx.size
-    ? args.activeTransactions.map((t) => (patchedTx.get(t.id) as T | undefined) ?? t)
-    : args.activeTransactions;
+  const transactions = applyConfirmedBonusMatchGross(
+    patchedTx.size ? args.activeTransactions.map((t) => (patchedTx.get(t.id) as T | undefined) ?? t) : args.activeTransactions,
+    candidates, args.confirmedBonusTransactionIds);
 
   const resultIds = new Set(res.incomeEntries.map((e) => e.id as string));
   const dropped = new Set(candidates.filter((e) => !resultIds.has(e.id)).map((e) => e.id as string));
@@ -56,5 +58,14 @@ export function confirmedGrossByTransactionId(lineageTransactions: readonly Row[
     if (t.lineage_net_deposit == null) continue;
     out.set(String(t.id), Math.abs(Number(t.amount) || 0));
   }
+  return out;
+}
+
+/** Bank deposits recorded as a Planner bonus, from the saved conversions. */
+export function confirmedBonusTransactionIds(
+  conversions: ReadonlyArray<{ bonus_event_id?: string | null; transaction_id?: string | null; status?: string | null }> | null | undefined,
+): Set<string> {
+  const out = new Set<string>();
+  for (const c of conversions || []) if (c.bonus_event_id && c.transaction_id && c.status === "converted") out.add(String(c.transaction_id));
   return out;
 }

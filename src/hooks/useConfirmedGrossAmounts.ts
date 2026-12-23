@@ -3,7 +3,8 @@ import { useLineageConfirmationsQuery } from "@/hooks/useLineageConfirmations";
 import { parseLineageConfirmations } from "@/lib/paymentResolution";
 import { useTransactions, useTransactionHistory } from "@/hooks/useTransactions";
 import { useIncomeEntries } from "@/hooks/useIncome";
-import { resolveLineageForTaxContext, confirmedGrossByTransactionId } from "@/lib/lineageContext";
+import { resolveLineageForTaxContext, confirmedGrossByTransactionId, confirmedBonusTransactionIds } from "@/lib/lineageContext";
+import { usePlannerConversions } from "@/hooks/useProjectedIncome";
 
 const EMPTY: ReadonlyMap<string, number> = new Map();
 
@@ -18,6 +19,7 @@ export function useConfirmedGrossAmounts(): ReadonlyMap<string, number> {
   const { data: transactionHistory } = useTransactionHistory();
   const { data: incomeEntries } = useIncomeEntries();
   const { data: rows } = useLineageConfirmationsQuery();
+  const { data: conversions } = usePlannerConversions();
   return useMemo(() => {
     if (!transactions || !incomeEntries) return EMPTY;
     const lineage = resolveLineageForTaxContext({
@@ -26,9 +28,10 @@ export function useConfirmedGrossAmounts(): ReadonlyMap<string, number> {
       allIncomeEntries: incomeEntries as any[],
       countedIncomeEntries: [],
       ...parseLineageConfirmations(rows),
+      confirmedBonusTransactionIds: confirmedBonusTransactionIds(conversions as any),
     });
     return confirmedGrossByTransactionId(lineage.transactions as any[]);
-  }, [transactions, transactionHistory, incomeEntries, rows]);
+  }, [transactions, transactionHistory, incomeEntries, rows, conversions]);
 }
 
 /**
@@ -43,6 +46,7 @@ export function useLineageAppliedRecords(): { transactions: any[]; incomeEntries
   const { data: transactionHistory } = useTransactionHistory();
   const { data: incomeEntries } = useIncomeEntries();
   const { data: rows } = useLineageConfirmationsQuery();
+  const { data: conversions } = usePlannerConversions();
   return useMemo(() => {
     if (!transactions || !incomeEntries) return null;
     const lineage = resolveLineageForTaxContext({
@@ -51,7 +55,8 @@ export function useLineageAppliedRecords(): { transactions: any[]; incomeEntries
       allIncomeEntries: incomeEntries as any[],
       countedIncomeEntries: incomeEntries as any[],
       ...parseLineageConfirmations(rows),
+      confirmedBonusTransactionIds: confirmedBonusTransactionIds(conversions as any),
     });
     return { transactions: lineage.transactions as any[], incomeEntries: lineage.incomeEntries as any[] };
-  }, [transactions, transactionHistory, incomeEntries, rows]);
+  }, [transactions, transactionHistory, incomeEntries, rows, conversions]);
 }

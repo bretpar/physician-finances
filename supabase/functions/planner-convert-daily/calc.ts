@@ -2,7 +2,7 @@
 // Pure calculation helpers for the daily conversion job (unit-tested from src/test).
 // deno-lint-ignore no-explicit-any
 type Row = Record<string, any>;
-import { occurrenceFicaWages, pricePlannedPaycheck, plannedSavedPayrollAmounts, socialSecurityWageBaseFor, automaticPayrollParts, hasPayrollTreatmentNotes, buildPayrollEmployerIdentity, payrollAccumulatorKey, resolvePayrollTaxpayer, type PayrollTaxpayer } from "../_shared/payrollTaxCore.ts";
+import { nextRecurringPayDate, addRecurringMonths, occurrenceFicaWages, pricePlannedPaycheck, plannedSavedPayrollAmounts, socialSecurityWageBaseFor, automaticPayrollParts, hasPayrollTreatmentNotes, buildPayrollEmployerIdentity, payrollAccumulatorKey, resolvePayrollTaxpayer, type PayrollTaxpayer } from "../_shared/payrollTaxCore.ts";
 import { resolveElectionRole } from "../_shared/companyYearElectionsCore.ts";
 import { occurrencePayrollDetail, postTaxTotal, retirementCashSplit, section125Detail, readPayrollDetail, withPayrollDetail } from "../_shared/payrollDetailCore.ts";
 import { scoreRecordedIncomeMatch, scoreRecordedBusinessMatch, pickLikelyMatch } from "../_shared/plannerMatchCore.ts";
@@ -203,12 +203,12 @@ const isBusinessIncome = (t: unknown) => BUSINESS_INCOME_TYPES.has(String(t || "
  * owns it through a saved conversion.
  */
 export function findLikelyRecordedMatch(
-  occ: { date: string; amount: number; bonusId?: string | null },
+  occ: { date: string; amount: number; bonusId?: string | null; bonusRecurring?: boolean },
   stream: { id: string; company?: string | null; source_id?: string | null; company_type?: string | null },
   rows: ReadonlyArray<Row>,
   opts: { bucket: "personal" | "business"; used: Set<string>; owners?: Map<string, string> },
 ): Row | null {
-  const selfKey = occ.bonusId ? `bonus:${occ.bonusId}` : `stream:${stream.id}:${occ.date}`;
+  const selfKey = occ.bonusId ? bonusOccurrenceKey(occ.bonusId, occ.date, !!occ.bonusRecurring) : `stream:${stream.id}:${occ.date}`;
   const planned = { date: occ.date, grossAmount: num(occ.amount), label: String(stream.company || ""), sourceId: stream.source_id ?? null };
   const plannedBusiness = isBusinessIncome(stream.company_type);
   const candidates: Array<{ row: Row; score: number }> = [];
@@ -278,3 +278,112 @@ export function payrollIdentityForYear(
     },
   };
 }
+
+/** Identity of one bonus occurrence (mirrors bonusConversionKey in the app). */
+export const bonusOccurrenceKey = (bonusId: string, date: string | null | undefined, recurring: boolean) =>
+  recurring && date ? `bonus:${bonusId}:${date}` : `bonus:${bonusId}`;
+
+const ROLLOVER_LOOKBACK_DAYS = 31;
+function addDays(d: Date, n: number) { const r = new Date(d); r.setDate(r.getDate() + n); return r; }
+// One recurrence rule shared with the Income Planner (src/lib/paySchedule.ts):
+// a Jan 31 monthly schedule pays Feb 28, then Mar 28.
+const addMonths = addRecurringMonths;
+function ymd(d: Date) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+const nextDate = (cur: Date, freq: string, custom: number | null) => nextRecurringPayDate(cur, freq, custom);
+
+/**
+ * Every planned payment that is due on or before `todayStr`. Mirrors the
+ * Income Planner's generateRawProjectedPaychecks: the same schedule kinds, the
+ * same single-payment edits, and nothing the Planner would not show.
+ */
+export function generateOccurrences(streams: Row[], bonuses: Row[], overrides: Row[], todayStr: string): Row[] {
+  const overrideMap = new Map<string, Row>();
+  for (const o of overrides) overrideMap.set(`${o.stream_id}:${o.override_date}`, o);
+  const out: Row[] = [];
+  const today = new Date(todayStr + "T00:00:00");
+  const yearStart = new Date(today.getFullYear() + "-01-01T00:00:00");
+  const yearStartStr = ymd(yearStart);
+  // Mirrors generateYearScopedProjectedPaychecks: an occurrence belongs to the
+  // year of its FINAL date (after a date override) and is due on that date.
+  // The scheduled-date window widens only as far as a moved occurrence needs.
+  const movedFrom = new Map<string, { min: Date; max: Date }>();
+  for (const o of overrides) {
+    if (o.action !== "modify" || !o.new_date || o.new_date === o.override_date) continue;
+    const d = new Date(o.override_date + "T00:00:00");
+    if (Number.isNaN(d.getTime())) continue;
+    const w = movedFrom.get(o.stream_id);
+    if (!w) movedFrom.set(o.stream_id, { min: d, max: d });
+    else { if (d < w.min) w.min = d; if (d > w.max) w.max = d; }
+  }
+  // Year rollover (mirrors rolloverScanStart in src/lib/plannerConversion.ts):
+  // a late-December paycheck still unprocessed when the year changed stays
+  // eligible for ROLLOVER_LOOKBACK_DAYS instead of being dropped on January 1.
+  const lookbackStr = ymd(addDays(today, -ROLLOVER_LOOKBACK_DAYS));
+  const scanStartStr = lookbackStr < yearStartStr ? lookbackStr : yearStartStr;
+  const scanStart = new Date(scanStartStr + "T00:00:00");
+  const due = (date: string) => date <= todayStr && date >= scanStartStr;
+
+  for (const s of streams) {
+    if (!s.is_active || !s.include_in_tax) continue;
+    const start = new Date(s.start_date + "T00:00:00");
+    const moved = movedFrom.get(s.id);
+    const windowEnd = moved && moved.max > today ? moved.max : today;
+    const end = s.end_date ? new Date(s.end_date + "T00:00:00") : windowEnd;
+
+    if (s.pay_frequency === "single") {
+      const dStr = ymd(start);
+      const r = resolveOccurrence(s, overrideMap.get(`${s.id}:${dStr}`), dStr);
+      if (r.date <= todayStr) out.push({ ...r, type: "paycheck", streamId: s.id, bonusId: null });
+      continue;
+    }
+
+    // Irregular / locums / per-diem: no generated recurrence. Only payments the
+    // user entered one by one exist, each on its final date.
+    if (s.pay_frequency === "irregular") {
+      for (const o of overrides) {
+        if (o.stream_id !== s.id || o.action !== "modify") continue;
+        const r = resolveOccurrence(s, o, o.override_date);
+        if (due(r.date)) out.push({ ...r, type: "paycheck", streamId: s.id, bonusId: null });
+      }
+      continue;
+    }
+
+    let cur = start;
+    const windowStart = moved && moved.min < scanStart ? moved.min : scanStart;
+    const effectiveStart = start < windowStart ? windowStart : start;
+    while (cur < effectiveStart) cur = nextDate(cur, s.pay_frequency, s.custom_interval_days);
+    while (cur <= end && cur <= windowEnd) {
+      const dStr = ymd(cur);
+      const r = resolveOccurrence(s, overrideMap.get(`${s.id}:${dStr}`), dStr);
+      if (due(r.date)) out.push({ ...r, type: "paycheck", streamId: s.id, bonusId: null });
+      cur = nextDate(cur, s.pay_frequency, s.custom_interval_days);
+    }
+  }
+
+  for (const b of bonuses) {
+    const s = streams.find((x) => x.id === b.stream_id);
+    if (!s?.is_active) continue;
+    const base = new Date(b.scheduled_date + "T00:00:00");
+    const dates: Date[] = [];
+    if (b.frequency === "one-time" || b.frequency === "annual") {
+      if (base <= today) dates.push(base);
+    } else if (b.frequency === "quarterly") {
+      let d = base;
+      while (d <= today) { dates.push(d); d = addMonths(d, 3); }
+    }
+    for (const d of dates) {
+      out.push({
+        date: ymd(d), amount: b.amount, taxesWithheld: b.taxes_withheld,
+        retirement401k: 0, employerRetirement: 0, preTaxDeductions: 0, healthcareDeduction: 0, hsaContribution: 0,
+        federalWithholding: 0, stateWithholding: 0, ssWithholding: 0, medicareWithholding: 0,
+        additionalTaxReserve: 0, hasDetailedBreakdown: false, stateSeparate: false,
+        type: "bonus", streamId: b.stream_id, bonusId: b.id, bonusRecurring: b.frequency === "quarterly", isSkipped: false,
+      });
+    }
+  }
+  // Pay-date order, so each employer's year-to-date wages build up correctly.
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+
