@@ -368,7 +368,7 @@ export function generateOccurrences(streams: Row[], bonuses: Row[], overrides: R
     const base = new Date(b.scheduled_date + "T00:00:00");
     const dates: Date[] = [];
     if (b.frequency === "one-time" || b.frequency === "annual") {
-      if (base <= today) dates.push(base);
+      if (due(ymd(base))) dates.push(base);
     } else if (b.frequency === "quarterly") {
       let d = base;
       // Same window as paychecks: earlier years are never back-recorded.

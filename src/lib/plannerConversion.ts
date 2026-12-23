@@ -477,7 +477,7 @@ export async function runPlannerConversionForCurrentUser(): Promise<ConversionRu
   const paychecks = [
     ...(Number(scanStart.slice(0, 4)) < todayYear ? generateFor(todayYear - 1).filter((p) => p.date >= scanStart) : []),
     ...generateFor(todayYear),
-  ];
+  ].filter((p) => p.date >= scanStart);
 
   const employerReduces = employerRetirementReducesByStream(
     streams,
