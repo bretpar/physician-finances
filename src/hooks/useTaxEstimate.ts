@@ -2122,7 +2122,11 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
             + (incomeScope === "actualPlusPlanned" ? projTotals.stateWithheld : 0),
         }),
 
-        studentLoanInterestPaid: (rates as any).studentLoanInterestAnnual ?? 0,
+        // This setting is expected annual interest, not verified recorded
+        // payments. No recorded student-loan-interest source is available here.
+        studentLoanInterestPaid: incomeScope === "actualPlusPlanned"
+          ? (rates as any).studentLoanInterestAnnual ?? 0
+          : 0,
         qualifyingChildrenCount: rates.qualifyingChildrenCount,
         otherDependentsCount: rates.otherDependentsCount,
         withholdingOverrideType: rates.withholdingOverrideType,
