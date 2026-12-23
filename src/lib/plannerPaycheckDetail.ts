@@ -44,7 +44,11 @@ export interface PlannerClassifiedForm {
   /** Funding method the user picked ("" / absent = untouched). Cash only. */
   funding_employee?: EmployeeRetirementFunding | "";
   funding_employer?: EmployerRetirementFunding | "";
+  /** 1099 / K-1 health insurance treatment ("" / absent = untouched). Never changes the premium or cash. */
+  health_deductible?: HealthDeductibleChoice | "";
 }
+
+export type HealthDeductibleChoice = "deductible" | "nondeductible";
 
 export const EMPTY_PLANNER_CLASSIFIED: PlannerClassifiedForm = {
   retirement_401k: "", retirement_roth: "", mandatory_pension: "", employer_db_pension: "", after_tax_deductions: "",
@@ -74,6 +78,8 @@ export function hydratePlannerClassified(source: PlannerClassifiedSource | null 
     retirement_401k: text(h.retirement_pretax), retirement_roth: text(h.retirement_roth),
     mandatory_pension: text(h.mandatory_pension), employer_db_pension: text(h.employer_db_pension),
     after_tax_deductions: text(h.after_tax_deductions),
+    // Only a saved "nondeductible" is carried; absent = deductible (the existing treatment).
+    ...(source.detail.healthNondeductible ? { health_deductible: "nondeductible" as const } : {}),
   };
 }
 
@@ -113,6 +119,9 @@ export function buildPlannerClassified(
       pensionPretax: funding?.pensionPretax, pensionTaxChoice: funding?.pensionTaxChoice,
     },
   ));
+  // The saved treatment is kept unless the editor made a choice.
+  if (form.health_deductible === "nondeductible") detail.healthNondeductible = true;
+  else if (form.health_deductible === "deductible") delete detail.healthNondeductible;
   return {
     retirement401k: cents(pos(form.retirement_401k) + pos(form.retirement_roth)),
     detail,

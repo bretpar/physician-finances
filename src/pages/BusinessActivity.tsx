@@ -58,7 +58,7 @@ import { usePaymentConflictReviews, PaymentConflictReviewDialog } from "@/compon
 import { useAuthoritativePayments } from "@/hooks/useAuthoritativePayments";
 import ConsolidatedPaymentDetails from "@/components/ConsolidatedPaymentDetails";
 import { readRetirementFunding, resolveFormFunding, resolveRetirementFundingDefaults, stripRetirementSeparate, withRetirementFunding } from "@/lib/paymentCashTreatment";
-import { carryPayrollDetail, retirementCashSplit, stripPayrollDetail, type EmployeeRetirementFunding, type EmployerRetirementFunding } from "@/lib/payrollDetail";
+import { carryPayrollDetail, hasPayrollDetail, readPayrollDetail, retirementCashSplit, stripPayrollDetail, withPayrollDetail, type EmployeeRetirementFunding, type EmployerRetirementFunding } from "@/lib/payrollDetail";
 import { calculatedNetOfRecord } from "@/lib/depositReconciliation";
 import { savedForTaxesOfPayment } from "@/lib/taxRecordSelection";
 import ConnectToPaymentDialog from "@/components/ConnectToPaymentDialog";
@@ -133,6 +133,8 @@ interface IncomeFormState {
   /** Retirement funding method the user picked ("" = untouched). Cash only. */
   funding_employee: EmployeeRetirementFunding | "";
   funding_employer: EmployerRetirementFunding | "";
+  /** 1099 / K-1 health insurance treatment. Never changes the premium or cash. */
+  health_deductible: "deductible" | "nondeductible";
 }
 
 const emptyIncomeForm: IncomeFormState = {
@@ -159,6 +161,7 @@ const emptyIncomeForm: IncomeFormState = {
   notes: "",
   funding_employee: "",
   funding_employer: "",
+  health_deductible: "deductible",
 };
 
 /** Reset advanced fields that don't apply to the new filing type. */
@@ -704,6 +707,11 @@ export default function Transactions() {
     () => selectedIncomeCompany?.companyType || incomeForm.income_type || "1099_schedule_c",
     [selectedIncomeCompany, incomeForm.income_type],
   );
+  /** Self-employed health insurance applies to 1099 and K-1 payments only. */
+  const isSelfEmployedHealthType = (() => {
+    const ft = normalizeFilingType(effectiveIncomeType);
+    return ft === "1099_schedule_c" || ft === "k1_partnership";
+  })();
   const k1TreatmentForEntry = useMemo(() => {
     const ft = normalizeFilingType(effectiveIncomeType);
     if (ft !== "k1_partnership") return null;
@@ -738,7 +746,7 @@ export default function Transactions() {
       retirement401k: num(incomeForm.retirement_401k),
       employerRetirement401k: num(incomeForm.employer_retirement_contribution),
       preTaxDeductions: num(incomeForm.pre_tax_deductions),
-      federalOnlyDeductions: num(incomeForm.healthcare_deduction) + num(incomeForm.hsa_contribution),
+      federalOnlyDeductions: (isSelfEmployedHealthType && incomeForm.health_deductible === "nondeductible" ? 0 : num(incomeForm.healthcare_deduction)) + num(incomeForm.hsa_contribution),
       stateWithholding: taxSettings?.businessStateTaxEnabled ? num(incomeForm.state_withholding) : 0,
       companyId: selectedIncomeCompany?.id ?? null,
       applyBusinessStateTax: selectedIncomeCompany?.applyBusinessStateTax ?? true,
@@ -746,7 +754,7 @@ export default function Transactions() {
       k1TaxTreatment: selectedIncomeCompany?.k1TaxTreatment ?? null,
       isSelfEmploymentTaxable: isSelfEmploymentTaxableOverride,
     });
-  }, [grossIncome, effectiveIncomeType, incomeForm.taxes_withheld, incomeForm.retirement_401k, incomeForm.employer_retirement_contribution, incomeForm.pre_tax_deductions, incomeForm.healthcare_deduction, incomeForm.hsa_contribution, incomeForm.state_withholding, taxSettings?.businessStateTaxEnabled, getRecommendation, selectedIncomeCompany, isSelfEmploymentTaxableOverride, incomeEntryIsFutureOpportunity]);
+  }, [grossIncome, effectiveIncomeType, incomeForm.taxes_withheld, incomeForm.retirement_401k, incomeForm.employer_retirement_contribution, incomeForm.pre_tax_deductions, incomeForm.healthcare_deduction, incomeForm.health_deductible, isSelfEmployedHealthType, incomeForm.hsa_contribution, incomeForm.state_withholding, taxSettings?.businessStateTaxEnabled, getRecommendation, selectedIncomeCompany, isSelfEmploymentTaxableOverride, incomeEntryIsFutureOpportunity]);
 
   const recommendedWithholding = recommendation?.recommendedWithholding ?? 0;
   /**
@@ -926,6 +934,8 @@ export default function Transactions() {
         // Saved methods (legacy "made separately" marker included); "" = legacy behaviour.
         funding_employee: readRetirementFunding((linked as any)?.notes)?.ee ?? readRetirementFunding(tx.notes)?.ee ?? "",
         funding_employer: readRetirementFunding((linked as any)?.notes)?.er ?? readRetirementFunding(tx.notes)?.er ?? "",
+        // Saved treatment; a payment with none stays deductible (the existing treatment).
+        health_deductible: readPayrollDetail((linked as any)?.notes ?? tx.notes).healthNondeductible ? "nondeductible" : "deductible",
       });
       setEditingIncomeTxId(tx.id);
       setEditingIncomeEntryId(linked?.id || null);
@@ -969,7 +979,12 @@ export default function Transactions() {
     // The marker rides in the notes of the payment; the retirement amount itself is saved unchanged.
     // The payment's labelled payroll detail is carried from its saved notes; only the funding methods are edited here.
     const savedIncomeNotes = editingIncomeTxId ? transactions.find((t) => t.id === editingIncomeTxId)?.notes : null;
-    const notesToSave = withRetirementFunding(carryPayrollDetail(incomeForm.notes, savedIncomeNotes), incomeFunding.toSave);
+    const carriedNotes = withRetirementFunding(carryPayrollDetail(incomeForm.notes, savedIncomeNotes), incomeFunding.toSave);
+    // Health insurance treatment (1099 / K-1 only) rides in the same labelled detail; amounts are untouched.
+    const healthNondeductible = isSelfEmployedHealthType && incomeForm.health_deductible === "nondeductible";
+    const notesToSave = isSelfEmployedHealthType
+      ? withPayrollDetail(carriedNotes, { ...readPayrollDetail(carriedNotes), healthNondeductible }, hasPayrollDetail(carriedNotes))
+      : carriedNotes;
     const depositedAmt = preserve("net_received", num(incomeForm.net_received), linkedEntry?.deposited_amount || 0);
     // Canonical "Total Federal Payroll Taxes" = federal income tax + SS + Medicare.
     // For W-2 / S-Corp W-2 forms (where total_federal_payroll_taxes is shown),
@@ -1056,7 +1071,7 @@ export default function Transactions() {
             retirement401k: retirement,
             employerRetirement401k: employerRetirement,
             preTaxDeductions: preTaxDed,
-            federalOnlyDeductions: healthcare + hsa,
+            federalOnlyDeductions: (healthNondeductible ? 0 : healthcare) + hsa,
             companyId: selectedIncomeCompany?.id ?? null,
             applyBusinessStateTax: selectedIncomeCompany?.applyBusinessStateTax ?? true,
             includeSETaxInRecommendation: selectedIncomeCompany?.includeSETaxInRecommendation ?? true,
@@ -1172,7 +1187,7 @@ export default function Transactions() {
         retirement401k: retirement,
         employerRetirement401k: employerRetirement,
         preTaxDeductions: preTaxDed,
-        federalOnlyDeductions: healthcare + hsa,
+        federalOnlyDeductions: (healthNondeductible ? 0 : healthcare) + hsa,
         companyId: selectedIncomeCompany?.id ?? null,
         applyBusinessStateTax: selectedIncomeCompany?.applyBusinessStateTax ?? true,
         includeSETaxInRecommendation: selectedIncomeCompany?.includeSETaxInRecommendation ?? true,
@@ -2730,7 +2745,7 @@ export default function Transactions() {
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       {showField("retirement_401k") && (<div><Label className="text-xs text-muted-foreground mb-1.5 block">{normalizeFilingType(incomeForm.income_type) === "1099_schedule_c" ? "Employee Retirement Contribution (Solo 401(k))" : "Employee Retirement Contribution"}<LegacyNote field="retirement_401k" /></Label><Input type="number" min="0" step="0.01" value={incomeForm.retirement_401k} onChange={(e) => setIncomeForm((f) => ({ ...f, retirement_401k: e.target.value }))} placeholder="0.00" data-testid="ba-income-employee-retirement" /></div>)}
                       {showField("employer_retirement_contribution") && (<div><Label className="text-xs text-muted-foreground mb-1.5 block">Employer Retirement Contribution<LegacyNote field="employer_retirement_contribution" /></Label><Input type="number" min="0" step="0.01" value={incomeForm.employer_retirement_contribution} onChange={(e) => setIncomeForm((f) => ({ ...f, employer_retirement_contribution: e.target.value }))} placeholder="0.00" data-testid="ba-income-employer-retirement" /><p className="text-[10px] text-muted-foreground mt-1">{incomeFunding.effective.er === "deducted" ? "Deducted from this payment" : incomeFunding.effective.er === "after" ? "Funded separately, not deducted from this payment" : "Paid by the company in addition to this payment"}</p></div>)}
-                      {showField("healthcare_deduction") && (<div><Label className="text-xs text-muted-foreground mb-1.5 block">Health Insurance<LegacyNote field="healthcare_deduction" /></Label><Input type="number" min="0" step="0.01" value={incomeForm.healthcare_deduction} onChange={(e) => setIncomeForm((f) => ({ ...f, healthcare_deduction: e.target.value }))} placeholder="0.00" /></div>)}
+                      {showField("healthcare_deduction") && (<div><Label className="text-xs text-muted-foreground mb-1.5 block">Health Insurance<LegacyNote field="healthcare_deduction" /></Label><Input type="number" min="0" step="0.01" value={incomeForm.healthcare_deduction} onChange={(e) => setIncomeForm((f) => ({ ...f, healthcare_deduction: e.target.value }))} placeholder="0.00" />{isSelfEmployedHealthType && (<Select value={incomeForm.health_deductible} onValueChange={(v) => setIncomeForm((f) => ({ ...f, health_deductible: v as "deductible" | "nondeductible" }))}><SelectTrigger className="mt-1.5 h-8 text-xs" data-testid="ba-income-health-deductible" aria-label="Health insurance tax treatment"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="deductible">Deductible</SelectItem><SelectItem value="nondeductible">Nondeductible</SelectItem></SelectContent></Select>)}</div>)}
                       {showField("hsa_contribution") && (<div><Label className="text-xs text-muted-foreground mb-1.5 block">Employee HSA Contribution<LegacyNote field="hsa_contribution" /></Label><Input type="number" min="0" step="0.01" value={incomeForm.hsa_contribution} onChange={(e) => setIncomeForm((f) => ({ ...f, hsa_contribution: e.target.value }))} placeholder="0.00" data-testid="ba-income-employee-hsa" /></div>)}
                       {showField("employer_hsa_contribution") && (<div><Label className="text-xs text-muted-foreground mb-1.5 block">Employer HSA Contribution<LegacyNote field="employer_hsa_contribution" /></Label><Input type="number" min="0" step="0.01" value={incomeForm.employer_hsa_contribution} onChange={(e) => setIncomeForm((f) => ({ ...f, employer_hsa_contribution: e.target.value }))} placeholder="0.00" data-testid="ba-income-employer-hsa" /><p className="text-[10px] text-muted-foreground mt-1">{employerReducesPaycheck.hsa ? "Deducted from your paycheck based on this company's settings" : "Not deducted from your paycheck"}</p></div>)}
                       {showField("pre_tax_deductions") && (<div><Label className="text-xs text-muted-foreground mb-1.5 block">Other Pre-Tax<LegacyNote field="pre_tax_deductions" /></Label><Input type="number" min="0" step="0.01" value={incomeForm.pre_tax_deductions} onChange={(e) => setIncomeForm((f) => ({ ...f, pre_tax_deductions: e.target.value }))} placeholder="0.00" /></div>)}

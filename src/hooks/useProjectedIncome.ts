@@ -25,7 +25,7 @@ import { PLANNER_CLEANUP_INVALIDATION_KEYS } from "@/lib/plannerCleanup";
 import { getTodayLocalDateString } from "@/lib/localDate";
 import { excludeLinkedTransactionForIncomeEntry } from "@/lib/plaidTransactionExclusion";
 import { buildOccurrenceLedgerFields, deriveOtherPreTax, splitStreamTax, splitOverrideTax, plannerRecordNotes } from "@/lib/plannerOccurrenceLedger";
-import { occurrencePayrollDetail, postTaxTotal, retirementCashSplit, section125Detail, splitEmployeeDeferral, type PayrollDetail } from "@/lib/payrollDetail";
+import { occurrencePayrollDetail, postTaxTotal, retirementCashSplit, section125Detail, selfEmployedHealthDeductible, splitEmployeeDeferral, type PayrollDetail } from "@/lib/payrollDetail";
 
 /** Minimal interface for income entries used in matching — works with both IncomeEntry and PersonalIncomeEntry */
 export interface MatchableIncomeEntry {
@@ -2754,9 +2754,14 @@ export function getProjectedTotals(
     acc.taxesWithheld += fed + st;
     acc.retirement401k += p.retirement401k;
     acc.employerRetirementContribution += p.employerRetirementContribution || 0;
+    // A detailed single-paycheck edit stores health + HSA inside the aggregate.
+    // A self-employed premium is deducted (or not) only through the
+    // self-employed health insurance deduction below, never as pre-tax too.
     const otherPreTax = bucket === "w2" && p.hasDetailedBreakdown
       ? deriveOtherPreTax(p.preTaxDeductions, p.healthcareDeduction, p.hsaContribution)
-      : p.preTaxDeductions;
+      : bucket === "se" && p.hasDetailedBreakdown
+        ? deriveOtherPreTax(p.preTaxDeductions, p.healthcareDeduction, 0)
+        : p.preTaxDeductions;
     acc.preTaxDeductions += otherPreTax;
     if (bucket === "w2") {
       const healthcarePretax = stream?.source_id != null && healthcarePretaxCompanyIds.has(stream.source_id);
@@ -2770,7 +2775,7 @@ export function getProjectedTotals(
     }
     // Self-employed health-insurance deduction is SE/business-only. W-2 payroll
     // premiums are never this deduction.
-    if (bucket === "se") acc.healthInsuranceDeduction += p.healthcareDeduction || 0;
+    if (bucket === "se" && selfEmployedHealthDeductible(p.payrollDetail)) acc.healthInsuranceDeduction += p.healthcareDeduction || 0;
     acc.hsaContribution += p.hsaContribution || 0;
     acc.netIncome += p.netAmount;
     acc.count += 1;

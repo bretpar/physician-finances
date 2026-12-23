@@ -38,6 +38,12 @@
  *     no method keeps the legacy behaviour (employee: deducted; employer: the
  *     company's "reduces my paycheck" setting).
  *
+ *   • `healthNondeductible` marks a 1099 / K-1 health insurance premium the
+ *     user says is NOT eligible for the self-employed health insurance
+ *     deduction. The premium amount and its cash effect are unchanged; only
+ *     the AGI deduction is skipped. Absent = deductible (the legacy
+ *     treatment). It never applies to W-2 payroll premiums.
+ *
  * A row with no tag is a legacy row and behaves exactly as before; nothing
  * here reclassifies a saved amount.
  * Pure: no imports, no I/O.
@@ -95,6 +101,13 @@ export interface PayrollDetail {
   employerDb?: number;
   /** How the retirement amounts were funded (cash only; see header). */
   fund?: RetirementFunding;
+  /** true = the 1099 / K-1 health insurance premium is not deductible. Absent = deductible. */
+  healthNondeductible?: boolean;
+}
+
+/** The self-employed health insurance premium of this row counts toward the AGI deduction. */
+export function selfEmployedHealthDeductible(d: PayrollDetail | null | undefined): boolean {
+  return !(d && d.healthNondeductible === true);
 }
 
 export type EmployeeRetirementFunding = "deducted" | "after";
@@ -177,6 +190,7 @@ export function normalizePayrollDetail(raw: unknown): PayrollDetail {
   if (pos(r.employerDb) > 0) out.employerDb = pos(r.employerDb);
   const fund = normalizeRetirementFunding(r.fund);
   if (fund) out.fund = fund;
+  if (r.healthNondeductible === true) out.healthNondeductible = true;
   if (r.ret && typeof r.ret === "object") {
     const ret: Partial<Record<RetirementKind, number>> = {};
     for (const k of RETIREMENT_KINDS) {

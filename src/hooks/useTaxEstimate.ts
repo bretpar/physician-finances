@@ -75,7 +75,7 @@ import { payrollTaxpayerOfKey } from "../../supabase/functions/_shared/payrollTa
 import { applyAnnualTaxProfile, forecastIncomeForEstimate, remainingForecastIncome, type AnnualSetupAssumptions } from "@/lib/annualSetup";
 import { useActiveAnnualSetupAssumptions } from "@/hooks/useAnnualSetup";
 import { companiesForTaxYear } from "@/lib/companyYearElections";
-import { readPayrollDetail, splitEmployeeDeferral } from "@/lib/payrollDetail";
+import { selfEmployedHealthDeductible, readPayrollDetail, splitEmployeeDeferral } from "@/lib/payrollDetail";
 import { ytdDeferralResidual, type YtdDeferralResidual } from "@/lib/ytdClassifiedPayroll";
 import type { ProjectedIncomeStream, ProjectedBonusEvent } from "@/hooks/useProjectedIncome";
 import { computeEmployeeDeferralExclusion, employeeDeferralExclusionLimits, emptyDeferrals, type EmployeeDeferralExclusion } from "@/lib/employeeDeferralExclusion";
@@ -154,15 +154,16 @@ export function sumEligiblePlannedBusinessExpenses(
  * Self-employed health insurance deduction collected from saved business
  * entries: 1099 (Schedule C) AND K-1 partnership owners. Federal income tax
  * only — the annual engine never subtracts it from the SE-tax base. W-2 /
- * S-Corp payroll health is pre-tax payroll, not this deduction.
+ * S-Corp payroll health is pre-tax payroll, not this deduction. A premium the
+ * user marked nondeductible keeps its amount and cash effect but is skipped.
  */
 export function sumOwnerHealthcareDeduction(
-  entries: Array<{ income_type?: string | null; healthcare_deduction?: number | string | null }>,
+  entries: Array<{ income_type?: string | null; healthcare_deduction?: number | string | null; notes?: string | null }>,
 ): number {
   return entries
     .filter((e) => {
       const f = normalizeFilingType(e.income_type as any);
-      return f === "1099_schedule_c" || f === "k1_partnership";
+      return (f === "1099_schedule_c" || f === "k1_partnership") && selfEmployedHealthDeductible(readPayrollDetail(e.notes));
     })
     .reduce((s, e) => s + Number(e.healthcare_deduction || 0), 0);
 }

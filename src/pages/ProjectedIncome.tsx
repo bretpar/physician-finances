@@ -173,6 +173,8 @@ interface StreamForm {
   after_tax_deductions: string;
   employer_retirement_contribution: string;
   healthcare_deduction: string;
+  /** 1099 / K-1 health insurance treatment ("" / absent = untouched). */
+  health_deductible?: "deductible" | "nondeductible" | "";
   hsa_contribution: string;
   pre_tax_deductions: string;
   fsa_included?: Partial<Record<FsaKind, string>>;
@@ -218,6 +220,8 @@ interface OverrideForm {
   medicare_withholding: string;
   state_withholding: string;
   healthcare_deduction: string;
+  /** 1099 / K-1 health insurance treatment ("" / absent = untouched). */
+  health_deductible?: "deductible" | "nondeductible" | "";
   hsa_contribution: string;
   additional_tax_reserve: string;
 }
@@ -916,6 +920,21 @@ export default function ProjectedIncome() {
     return resolvePaycheckFieldVisibility({ filingType, advancedFieldVisibility: company?.advancedFieldVisibility, businessDraw: isBusinessSubtype });
   }, [companies, form.source_id, form.ui_income_subtype, isBusinessSubtype]);
   const visibleFields: Record<ToggleKey, boolean> = formVisibility.fields;
+  /** Self-employed health insurance applies to 1099 and K-1 income only. */
+  const isSelfEmployedHealthFiling = (companyType?: string | null, subtype?: string | null) => {
+    const f = companyType ? normalizeFilingType(companyType) : (subtypeMeta(subtype ?? "")?.filingType ?? normalizeFilingType(subtype ?? ""));
+    return f === "1099_schedule_c" || f === "k1_partnership";
+  };
+  const healthDeductibleSelect = (value: string | undefined, onChange: (v: "deductible" | "nondeductible") => void, testId: string) => (
+    <Select value={value === "nondeductible" ? "nondeductible" : "deductible"} onValueChange={(v) => onChange(v as "deductible" | "nondeductible")}>
+      <SelectTrigger className="h-9 text-xs" data-testid={testId} aria-label="Health insurance tax treatment"><SelectValue /></SelectTrigger>
+      <SelectContent>
+        <SelectItem value="deductible">Deductible</SelectItem>
+        <SelectItem value="nondeductible">Nondeductible</SelectItem>
+      </SelectContent>
+    </Select>
+  );
+  const formHealthSelfEmployed = isSelfEmployedHealthFiling(companies.find((c) => c.id === form.source_id)?.companyType, form.ui_income_subtype);
 
   /**
    * Relevance layer on top of the company toggles: hides advanced fields that
@@ -2900,6 +2919,7 @@ export default function ProjectedIncome() {
                           <Input type="number" min="0" step="0.01" placeholder="0.00"
                             value={form.healthcare_deduction}
                             onChange={(e) => setField("healthcare_deduction", e.target.value)} />
+                          {formHealthSelfEmployed && healthDeductibleSelect(form.health_deductible, (v) => setField("health_deductible", v), "planner-health-deductible")}
                         </div>
                       )}
                       {showField("hsa_contribution") && (
@@ -3120,11 +3140,14 @@ export default function ProjectedIncome() {
               // Same employer-specific visibility as the schedule editor. Hidden
               // amounts stay in the form state and are saved back unchanged.
               const ovVis = employerSettingsForStream(overrideTarget?.streamId).fields;
+              const ovStream = (streams || []).find((st) => st.id === overrideTarget?.streamId);
+              const ovHealthSelfEmployed = isSelfEmployedHealthFiling(
+                companies.find((c) => c.id === ovStream?.source_id)?.companyType ?? ovStream?.company_type, (ovStream as any)?.ui_income_subtype);
               const showsRetirement = ovVis.showsAny(["retirement_401k", "roth_retirement", "mandatory_pension", "employer_retirement_contribution", "employer_db_pension"], false);
               const showsDeductions = ovVis.showsAny(["healthcare_deduction", "hsa_contribution", "pre_tax_deductions", "after_tax_deductions"]);
               const employerAmt = num(overrideForm.employer_retirement_contribution);
               const rothAmt = num(overrideForm.retirement_roth);
-              type OvKey = Exclude<keyof OverrideForm, "detailed" | "tax_classified" | "fsa_included">;
+              type OvKey = Exclude<keyof OverrideForm, "detailed" | "tax_classified" | "fsa_included" | "health_deductible">;
               // Editing a classified component marks the occurrence as owning its breakdown.
               const DETAIL_KEYS: OvKey[] = ["federal_withholding", "state_withholding", "ss_withholding",
                 "medicare_withholding", "healthcare_deduction", "hsa_contribution", "pre_tax_deductions", "additional_tax_reserve"];
@@ -3240,7 +3263,12 @@ export default function ProjectedIncome() {
                           <AccordionItem value="deductions" className="border-b-0">
                             <AccordionTrigger className="py-2 text-sm">Deductions</AccordionTrigger>
                             <AccordionContent className="grid grid-cols-2 gap-2 pb-3">
-                              {ovVis.show("healthcare_deduction") && field("Health insurance", "healthcare_deduction", "override-healthcare")}
+                              {ovVis.show("healthcare_deduction") && (ovHealthSelfEmployed ? (
+                                <div className="space-y-1">
+                                  {field("Health insurance", "healthcare_deduction", "override-healthcare")}
+                                  {healthDeductibleSelect(overrideForm.health_deductible, (v) => setOverrideForm((p) => ({ ...p, health_deductible: v })), "override-health-deductible")}
+                                </div>
+                              ) : field("Health insurance", "healthcare_deduction", "override-healthcare"))}
                               {ovVis.show("hsa_contribution") && field("HSA", "hsa_contribution", "override-hsa")}
                               {ovVis.show("pre_tax_deductions") && (mandatoryPensionPreTax(overridePayroll?.entry?.payrollDetail) > 0 ? (
                                 <div className="space-y-1">
