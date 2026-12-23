@@ -371,7 +371,8 @@ export function generateOccurrences(streams: Row[], bonuses: Row[], overrides: R
       if (base <= today) dates.push(base);
     } else if (b.frequency === "quarterly") {
       let d = base;
-      while (d <= today) { dates.push(d); d = addMonths(d, 3); }
+      // Same window as paychecks: earlier years are never back-recorded.
+      while (d <= today) { if (due(ymd(d))) dates.push(d); d = addMonths(d, 3); }
     }
     for (const d of dates) {
       out.push({

@@ -34,6 +34,10 @@ describe("daily conversion: QA defects after 7598613c", () => {
     const owners = new Map([["tx1", keys[0]]]);
     expect(findLikelyRecordedMatch({ date: "2027-04-15", amount: 1000, bonusId: "b1", bonusRecurring: true }, stream(), rows,
       { bucket: "business", used: new Set(), owners })).toBeNull();
+    // A recurring bonus that began in an earlier year is never back-recorded for that year.
+    const old = generateOccurrences([stream({ pay_frequency: "monthly", start_date: "2028-01-01" })],
+      [{ ...bonus, scheduled_date: "2025-01-15" }], [], "2027-07-20");
+    expect(old.map((o) => o.date)).toEqual(["2027-01-15", "2027-04-15", "2027-07-15"]);
     // One-time bonuses keep their existing identity.
     expect(bonusOccurrenceKey("b2", "2027-05-01", false)).toBe("bonus:b2");
   });

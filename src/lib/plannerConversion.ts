@@ -488,10 +488,6 @@ export async function runPlannerConversionForCurrentUser(): Promise<ConversionRu
     })),
   );
   const streamById = new Map(streams.map((s) => [s.id, s] as const));
-  const bonusByKey = new Map<string, ProjectedBonusEvent>();
-  for (const b of bonuses) {
-    bonusByKey.set(`${b.stream_id}:${b.scheduled_date}`, b);
-  }
 
   // Pay-date order per employer and person: a W-2 paycheck is priced from the
   // wages recorded before it, so it waits while an earlier one is unresolved.
@@ -533,7 +529,9 @@ export async function runPlannerConversionForCurrentUser(): Promise<ConversionRu
       continue;
     }
 
-    const bonus = p.type === "bonus" ? bonusByKey.get(`${p.streamId}:${p.date}`) : undefined;
+    // The occurrence carries its own bonus identity: every quarter of a recurring
+    // bonus resolves to its bonus, not only the one on the first scheduled date.
+    const bonus = p.type === "bonus" && p.bonusEventId ? { id: p.bonusEventId } : undefined;
 
     stats.attempted++;
     let result: "converted" | "duplicate" | "exists" | "error" = "error";
