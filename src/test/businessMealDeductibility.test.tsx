@@ -90,7 +90,9 @@ async function run(expenseCategory: string | null) {
 
 afterAll(() => vi.useRealTimers());
 
-describe("business meal deductibility in the tax calculation", () => {
+const qbi = (e: any) => e.qbiComputation.perEntity.reduce((s: number, x: any) => s + x.input.qbi, 0);
+
+describe("Reports deductibility rules in the tax calculation", () => {
   it("a $100 business meal produces a $50 deduction for AGI, SE tax and QBI", async () => {
     const none = await run(null);
     const meal = await run("Meals");
@@ -107,7 +109,6 @@ describe("business meal deductibility in the tax calculation", () => {
     const halfSe = (none.est.seTax.total - meal.est.seTax.total) / 2;
     expect(r2(none.est.agi - meal.est.agi)).toBe(r2(50 - halfSe));
     // QBI follows the same $50 (net of the half-SE-tax change).
-    const qbi = (e: any) => e.qbiComputation.perEntity.reduce((s: number, x: any) => s + x.input.qbi, 0);
     expect(r2(qbi(none.est) - qbi(meal.est))).toBe(r2(50 - halfSe));
   });
 
@@ -125,9 +126,30 @@ describe("business meal deductibility in the tax calculation", () => {
     expect(summary.profit).toBe(99_900);
   });
 
-  it("an expense only flagged for review is not disallowed", async () => {
-    const equipment = await run("Equipment");
+  it("review-flagged equipment remains fully deductible for AGI, SE tax and QBI", async () => {
+    const none = await run(null);
+    const equipment = await run("Medical Equipment");
+
     expect(r2(equipment.inputs.businessExpenses)).toBe(100);
     expect(r2(equipment.inputs.seEligibleBusinessExpenses)).toBe(100);
+    expect(r2(equipment.est.businessExpenses)).toBe(100);
+
+    const seReduction = none.est.seTax.total - equipment.est.seTax.total;
+    expect(r2(seReduction)).toBe(r2(100 * 0.9235 * 0.153));
+    const halfSe = seReduction / 2;
+    expect(r2(none.est.agi - equipment.est.agi)).toBe(r2(100 - halfSe));
+    expect(r2(qbi(none.est) - qbi(equipment.est))).toBe(r2(100 - halfSe));
+
+    // Reports keeps the uncertain amount separate for accountant review; the
+    // estimate does not disallow it merely because that review flag exists.
+    const d = buildReportsDataset({ taxYear: 2026, cutoff: TODAY, companies: COMPANIES as any, transactions: equipment.transactions as any });
+    expect(d.worksheets[0]).toMatchObject({
+      totalExpenses: 100,
+      deductibleExpenses: 0,
+      adjustmentExpenses: 0,
+      reviewExpenses: 100,
+      netProfit: 99_900,
+      taxAdjustedProfit: 100_000,
+    });
   });
 });
