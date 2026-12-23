@@ -444,13 +444,13 @@ export default function QuarterlyTracker({
                         </button>
                       </TooltipTrigger>
                       <TooltipContent side="top" className="max-w-xs text-xs">
-                        Amount to submit for {recommendation.quarterLabel} after W-2 withholding, other actual withholding, and estimated payments already made. Saved reserves are not subtracted.
+                        Amount to submit for {recommendation.quarterLabel} after W-2 withholding, other actual withholding, and estimated payments already made.{isFutureQuarter ? " Includes scheduled Planner withholding." : ""} Saved reserves are not subtracted.
                       </TooltipContent>
                     </Tooltip>
                   </TooltipProvider>
                 </div>
                 <p className="mt-1 text-3xl sm:text-4xl font-bold tabular-nums text-primary whitespace-nowrap">
-                  {fmt(recommendation.recommendedPaymentToMake)}
+                  {fmt(isFutureQuarter ? recommendation.projectedAdditionalPayment : recommendation.recommendedPaymentToMake)}
                 </p>
                 <p className="text-xs text-muted-foreground mt-1">
                   Due date: {recommendation.deadlineLabel}, {q.deadline.getFullYear()} · {recommendation.taxYear} tax year

@@ -81,6 +81,13 @@ export interface QuarterRecommendationInput {
   projectedPaychecks?: Array<{
     date: string;
     grossAmount: number;
+    streamId?: string;
+    type?: string;
+    federalWithholding?: number | null;
+    stateWithholding?: number | null;
+    taxesWithheld?: number | null;
+    ssWithholding?: number | null;
+    medicareWithholding?: number | null;
     matchStatus?: string | null;
     isSkipped?: boolean | null;
     /** Canonical ordinary coverage for this occurrence (catch-up disabled). */
@@ -217,6 +224,10 @@ export interface QuarterRecommendation {
    *   recommendedPaymentToMake = max(0, quarterTarget - paidThisQuarter)
    */
   recommendedPaymentToMake: number;
+  /** Forecast only: additional payment after actual and active scheduled withholding; no reserves. */
+  projectedAdditionalPayment: number;
+  /** Active Planner federal income-tax withholding in this open income period, not Paid. */
+  scheduledFederalWithholding: number;
   /** max(0, recommendedPaymentToMake - savedThisQuarter). */
   stillNeedToSave: number;
   coverageRatio: number;              // (paid + saved) / target, 0-1+
@@ -789,6 +800,33 @@ export function buildQuarterRecommendation(
   // reserves remain in the user's account until they convert them into an
   // estimated payment.
   const recommendedPaymentToMake = Math.max(0, quarterTarget - paidThisQuarter);
+  // Keep Paid, due-date callouts, reserves and closed-period calculations actual-only.
+  // Planner's resolved occurrence amounts already include paycheck overrides.
+  let scheduledFederalWithholding = 0;
+  const seenScheduled = new Set<string>();
+  if (now < end) {
+    for (const p of projectedPaychecks) {
+      if (p.matchStatus !== "active" || p.isSkipped || !inWin(p.date) || isPast(p.date)) continue;
+      if (p.streamId) {
+        const key = `${p.streamId}|${p.type ?? "paycheck"}|${p.date}`;
+        if (seenScheduled.has(key)) continue;
+        seenScheduled.add(key);
+      }
+      scheduledFederalWithholding += p.federalWithholding != null
+        ? Math.max(0, Number(p.federalWithholding) || 0)
+        : getFederalIncomeTaxWithheld({
+            taxes_withheld: p.taxesWithheld,
+            ss_withholding: p.ssWithholding,
+            medicare_withholding: p.medicareWithholding,
+          });
+    }
+  }
+  const projectedAdditionalPayment = now >= end
+    ? recommendedPaymentToMake
+    : Math.max(0, recommendedPaymentToMake - Math.min(
+        scheduledFederalWithholding,
+        Math.max(0, quarterFederalTarget - federalWithholdingCredited - creditedFederalPayments),
+      ));
   const stillNeedToSave = additionalFundingNeeded(recommendedPaymentToMake, savedThisQuarter);
   const coverageRatio = quarterTarget > 0 ? progressAmount / quarterTarget : 1;
   const coveragePct = coverageRatio * 100;
@@ -849,6 +887,8 @@ export function buildQuarterRecommendation(
     progressAmount,
     recommendedQuarterlyPayment,
     recommendedPaymentToMake,
+    projectedAdditionalPayment,
+    scheduledFederalWithholding,
     stillNeedToSave,
     coverageRatio,
     coveragePct,

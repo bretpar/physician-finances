@@ -150,7 +150,7 @@ describe("numerical parity with the canonical calculations", () => {
     expect(snap.estimated_payments).toMatchObject({ total: 9_000, count: 2, by_quarter: { Q1: 5_000, Q2: 4_000, Q3: 0, Q4: 0 }, by_jurisdiction: { federal: 9_000, state: 0, unclassified: 0 } });
     expect(snap.tax_reserves).toEqual({ recorded: 4_500, used_for_estimated_payments: 2_000, available: 2_500, sources: { business_payments: 3_000, income_reserves: 500, investments: 0, manual: 1_000 } });
     expect(snap.recommendations.additional_reserve_funding_needed).toBe(taxSummary.fundingGap);
-    expect(snap.recommendations.quarterly_estimated_payments[3]).toEqual({ quarter: "Q4", recommended_payment: 3_400, estimated_payments_recorded: 0, federal_withholding_applied: 15_500 });
+    expect(snap.recommendations.quarterly_estimated_payments[3]).toEqual({ quarter: "Q4", recommended_payment: 3_400, estimated_payments_recorded: 0, federal_withholding_applied: 15_500, scheduled_federal_withholding_applied: null });
   });
 
   it("income, business and retirement figures are the report's", () => {
@@ -338,7 +338,7 @@ describe("unavailable values are identified, never written as zero", () => {
     expect(none.estimates.actual).toEqual({ status: "unavailable", basis: "recorded_activity_through_period_end", reason: "tax_rules_not_published_for_year" });
     expect(none.tax_summary_recorded).toMatchObject({ available: false, gross_liability: null, federal_withheld: null, remaining_after_withholding_credits_and_payments: null });
     expect(none.employers.recorded).toBeNull();
-    expect(none.recommendations.quarterly_estimated_payments[0]).toEqual({ quarter: "Q1", recommended_payment: null, estimated_payments_recorded: 5_000, federal_withholding_applied: null });
+    expect(none.recommendations.quarterly_estimated_payments[0]).toEqual({ quarter: "Q1", recommended_payment: null, estimated_payments_recorded: 5_000, federal_withholding_applied: null, scheduled_federal_withholding_applied: null });
     expect(none.recommendations.additional_reserve_funding_needed).toBeNull();
     // Recorded payments and reserves are still real figures.
     expect(none.estimated_payments.total).toBe(9_000);

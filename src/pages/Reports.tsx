@@ -405,7 +405,8 @@ export default function Reports() {
       });
       return {
         quarter: `Q${q}` as "Q1" | "Q2" | "Q3" | "Q4",
-        recommended: rec.recommendedPaymentToMake as number | undefined,
+        recommended: rec.projectedAdditionalPayment as number | undefined,
+        scheduledFederalWithheld: rec.scheduledFederalWithholding,
         // Estimated payments only. Payroll withholding is shown in its own column.
         paid: paidIn(q),
         federalWithheld: rec.paidFromWithholding as number | undefined,

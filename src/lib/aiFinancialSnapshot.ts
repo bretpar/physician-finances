@@ -36,7 +36,7 @@ import { splitEmployeeDeferral } from "@/lib/payrollDetail";
 import { employerRetirementReducesByStream, getMonthlyPlannerBreakdown, getProjectedTotals, type ProjectedIncomeStream, type ProjectedPaycheck } from "@/hooks/useProjectedIncome";
 
 export const AI_SNAPSHOT_SCHEMA_NAME = "paycheckmd.financial_snapshot";
-export const AI_SNAPSHOT_SCHEMA_VERSION = "1.4.0";
+export const AI_SNAPSHOT_SCHEMA_VERSION = "1.5.0";
 
 /** SHA-256 (hex) of a string. Synchronous and dependency-free so the snapshot stays a pure function. */
 export function sha256Hex(text: string): string {
@@ -121,7 +121,7 @@ export interface AiFinancialSnapshotArgs {
   taxSummary: ReportsTaxSummary;
   recordedPayments: ReportsEstimatedPayments;
   reserves: TaxReserveSummary | null;
-  quarters: ReadonlyArray<{ quarter: string; recommended?: number; paid?: number; federalWithheld?: number }>;
+  quarters: ReadonlyArray<{ quarter: string; recommended?: number; paid?: number; federalWithheld?: number; scheduledFederalWithheld?: number }>;
   payrollActual: AnnualPayrollTaxReconciliation | null;
   payrollForecast: AnnualPayrollTaxReconciliation | null;
   employerIncome?: { recorded: SnapshotEmployerIncome[] | null; forecast: SnapshotEmployerIncome[] | null };
@@ -670,6 +670,7 @@ export function buildAiFinancialSnapshot(args: AiFinancialSnapshotArgs) {
       recommended_payment: val(`recommendations.quarterly_estimated_payments.${q.quarter}.recommended_payment`, q.recommended, t.available ? "not_calculated" : noEstimateReason),
       estimated_payments_recorded: val(`recommendations.quarterly_estimated_payments.${q.quarter}.estimated_payments_recorded`, q.paid),
       federal_withholding_applied: val(`recommendations.quarterly_estimated_payments.${q.quarter}.federal_withholding_applied`, q.federalWithheld, t.available ? "not_calculated" : noEstimateReason),
+      scheduled_federal_withholding_applied: val(`recommendations.quarterly_estimated_payments.${q.quarter}.scheduled_federal_withholding_applied`, q.scheduledFederalWithheld, "not_calculated"),
     })),
     additional_reserve_funding_needed: val("recommendations.additional_reserve_funding_needed", t.fundingGap, t.available ? "not_calculated" : noEstimateReason),
     forecast_remaining_liability: estimates.forecast.remaining_liability ?? null,
