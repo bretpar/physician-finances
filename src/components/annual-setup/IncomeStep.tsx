@@ -148,7 +148,8 @@ function SourceEditor({ source, draft, company, issues, yearTotals, stagedPayche
     source.action === "end" ? `Ends ${shortDate(source.effectiveDate)}`
       : source.action === "modify" ? `Changing ${shortDate(source.effectiveDate)}`
         : source.action === "new" ? `New · starts ${shortDate(source.effectiveDate)}`
-          : "Continues unchanged";
+          : source.streamId && source.effectiveDate > `${year}-01-01` ? `Continues unchanged · from ${shortDate(source.effectiveDate)}`
+            : "Continues unchanged";
   const summary = source.action === "end" ? undefined : (
     <span className="flex flex-col items-end gap-0.5">
       <span className="flex items-baseline gap-1.5 whitespace-nowrap">

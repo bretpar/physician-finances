@@ -54,6 +54,8 @@ export interface AnnualSetupRow {
   revision: number;
   /** The saved revision that was last approved; null until the first approval. */
   active_revision: number | null;
+  /** The draft as it stood when it was last approved; null until the first approval. */
+  active_inputs?: unknown;
 }
 
 const RECORDS_KEY = "annual-financial-setup";
@@ -74,7 +76,7 @@ export function useAnnualSetupRecords(enabled = true) {
       try {
         const { data, error } = await (supabase as any)
           .from("annual_financial_setups")
-          .select("id, target_year, status, current_step, draft_inputs, revision, active_revision")
+          .select("id, target_year, status, current_step, draft_inputs, revision, active_revision, active_inputs")
           .order("target_year", { ascending: true });
         if (error) return { available: false, records: [] };
         return { available: true, records: (data ?? []) as AnnualSetupRow[] };

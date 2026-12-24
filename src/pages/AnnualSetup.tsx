@@ -136,7 +136,7 @@ export default function AnnualSetup() {
     });
     const saved = record?.draft_inputs;
     if (!saved || !Array.isArray((saved as any).sources)) return fresh;
-    return reconcileDraftWithSchedules(normalizeAnnualSetupDraft(saved, fresh), fresh);
+    return reconcileDraftWithSchedules(normalizeAnnualSetupDraft(saved, fresh), fresh, record?.active_inputs);
   }, [targetYear, streams, companies, taxSettings, record, closurePeriods]);
 
   // Edits live in the draft only; saved companies, schedules and paychecks are never written here.

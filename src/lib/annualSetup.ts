@@ -535,7 +535,7 @@ export function normalizeAnnualSetupDraft(raw: unknown, fallback: AnnualSetupDra
  * after the draft was started) are appended as "continue unchanged"; sources
  * whose schedule no longer exists are dropped. Nothing else is touched.
  */
-export function reconcileDraftWithSchedules(draft: AnnualSetupDraft, fresh: AnnualSetupDraft): AnnualSetupDraft {
+export function reconcileDraftWithSchedules(draft: AnnualSetupDraft, fresh: AnnualSetupDraft, approved?: unknown): AnnualSetupDraft {
   const known = new Set(draft.sources.map((s) => s.streamId).filter(Boolean) as string[]);
   const freshStreamIds = new Set(fresh.sources.map((s) => s.streamId).filter(Boolean) as string[]);
   const freshCompanyIds = new Set(fresh.sources.map((s) => s.companyId).filter(Boolean) as string[]);
@@ -548,7 +548,45 @@ export function reconcileDraftWithSchedules(draft: AnnualSetupDraft, fresh: Annu
   const added = fresh.sources.filter((s) => (s.streamId ? !known.has(s.streamId) : !!s.companyId && !companiesCovered.has(s.companyId)));
   // A placeholder for a company that now has a schedule is no longer needed.
   const scheduled = new Set([...kept, ...added].filter((s) => s.streamId).map((s) => s.companyId));
-  return { ...draft, sources: [...kept, ...added].filter((s) => (s.action !== "none" && s.action !== "delete") || !scheduled.has(s.companyId)) };
+  const approvedSources = Array.isArray((approved as Partial<AnnualSetupDraft> | null | undefined)?.sources) ? (approved as AnnualSetupDraft).sources : [];
+  const freshByStream = new Map(fresh.sources.filter((s) => s.streamId).map((s) => [s.streamId!, s] as const));
+  const hydrated = kept.map((s) => {
+    const live = s.streamId ? freshByStream.get(s.streamId) : undefined;
+    const last = approvedSources.find((a) => a?.key === s.key);
+    return live && last ? hydrateApprovedDeductions(s, last, live) : s;
+  });
+  return { ...draft, sources: [...hydrated, ...added].filter((s) => (s.action !== "none" && s.action !== "delete") || !scheduled.has(s.companyId)) };
+}
+
+const HYDRATED_FIELDS = ["healthcare", "hsa", "dental", "vision", "otherPreTax", "postTax", "pension", "employerDb"] as const;
+const sameAmount = (a: unknown, b: unknown) => Math.abs((Number(a) || 0) - (Number(b) || 0)) < 0.005;
+
+/**
+ * Deductions of a source whose plan is approved, read back from the schedule the approval wrote.
+ * A deduction the draft still holds exactly as it was approved follows the schedule (an approved
+ * dated change is part of it); one edited since approval (a typed $0 included) is the user's and stays.
+ */
+function hydrateApprovedDeductions(source: SetupSource, approved: SetupSource, live: SetupSource): SetupSource {
+  const fields = { ...source.fields };
+  let changed = false;
+  for (const k of HYDRATED_FIELDS) {
+    if ((k === "pension" || k === "employerDb") && source.incomeType !== "w2") continue;
+    if (!sameAmount(fields[k], approved.fields?.[k]) || sameAmount(fields[k], live.fields[k])) continue;
+    fields[k] = live.fields[k];
+    changed = true;
+  }
+  const fsa: Partial<Record<FsaKind, number>> = { ...(source.fsa ?? {}) };
+  for (const k of FSA_KINDS) {
+    const mine = source.fsa?.[k];
+    const was = approved.fsa?.[k];
+    const now = live.fsa?.[k];
+    const untouched = mine == null ? was == null : was != null && sameAmount(mine, was);
+    if (!untouched || now == null || (mine != null && sameAmount(mine, now))) continue;
+    fsa[k] = now;
+    changed = true;
+  }
+  if (!changed) return source;
+  return { ...source, fields, ...(Object.keys(fsa).length ? { fsa } : {}) };
 }
 
 /* ─────────────────── Representative paychecks ─────────────────── */
@@ -859,6 +897,8 @@ export interface StagedAnnualSetup {
   streamIdBySource: Record<string, string | null>;
   /** Every schedule a source reads in the staged plan: the saved one, its successor and any dated benefit segments. */
   streamIdsBySource: Record<string, string[]>;
+  /** The source's amounts as each schedule this plan writes carries them (dated benefit changes applied up to that schedule). */
+  sourceByStream?: Record<string, SetupSource>;
 }
 
 const BENEFIT_LABEL: Record<SetupBenefitField, string> = {
@@ -1003,6 +1043,7 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
   const paychecks: Record<string, SetupPaycheckPreview> = {};
   const streamIdBySource: Record<string, string | null> = {};
   const streamIdsBySource: Record<string, string[]> = {};
+  const sourceByStream: Record<string, SetupSource> = {};
   const usedNewCompanies = new Set<string>();
 
   const savedNames = new Set(ctx.companies.map((c) => c.name.trim().toLowerCase()));
@@ -1120,6 +1161,7 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
     // earlier paychecks keep the earlier amount (same rule as a pay change).
     let current = src;
     const firstSegment = segment;
+    sourceByStream[segment.id] = src;
     // Contribution changes the user accepted on page 3 are dated changes like any other.
     const deferralChanges: DatedSetupChange[] = draft.deferralAdjustments
       .filter((a) => a.sourceKey === src.key && isDate(a.effectiveDate))
@@ -1144,6 +1186,7 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
           if (entry) entry.fields = updatable;
         }
         if (segment === firstSegment) paychecks[src.key] = p2;
+        sourceByStream[segment.id] = current;
         continue;
       }
       const change = planCompensationChange({ stream: segment as any, effectiveDate: group.date });
@@ -1162,6 +1205,7 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
       streamIdsBySource[src.key].push(id);
       segment = next;
       segmentFields = nextFields;
+      sourceByStream[id] = current;
     }
 
     for (const b of src.bonuses) {
@@ -1249,7 +1293,7 @@ export function stageAnnualSetup(draft: AnnualSetupDraft, ctx: {
   if (tp.priorYearTax != null || tp.priorYearAgi != null) {
     plan.prior_year_tax_input = { priorYearTax: tp.priorYearTax, priorYearAgi: tp.priorYearAgi, basis: tp.priorYearBasis };
   }
-  return { streams, bonuses, companies, plan, issues, paychecks, streamIdBySource, streamIdsBySource };
+  return { streams, bonuses, companies, plan, issues, paychecks, streamIdBySource, streamIdsBySource, sourceByStream };
 }
 
 /**
@@ -1262,13 +1306,25 @@ export function rebaseDraftAfterActivation(draft: AnnualSetupDraft, staged: Stag
     ...draft,
     newCompanies: [],
     deferralAdjustments: [],
-    sources: draft.sources.map((s) => {
+    sources: draft.sources.flatMap((s) => {
       // The removal runs right after approval; whatever is left of the company has nothing planned.
-      if (s.action === "delete") return { ...s, action: "none" as const };
-      if (s.action !== "modify" && s.action !== "new") return s;
+      if (s.action === "delete") return [{ ...s, action: "none" as const }];
+      if (s.action !== "modify" && s.action !== "new") return [s];
       const applied = staged.streamIdBySource[s.key];
-      if (!applied || !staged.paychecks[s.key]) return s;
-      return { ...s, key: applied, streamId: applied, successorId: idFactory(), action: "unchanged" as const, bonuses: [], benefitChanges: [], grossProvenance: s.grossProvenance };
+      if (!applied || !staged.paychecks[s.key]) return [s];
+      // Each schedule the plan wrote keeps the amounts it was written with: a dated benefit or contribution
+      // change that started with the schedule is now the source's own amount, and one that starts later in
+      // the year continues as the schedule it created, from its own first pay date.
+      const live = (id: string, effectiveDate: string): SetupSource => ({
+        ...(staged.sourceByStream?.[id] ?? s), key: id, streamId: id, successorId: idFactory(), action: "unchanged" as const,
+        effectiveDate, bonuses: [], benefitChanges: [], grossProvenance: s.grossProvenance,
+      });
+      const ids = staged.streamIdsBySource[s.key] ?? [];
+      const later = ids.slice(ids.indexOf(applied) + 1).filter((id) => staged.sourceByStream?.[id]);
+      return [
+        live(applied, s.effectiveDate),
+        ...later.map((id) => live(id, String(staged.streams.find((x) => x.id === id)?.start_date ?? s.effectiveDate))),
+      ];
     }),
   };
 }
