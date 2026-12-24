@@ -2878,7 +2878,7 @@ export default function ProjectedIncome() {
 
                   {/* Pre-tax deductions */}
                   {(formVisibility.showsAny(PLANNER_DEDUCTION_FIELDS, isW2Subtype) || scheduleFields.carried.length > 0 || scheduleFields.fsaKinds.length > 0) && (
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-3">
                       {showField("retirement_401k") && (
                         <div className="space-y-1.5">
                           <Label className="text-xs text-muted-foreground">
@@ -2973,7 +2973,7 @@ export default function ProjectedIncome() {
                           <div key={k} className="space-y-1.5">
                             <Label className="text-xs text-muted-foreground">{FSA_LABELS[k]}</Label>
                             <Input type="number" min="0" step="0.01" value={form.fsa_included?.[k] ?? ""}
-                              placeholder={employerAmount > 0 ? `${fmtFull(employerAmount)} from employer settings` : "0.00"}
+                              placeholder={employerAmount > 0 ? `Default: ${fmtFull(employerAmount)}` : "0.00"}
                               data-testid={`planner-fsa-${k}`}
                               onChange={(e) => setScheduleFsa(k, e.target.value)} />
                           </div>
