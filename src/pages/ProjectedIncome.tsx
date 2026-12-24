@@ -21,8 +21,9 @@ import {
 } from "@/lib/plannerPaycheckDetail";
 import { recommendDeferralAdjustments } from "@/lib/annualPayrollTax";
 import { InvestmentIncompleteNotice } from "@/components/tax/InvestmentIncompleteNotice";
-import { FSA_KINDS, FSA_LABELS, fsaTotal, readPlannerFsa, plannerFsaNotes, projectFsa, readFsaConfigs, type FsaKind } from "@/lib/fsaDeductions";
+import { FSA_KINDS, FSA_LABELS, fsaDefaultsForDate, fsaTotal, readPlannerFsa, plannerFsaNotes, projectFsa, readFsaConfigs, type FsaKind } from "@/lib/fsaDeductions";
 import { PLANNER_DEDUCTION_FIELDS, resolvePaycheckFieldVisibility } from "@/lib/paycheckFieldVisibility";
+import { plannerOtherPreTax, plannerPreTaxTotal, resolvePlannerScheduleFields } from "@/lib/plannerScheduleFields";
 import { resolveRetirementFundingDefaults } from "@/lib/paymentCashTreatment";
 import { retirementCashSplit, type EmployeeRetirementFunding, type EmployerRetirementFunding, type RetirementFunding } from "@/lib/payrollDetail";
 import { employerMatchFormulaByStream, isW2CompanyType, plannerEmployerInput, plannerEmployerNotes } from "@/lib/employerMatchPaycheck";
@@ -919,7 +920,13 @@ export default function ProjectedIncome() {
       : (meta?.filingType ?? normalizeFilingType(form.ui_income_subtype));
     return resolvePaycheckFieldVisibility({ filingType, advancedFieldVisibility: company?.advancedFieldVisibility, businessDraw: isBusinessSubtype });
   }, [companies, form.source_id, form.ui_income_subtype, isBusinessSubtype]);
-  const visibleFields: Record<ToggleKey, boolean> = formVisibility.fields;
+  // Enabled in Company Settings, or carried by the schedule being edited (e.g. from last year's plan).
+  const scheduleFields = useMemo(() => resolvePlannerScheduleFields({
+    visibility: formVisibility,
+    saved: editingId ? (streams || []).find((st) => st.id === editingId) : null,
+    isW2: form.ui_income_subtype === "w2_user" || form.ui_income_subtype === "w2_partner",
+  }), [formVisibility, editingId, streams, form.ui_income_subtype]);
+  const visibleFields: Record<ToggleKey, boolean> = scheduleFields.fields;
   /** Self-employed health insurance applies to 1099 and K-1 income only. */
   const isSelfEmployedHealthFiling = (companyType?: string | null, subtype?: string | null) => {
     const f = companyType ? normalizeFilingType(companyType) : (subtypeMeta(subtype ?? "")?.filingType ?? normalizeFilingType(subtype ?? ""));
@@ -943,7 +950,7 @@ export default function ProjectedIncome() {
    */
   const isRelevant = (key: ToggleKey): boolean => {
     // Company toggles (payroll health insurance / HSA never apply to business draws).
-    if (!formVisibility.show(key)) return false;
+    if (!formVisibility.show(key) && !scheduleFields.carried.includes(key)) return false;
     // Catch-all withheld duplicates the detailed W-2 payroll breakdown.
     if (key === "taxes_withheld" && visibleFields.federal_withholding) return false;
     // State withholding only when the user tracks a state income tax.
@@ -1020,13 +1027,20 @@ export default function ProjectedIncome() {
    * contribution; that part has its own field, so it is taken out of what is
    * shown and put back when the field is edited. Editing either leaves the other alone.
    */
-  const otherPreTaxField = (value: string, loaded: PayrollDetail | null | undefined) => {
+  const otherPreTaxField = (value: string, loaded: PayrollDetail | null | undefined, included: Partial<Record<FsaKind, number>> = {}) => {
     const pension = mandatoryPensionPreTax(loaded);
+    const inside = pension + fsaTotal(included);
     return {
-      value: pension > 0 ? String(Math.max(0, Math.round((num(value) - pension) * 100) / 100)) : value,
-      toForm: (typed: string) => (pension > 0 ? String(Math.round((num(typed) + pension) * 100) / 100) : typed),
+      value: inside > 0 ? String(plannerOtherPreTax(value, pension, included)) : value,
+      toForm: (typed: string) => (inside > 0 ? String(plannerPreTaxTotal(typed, pension, included)) : typed),
     };
   };
+  /** Schedule editor: an FSA amount is its own deduction, so the saved pre-tax total moves with it. */
+  const setScheduleFsa = (kind: FsaKind, typed: string) => setForm((p) => {
+    const next = { ...p.fsa_included, [kind]: typed };
+    const delta = fsaTotal(formIncludedFsa({ fsa_included: next })) - fsaTotal(formIncludedFsa(p));
+    return { ...p, fsa_included: next, pre_tax_deductions: String(Math.max(0, Math.round((num(p.pre_tax_deductions) + delta) * 100) / 100)) };
+  });
 
   /** The single-paycheck editor's money as it will be saved (same rules as the schedule editor). */
   const overrideMoney = () => {
@@ -2716,7 +2730,7 @@ export default function ProjectedIncome() {
               const money = scheduleMoney();
               const retirement = money.classified.retirement401k;
               const hsa = num(form.hsa_contribution);
-              const fsaProjection = projectFsa(money.preTax, isW2Subtype ? readFsaConfigs(companies.find((c) => c.id === form.source_id)?.advancedFieldVisibility) : {}, form.start_date,
+              const fsaProjection = projectFsa(money.preTax, isW2Subtype ? readFsaConfigs(companies.find((c) => c.id === form.source_id)?.advancedFieldVisibility) : {}, (editingId && effectiveFrom) || form.start_date,
                 money.included);
               const takeHome = Math.max(0,
                 gross
@@ -2863,7 +2877,7 @@ export default function ProjectedIncome() {
                   )}
 
                   {/* Pre-tax deductions */}
-                  {formVisibility.showsAny(PLANNER_DEDUCTION_FIELDS, isW2Subtype) && (
+                  {(formVisibility.showsAny(PLANNER_DEDUCTION_FIELDS, isW2Subtype) || scheduleFields.carried.length > 0 || scheduleFields.fsaKinds.length > 0) && (
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       {showField("retirement_401k") && (
                         <div className="space-y-1.5">
@@ -2947,19 +2961,24 @@ export default function ProjectedIncome() {
                             <DefaultBadge field="pre_tax_deductions" />
                           </Label>
                           <Input type="number" min="0" step="0.01" placeholder="0.00" data-testid="planner-other-pretax"
-                            value={otherPreTaxField(form.pre_tax_deductions, formClassifiedSource?.detail).value}
-                            onChange={(e) => setField("pre_tax_deductions", otherPreTaxField(form.pre_tax_deductions, formClassifiedSource?.detail).toForm(e.target.value))} />
+                            value={otherPreTaxField(form.pre_tax_deductions, formClassifiedSource?.detail, formIncludedFsa(form)).value}
+                            onChange={(e) => setField("pre_tax_deductions", otherPreTaxField(form.pre_tax_deductions, formClassifiedSource?.detail, formIncludedFsa(form)).toForm(e.target.value))} />
                         </div>
                       )}
                       {/* FSA follows the employer's FSA settings only, never the Other pre-tax field. */}
-                      {isW2Subtype && formVisibility.fsaKinds.map((k) => (
-                        <div key={k} className="space-y-1.5">
-                          <Label className="text-xs text-muted-foreground">Included {FSA_LABELS[k]}</Label>
-                          <Input type="number" min="0" step="0.01" placeholder="From employer settings" value={form.fsa_included?.[k] ?? ""}
-                            data-testid={`planner-fsa-${k}`}
-                            onChange={(e) => setForm((p) => ({ ...p, fsa_included: { ...p.fsa_included, [k]: e.target.value } }))} />
-                        </div>
-                      ))}
+                      {scheduleFields.fsaKinds.map((k) => {
+                        // Left empty, the employer's own amount for the pay date applies.
+                        const employerAmount = fsaDefaultsForDate(readFsaConfigs(companies.find((c) => c.id === form.source_id)?.advancedFieldVisibility), (editingId && effectiveFrom) || form.start_date)[k] || 0;
+                        return (
+                          <div key={k} className="space-y-1.5">
+                            <Label className="text-xs text-muted-foreground">{FSA_LABELS[k]}</Label>
+                            <Input type="number" min="0" step="0.01" value={form.fsa_included?.[k] ?? ""}
+                              placeholder={employerAmount > 0 ? `${fmtFull(employerAmount)} from employer settings` : "0.00"}
+                              data-testid={`planner-fsa-${k}`}
+                              onChange={(e) => setScheduleFsa(k, e.target.value)} />
+                          </div>
+                        );
+                      })}
                       {showField("after_tax_deductions") && (
                         <div className="space-y-1.5">
                           <Label className="text-xs text-muted-foreground">Other post-tax deductions</Label>
