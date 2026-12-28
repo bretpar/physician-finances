@@ -1,3 +1,4 @@
+import { useLocalToday } from "@/lib/localDateStore";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Card, CardContent } from "@/components/ui/card";
@@ -185,7 +186,10 @@ export default function DashboardQuarterlyPaymentCallout({
   onLogPayment,
   ...input
 }: Props & { fallback?: () => JSX.Element | null }) {
-  const now = useMemo(() => input.now ?? new Date(), [input.now]);
+  // Shared local date: the active target follows midnight / app resume.
+  const sharedToday = useLocalToday();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const now = useMemo(() => input.now ?? new Date(), [input.now, sharedToday]);
   const active = useMemo(() => getActivePaymentTarget(now), [now]);
   const statesQuery = useQuarterDashboardState();
   const targetStatus = savedTargetLookupStatus(statesQuery);

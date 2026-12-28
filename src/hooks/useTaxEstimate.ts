@@ -11,6 +11,7 @@ import type { FilingStatus } from "@/lib/taxBrackets";
 import { closureWindowForYear } from "@/lib/companyClosure";
 import { resolveInputReadiness, createSettledHold } from "@/lib/inputReadiness";
 import { useMemo, useCallback } from "react";
+import { useLocalToday } from "@/lib/localDateStore";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useTaxModeStore, type TaxMode as SharedTaxMode } from "@/lib/taxModeStore";
@@ -315,7 +316,9 @@ export function useTaxEstimate(options: TaxEstimateOptions = {}): {
   const ratesQ = useTaxSettings();
   const { data: ratesRaw, isLoading: ratesLoading } = ratesQ;
   // One explicit tax year + local "today" for every calculation below.
-  const taxCtx = buildTaxYearContext({ taxYear: options.taxYear ?? selectedFinancialYear });
+  // Shared local date: re-renders this hook at midnight and on app resume.
+  const sharedToday = useLocalToday();
+  const taxCtx = buildTaxYearContext({ taxYear: options.taxYear ?? selectedFinancialYear, today: sharedToday });
   const currentYear = taxCtx.taxYear;
   // Planner occurrences are projected inside the calculated year.
   const explicitTaxYear = currentYear;

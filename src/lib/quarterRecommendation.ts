@@ -142,6 +142,19 @@ export interface QuarterRecommendationInput {
    */
   frozenQuarterTarget?: number | null;
 
+  /**
+   * Last date (YYYY-MM-DD) whose recorded reserves count as saved. Actual
+   * views pass the report cutoff (today for the running year); forecast views
+   * pass the end of the tax year. Omitted = every reserve dated in the quarter.
+   */
+  reserveCutoff?: string | null;
+  /**
+   * Last PAYMENT date (YYYY-MM-DD) whose estimated payments are credited and
+   * drawn from reserves (see `paymentReportCutoff`). The quarter still comes
+   * from the payment's assigned tax year and quarter. Omitted = every payment.
+   */
+  paymentCutoff?: string | null;
+
   /** Used for the "due soon / overdue" callout window. Defaults to `new Date()`. */
   now?: Date;
 }
@@ -366,6 +379,9 @@ export function buildQuarterRecommendation(
     if (!d) return false;
     return d >= start && d < end;
   };
+  // Reserve / payment cutoffs (see the input docs). Absent = no cutoff.
+  const onOrBefore = (iso: unknown, cutoff?: string | null) => !cutoff || String(iso || "").slice(0, 10) <= cutoff;
+  const reserveCounts = (iso: unknown) => onOrBefore(iso, input.reserveCutoff);
   const isPast = (iso?: string | null) => {
     if (!iso) return false;
     const d = parseLocalDate(iso);
@@ -530,10 +546,11 @@ export function buildQuarterRecommendation(
       ? getFederalIncomeTaxWithheld(e) + businessState
       : 0;
     if (isPast(e.income_date)) stateWithheldThisQuarter += businessState;
-    const saved =
-      Number((tx as any)?.actual_withholding || 0) +
-      Number(e.additional_tax_reserve || 0);
-    savedFromBusinessTransactions += Number((tx as any)?.actual_withholding || 0);
+    const reserveIn = reserveCounts(e.income_date);
+    const saved = reserveIn
+      ? Number((tx as any)?.actual_withholding || 0) + Number(e.additional_tax_reserve || 0)
+      : 0;
+    if (reserveIn) savedFromBusinessTransactions += Number((tx as any)?.actual_withholding || 0);
     if (e?.id) accountedRowIds.add(e.id);
     otherWithheldThisQuarter += paid;
     businessSavedFromIncome += saved;
@@ -600,7 +617,7 @@ export function buildQuarterRecommendation(
           Math.max(0, Number((e as any).medicare_withholding || 0));
       }
     }
-    const saved = inQuarter ? Number(e.additional_tax_reserve || 0) : 0;
+    const saved = inQuarter && reserveCounts(e.income_date) ? Number(e.additional_tax_reserve || 0) : 0;
     w2WithheldThisQuarter += paid;
     w2SavedFromIncome += saved;
     if (paid > 0 || saved > 0) {
@@ -617,7 +634,7 @@ export function buildQuarterRecommendation(
 
   let savedFromInvestments = 0;
   for (const e of investmentEntries) {
-    if (!inWin(e.entry_date)) continue;
+    if (!inWin(e.entry_date) || !reserveCounts(e.entry_date)) continue;
     savedFromInvestments += Math.max(0, Number(e.actual_tax_saved ?? 0));
   }
   if (savedFromInvestments > 0) {
@@ -626,7 +643,7 @@ export function buildQuarterRecommendation(
 
   let manualTaxSavings = 0;
   for (const s of manualSavings) {
-    if (!inWin(s.savings_date)) continue;
+    if (!inWin(s.savings_date) || !reserveCounts(s.savings_date)) continue;
     manualTaxSavings += Math.max(0, Number(s.amount) || 0);
   }
   if (manualTaxSavings > 0) {
@@ -637,7 +654,10 @@ export function buildQuarterRecommendation(
   // The quarter target is one number made of a federal part and a state part.
   // Each payment is credited only against its own part, after that part's own
   // withholding; unclassified payments are credited to neither.
-  const paymentsByJurisdiction = getQuarterPaymentsByJurisdiction(payments, label, year);
+  const countedPayments = input.paymentCutoff
+    ? payments.filter((p) => onOrBefore(p.payment_date, input.paymentCutoff))
+    : payments;
+  const paymentsByJurisdiction = getQuarterPaymentsByJurisdiction(countedPayments, label, year);
   const annualState = Math.max(0, Number(input.annualStateTaxLiability) || 0);
   const stateShare = annualTaxLiability > 0 ? Math.min(1, annualState / annualTaxLiability) : 0;
   const quarterStateTarget = quarterTarget * stateShare;

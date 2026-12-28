@@ -13,6 +13,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { buildReportsDataset, isYtdSummaryReportRow, buildReportsTaxSummary, buildReportsTaxReserves, buildRecordedEstimatedPayments, paymentReportCutoff, unclassifiedPaymentsNote, HOUSEHOLD_ESTIMATE_NOTE } from "@/lib/reportsDataset";
 import { reportCutoff, inReportPeriod, isAwaitingActualReview } from "@/lib/reportsEligibility";
 import { getTodayLocalDateString } from "@/lib/localDate";
+import { useLocalToday } from "@/lib/localDateStore";
 import { useIncomeEntries } from "@/hooks/useIncome";
 import { usePersonalIncomeEntries } from "@/hooks/usePersonalIncome";
 import { useInvestmentIncomeEntries, useInvestmentDuplicateConfirmations } from "@/hooks/useInvestmentIncome";
@@ -114,7 +115,7 @@ export default function Reports() {
   // Annual Tax Summary selection — declared first because the selected year
   // (not the calendar year) drives every record source below.
   const currentYear = new Date().getFullYear();
-  const today = getTodayLocalDateString();
+  const today = useLocalToday();
   // The Tax Year control here reads and writes the shared financial year, so
   // the report, PDF and CSV always describe the same year as the other pages.
   const { year: sharedYear, setYear: setSharedYear } = useFinancialYear();

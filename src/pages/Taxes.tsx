@@ -62,7 +62,6 @@ import UnclassifiedPaymentsNote from "@/components/tax/UnclassifiedPaymentsNote"
 import UnresolvedPaychecksNote from "@/components/tax/UnresolvedPaychecksNote";
 import UnconfirmedPayrollNote from "@/components/tax/UnconfirmedPayrollNote";
 import { buildFederalCoverage, buildPaymentsByJurisdiction, unreviewedDraftFederalWithholding, PAYMENT_JURISDICTION_LABEL, type PaymentJurisdiction } from "@/lib/federalCoverage";
-import { localToday } from "@/lib/taxYearContext";
 
 const fmt = (n: number) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(n);
@@ -302,7 +301,7 @@ export default function Taxes() {
   // Actual federal coverage for the safe-harbor check: reviewed recorded
   // federal withholding + payments marked Federal, through today.
   const federalCoverage = useMemo(() => {
-    const today = localToday();
+    const today = financialYear.today;
     return buildFederalCoverage({
       // Additional Medicare Tax withheld is a federal withholding credit (Form 8959 Part V).
       // Excess Social Security already established by recorded paychecks is a federal payment credit as well.
@@ -311,7 +310,7 @@ export default function Taxes() {
       payments: buildPaymentsByJurisdiction(payments, selectedYear, today),
       projectedFederalWithheld: yearPosition === "past" ? 0 : Number(forecastDebug?.projectedFederalWithheld || 0),
     });
-  }, [actualDebug, forecastDebug, incomeEntries, personalEntries, payments, selectedYear, yearPosition]);
+  }, [actualDebug, forecastDebug, incomeEntries, personalEntries, payments, selectedYear, yearPosition, financialYear.today]);
 
   const resetSavingsForm = () => { setSavingsDate(new Date()); setSavingsAmount(""); setSavingsSource("manual"); setSavingsNotes(""); setSavingsEditId(null); };
   const resetPaymentForm = () => {
@@ -626,6 +625,8 @@ export default function Taxes() {
           manualSavings={sharedQrInput.manualSavings}
           showRecommendedPayment
           taxYear={selectedYear}
+          reserveCutoff={sharedQrInput.reserveCutoff}
+          paymentCutoff={sharedQrInput.paymentCutoff}
           initialView={trackerInitialView}
           onLogPayment={(target) => {
             // Log against the quarter and tax year being shown.

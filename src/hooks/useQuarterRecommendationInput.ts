@@ -39,6 +39,7 @@ import { computeFutureOccurrenceOrdinaryCoverage } from "@/lib/canonicalEventRec
 import { createSettledHold, type InputReadiness } from "@/lib/inputReadiness";
 import { buildPaymentsByJurisdiction } from "@/lib/federalCoverage";
 import { useLineageAppliedRecords } from "@/hooks/useConfirmedGrossAmounts";
+import { quarterCutoffs } from "@/lib/quarterCutoffs";
 
 export type RecommendationInputStatus = "calculating" | "unavailable" | "ready";
 const holdSettledQuarterInput = createSettledHold<QuarterRecommendationSharedInput>();
@@ -74,6 +75,10 @@ export interface QuarterRecommendationSharedInput
   payments: TaxPayment[];
   /** Tax year these inputs were calculated for. */
   taxYear: number;
+  /** Reserve cutoff of the selected Actual Only / Forecast view. */
+  reserveCutoff: string;
+  /** Payment-date cutoff, the same rule as Reports. */
+  paymentCutoff: string;
   /** True when state income tax is part of the annual liability/target. */
   stateIncomeTaxIncludedInTarget: boolean;
   isLoading: boolean;
@@ -111,6 +116,7 @@ export function useQuarterRecommendationInput(
     retryInputs,
     taxYearContext,
     quarterWeightIncome,
+    taxMode,
   } = useTaxEstimate({ excludeTransactionId, taxYear: options.taxYear });
   const taxYear = taxYearContext.taxYear;
   const { data: transactions, isLoading: txLoading } = useTransactions();
@@ -261,7 +267,9 @@ export function useQuarterRecommendationInput(
     refreshing: inputsRefreshing,
   };
 
+  const cutoffs = quarterCutoffs({ taxYear, today: taxYearContext.today, forecast: taxMode === "forecast" });
   const live: QuarterRecommendationSharedInput = {
+    ...cutoffs,
     annualTaxLiability,
     annualExcessSocialSecurityCredit,
     federalIncomeTax,
@@ -291,5 +299,6 @@ export function useQuarterRecommendationInput(
   };
   // Hold the last fully loaded set while records refresh in the background.
   const held = holdSettledQuarterInput(`${taxYear}|${excludeTransactionId ?? ""}`, live, readiness) ?? live;
-  return held === live ? live : { ...held, retryInputs };
+  // Cutoffs follow the view and the date shown now, never a held copy.
+  return held === live ? live : { ...held, retryInputs, ...cutoffs };
 }

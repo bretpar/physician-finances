@@ -14,6 +14,7 @@ import { type InvestmentIncomeEntry } from "@/hooks/useInvestmentIncome";
 import { buildQuarterRecommendation, getActivePaymentTarget } from "@/lib/quarterRecommendation";
 import { useQuarterDashboardState, findQuarterState } from "@/hooks/useQuarterDashboardState";
 import { isW2FilingType } from "@/lib/filingTypes";
+import { useLocalToday } from "@/lib/localDateStore";
 
 /** Per-company current-quarter row split into paid (real withholdings) vs saved (reserves). */
 export interface CompanyQuarterRow {
@@ -73,6 +74,9 @@ interface QuarterlyTrackerProps {
    * liability. Change the financial year to see another year's quarters.
    */
   taxYear?: number;
+  /** Reserve / payment-date cutoffs from the shared quarter input. */
+  reserveCutoff?: string | null;
+  paymentCutoff?: string | null;
   /** Manual `tax_savings` rows; counted as Saved (not Paid) by the canonical
    *  recommendation helper. */
   manualSavings?: Array<{ savings_date?: string; amount: number | string }>;
@@ -203,7 +207,11 @@ export default function QuarterlyTracker({
   initialView,
   showPaceStatus = true,
   taxYear,
+  reserveCutoff,
+  paymentCutoff,
 }: QuarterlyTrackerProps) {
+  // Shared local date: pace and "today" markers follow midnight / resume.
+  const sharedToday = useLocalToday();
   const navigate = useNavigate();
   const initial = useMemo(
     () => initialView ?? currentOwningYear(),
@@ -248,8 +256,10 @@ export default function QuarterlyTracker({
         manualSavings,
         annualStateTaxLiability,
         frozenQuarterTarget: frozenTarget,
+        reserveCutoff,
+        paymentCutoff,
       }),
-    [annualStateTaxLiability, annualTaxLiability, annualExcessSocialSecurityCredit, view.year, view.quarter, quarterMethod, incomeEntries, personalEntries, transactions, weightTransactions, weightPersonalEntries, investmentEntries, projectedPaychecks, payments, manualSavings, frozenTarget],
+    [sharedToday, reserveCutoff, paymentCutoff, annualStateTaxLiability, annualTaxLiability, annualExcessSocialSecurityCredit, view.year, view.quarter, quarterMethod, incomeEntries, personalEntries, transactions, weightTransactions, weightPersonalEntries, investmentEntries, projectedPaychecks, payments, manualSavings, frozenTarget],
   );
 
   const quarterTarget = recommendation.quarterTarget;
@@ -310,7 +320,7 @@ export default function QuarterlyTracker({
       isFutureQuarter: today < start,
       isPastQuarter: today >= end,
     };
-  }, [q.start, q.end]);
+  }, [q.start, q.end, sharedToday]);
   const now = new Date();
   // Shared pace status — same helper the dashboard banner and insights use so
   // messaging can never contradict. Compares against TODAY's recommended

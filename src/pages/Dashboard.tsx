@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useLocalToday } from "@/lib/localDateStore";
 import { Link } from "react-router-dom";
 import { InvestmentIncompleteNotice } from "@/components/tax/InvestmentIncompleteNotice";
 import { useAuth } from "@/contexts/AuthContext";
@@ -176,7 +177,9 @@ export default function Dashboard() {
     [streams, bonuses, incomeEntries, overrides, plannerConversions, businessTxsForMatching, closureLookup, companies, projectionYear],
   );
 
-  const now = useMemo(() => new Date(), []);
+  const sharedToday = useLocalToday();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const now = useMemo(() => new Date(), [sharedToday]);
   // Every figure below belongs to the shared selected financial year.
   const { year: currentYear, context: financialYear, position: yearPosition, isCurrent: isCurrentYearView } = useFinancialYear();
   // Month "today" sits in: December for a finished year, January before a year starts.
@@ -598,6 +601,8 @@ export default function Dashboard() {
               linkDeadlineToTaxOverview
               manualSavings={sharedQrInput.manualSavings}
               taxYear={currentYear}
+              reserveCutoff={sharedQrInput.reserveCutoff}
+              paymentCutoff={sharedQrInput.paymentCutoff}
               initialView={{ year: currentYear, quarter: defaultQuarter }}
             />
         );
@@ -611,6 +616,8 @@ export default function Dashboard() {
           <>
           <UnclassifiedPaymentsNote amount={duePaymentInput.unclassifiedPayments} taxYear={duePaymentInput.taxYear} quarterly />
           <DashboardQuarterlyPaymentCallout
+            reserveCutoff={duePaymentInput.reserveCutoff}
+            paymentCutoff={duePaymentInput.paymentCutoff}
             annualTaxLiability={duePaymentInput.annualTaxLiability}
             annualStateTaxLiability={duePaymentInput.annualStateTaxLiability}
             quarterMethod={duePaymentInput.quarterMethod}
