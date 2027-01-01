@@ -400,6 +400,7 @@ export default function Reports() {
         investmentEntries: quarterInputBase.investmentEntries,
         projectedPaychecks: quarterInputBase.projectedPaychecks,
         payments: quarterInputBase.payments,
+        paymentCutoff: quarterInputBase.paymentCutoff,
         manualSavings: quarterInputBase.manualSavings,
         // A closed quarter keeps its saved target where one exists.
         frozenQuarterTarget: findQuarterState(quarterStates, taxYearNum, q)?.frozen_quarter_target ?? null,
