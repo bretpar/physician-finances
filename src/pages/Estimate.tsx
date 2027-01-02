@@ -325,6 +325,7 @@ export default function Estimate() {
                   <dt>State tax (est.)</dt><dd className="text-right text-foreground">{fmt(result.stateTax)}</dd>
                   <dt className="font-medium text-foreground">Total estimated tax</dt><dd className="text-right font-medium text-foreground">{fmt(result.totalTax)}</dd>
                 </dl>
+                {result.stateTaxNote && <p className="mt-2 text-sm text-muted-foreground">{result.stateTaxNote}</p>}
               </div>
               <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900/40 dark:bg-amber-950/20 dark:text-amber-200">
                 This is a simplified estimate, not tax advice. The full app uses real brackets, state-specific rules, and your actual paychecks/transactions for a more precise recommendation.

@@ -47,15 +47,15 @@ const IRS_MILEAGE_RATE_PERIODS_BY_YEAR: Record<
     { fromMonth: 1, rate: 0.725 },
     { fromMonth: 7, rate: 0.76 },
   ],
+  2027: [{ fromMonth: 1, rate: 0.765 }],
 };
 
 /**
- * Latest tax year with a published IRS business mileage rate. The IRS had not
- * announced a 2027 rate when this table was last verified (Dec 11, 2026).
+ * Latest tax year with a published IRS business mileage rate.
  * Later years have NO rate: miles are stored but valued at $0 until the rate
  * is added above — an older rate is never substituted.
  */
-export const LATEST_PUBLISHED_MILEAGE_RATE_YEAR = 2026;
+export const LATEST_PUBLISHED_MILEAGE_RATE_YEAR = 2027;
 
 /** False for tax years whose IRS business mileage rate is not published yet. */
 export function isMileageRateAvailable(year: number | null | undefined): boolean {

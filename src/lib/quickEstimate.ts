@@ -31,6 +31,7 @@ export interface QuickEstimateResult {
   federalTax: number;
   seTax: number;
   stateTax: number;
+  stateTaxNote?: string;
   totalTax: number;
   effectiveRate: number;        // 0..1
   recommendedSetAside: number;  // dollars to set aside annually for self-employment portion
@@ -51,6 +52,18 @@ const STATE_FLAT_RATES: Record<string, number> = {
   NE: 0.0584, NJ: 0.0525, NM: 0.049, NY: 0.0633, NC: 0.045, ND: 0.0195,
   OH: 0.035, OK: 0.0475, OR: 0.0875, PA: 0.0307, RI: 0.0475, SC: 0.064,
   UT: 0.0465, VT: 0.066, VA: 0.0575, WV: 0.0482, WI: 0.0535, DC: 0.0675,
+};
+
+// Keep the original preview assumptions for earlier years and unchanged states.
+const STATE_PREVIEW_OVERRIDES: Record<number, Record<string, { rate: number; note?: string }>> = {
+  2027: {
+    IN: { rate: 0.029 },
+    NC: { rate: 0.0349 },
+    NE: {
+      rate: 0.0399,
+      note: "Nebraska uses graduated rates. This estimate applies the 3.99% maximum rate to the entire estimated taxable amount and may overstate your tax.",
+    },
+  },
 };
 
 function applyBrackets(taxable: number, brackets: Array<[number, number]>) {
@@ -87,7 +100,9 @@ export function computeQuickEstimate(input: QuickEstimateInput): QuickEstimateRe
   const brackets: Array<[number, number]> = (yearConfig.ordinaryBrackets[input.filingStatus] ?? yearConfig.ordinaryBrackets.single).map((b) => [b.max, b.rate]);
   const federalTax = applyBrackets(taxableBase, brackets);
 
-  const stateRate = STATE_FLAT_RATES[input.state?.toUpperCase()] ?? 0.05;
+  const state = input.state?.toUpperCase();
+  const preview = STATE_PREVIEW_OVERRIDES[yearConfig.year]?.[state];
+  const stateRate = preview?.rate ?? STATE_FLAT_RATES[state] ?? 0.05;
   const stateTax = Math.max(0, grossIncome - pretaxDeductions - stdOrItemized) * stateRate;
 
   const totalTax = federalTax + seTax + stateTax;
@@ -103,7 +118,7 @@ export function computeQuickEstimate(input: QuickEstimateInput): QuickEstimateRe
 
   return {
     grossIncome, pretaxDeductions, taxableBase,
-    federalTax, seTax, stateTax, totalTax, effectiveRate,
+    federalTax, seTax, stateTax, stateTaxNote: preview?.note, totalTax, effectiveRate,
     recommendedSetAside, quarterlyReserve,
   };
 }

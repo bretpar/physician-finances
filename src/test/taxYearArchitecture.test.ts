@@ -15,7 +15,7 @@ import { getHsaLimits, isHsaYearSupported } from "@/lib/hsaLimits";
 import { getFsaLimits } from "@/lib/fsaDeductions";
 import { getSaltRules } from "@/lib/saltDeduction";
 import { computeStudentLoanInterestDeduction } from "@/lib/studentLoanInterestDeduction";
-import { getIrsMileageRate, isMileageRateAvailable } from "@/hooks/useMileage";
+import { getIrsMileageRate, getMileageEntryDeduction, isMileageRateAvailable, LATEST_PUBLISHED_MILEAGE_RATE_YEAR } from "@/hooks/useMileage";
 import { resolveEffectiveSsWageCap } from "@/hooks/useTaxSettings";
 import { computeQuickEstimate } from "@/lib/quickEstimate";
 import { calcW2PayrollTax } from "@/lib/w2PayrollTax";
@@ -114,6 +114,25 @@ describe("2026 and 2027 calculate independently", () => {
     expect(sl(2026, 190_000, "married_filing_jointly")).toBe(1_250); // $175k–$205k
     expect(sl(2027, 195_000, "married_filing_jointly")).toBe(1_250); // $180k–$210k
   });
+  it.each([
+    ["IN", 3150, 2900],
+    ["NC", 4500, 3490],
+    ["NE", 5840, 3990],
+    ["WA", 0, 0],
+  ] as const)("Quick Tax Estimate state preview for %s follows the tax year", (state, previous, current) => {
+    const estimate = (taxYear?: number) => computeQuickEstimate({
+      incomeKind: "w2_only", filingStatus: "single", state, taxYear,
+      w2Income: 130_000, businessIncome: 0, investmentIncome: 0,
+      deductionStrategy: "itemized", itemizedAmount: 30_000, retirement401k: 0, hsa: 0, otherPretax: 0,
+    });
+    expect(estimate().stateTax).toBeCloseTo(previous, 2);
+    expect(estimate(2026).stateTax).toBeCloseTo(previous, 2);
+    expect(estimate(2026).stateTaxNote).toBeUndefined();
+    const result = estimate(2027);
+    expect(result.stateTax).toBeCloseTo(current, 2);
+    if (state === "NE") expect(result.stateTaxNote).toContain("3.99% maximum rate");
+    else expect(result.stateTaxNote).toBeUndefined();
+  });
   it("Quick Tax Estimate uses the requested year", () => {
     const base = { incomeKind: "w2_only" as const, filingStatus: "single" as const, state: "WA", w2Income: 200_000, businessIncome: 0, investmentIncome: 0, deductionStrategy: "standard" as const, itemizedAmount: 0, retirement401k: 0, hsa: 0, otherPretax: 0 };
     expect(computeQuickEstimate({ ...base, taxYear: 2027 }).federalTax).toBeCloseTo(calcBracketTax(200_000 - 16_600, getTaxYearConfig(2027).ordinaryBrackets.single).total, 2);
@@ -144,9 +163,13 @@ describe("unsupported or unavailable parameters are flagged, never silently subs
     expect(getFsaLimits(2028).inferred).toBe(true);
     expect(buildTaxYearContext({ taxYear: 2028, today: "2026-12-11" })).toMatchObject({ rulesSupported: false, rulesYear: 2027 });
   });
-  it("the 2027 mileage rate is unavailable: no deduction, no $0.67 fallback", () => {
-    expect(isMileageRateAvailable(2027)).toBe(false);
-    expect(getIrsMileageRate(2027, 1)).toBe(0);
+  it("uses the published 2027 mileage rate and leaves unpublished years unavailable", () => {
+    expect(LATEST_PUBLISHED_MILEAGE_RATE_YEAR).toBe(2027);
+    expect(isMileageRateAvailable(2027)).toBe(true);
+    expect(getIrsMileageRate(2027, 1)).toBe(0.765);
+    expect(getMileageEntryDeduction({ year: 2027, month: 12, miles: 10000 })).toBe(7650);
+    expect(isMileageRateAvailable(2028)).toBe(false);
+    expect(getIrsMileageRate(2028, 1)).toBe(0);
     // 2026 is unchanged, including the mid-year change.
     expect(isMileageRateAvailable(2026)).toBe(true);
     expect(getIrsMileageRate(2026, 6)).toBe(0.725);
